@@ -447,8 +447,18 @@
                 $('#create\\.mtu'), $('#wgct-mtu-why'), $('#wgct-measure'));
         }
 
-        /* "Load file": the browser reads the file into the textbox; nothing is uploaded */
-        function fileLoader(button, input, target) {
+        /* A peer label from a config file's name: drop a trailing .conf, turn each run of characters outside
+         * [0-9A-Za-z._-] into one '-', trim '-' and '.', cut to 64 and trim again. '' when nothing is left, so
+         * the caller leaves the field as it is. */
+        function peerLabelFromFile(name) {
+            var trim = function (s) { return s.replace(/^[-.]+/, '').replace(/[-.]+$/, ''); };
+            var label = trim(String(name).replace(/\.conf$/i, '').replace(/[^0-9A-Za-z._-]+/g, '-'));
+            return trim(label.substring(0, 64));
+        }
+
+        /* "Load file": the browser reads the file into the textbox, and its name into the peer label when
+         * one is given; nothing is uploaded */
+        function fileLoader(button, input, target, label) {
             button.on('click', function () { input.click(); });
             input.on('change', function () {
                 var file = this.files && this.files[0];
@@ -456,8 +466,12 @@
                     return;
                 }
                 var reader = new FileReader();
+                var fromName = label ? peerLabelFromFile(file.name) : '';
                 reader.onload = function () {
                     target.val(reader.result).trigger('input');
+                    if (fromName !== '') {
+                        label.val(fromName);
+                    }
                     input.val('');
                 };
                 reader.readAsText(file);
@@ -467,7 +481,7 @@
         function openCreate() {
             loadOptions(function () {
                 lastV6 = null;
-                $('#create\\.config, #create\\.name, #create\\.monitor, #create\\.monitor6, #create\\.mtu').val('');
+                $('#create\\.config, #create\\.name, #create\\.peer_label, #create\\.monitor, #create\\.monitor6, #create\\.mtu').val('');
                 $('#create\\.ipv6').prop('checked', false).prop('disabled', true);
                 $('#create\\.unique').prop('checked', false);
                 var createWans = wansHint('inet');
@@ -717,6 +731,7 @@
                 lastEditV6 = null;
                 $('#edit\\.name').val(plain(f.name) + ' (' + plain(f.device) + ', ' + plain(f.interface) + ')');
                 $('#edit\\.config').val('');
+                $('#edit\\.peer_label').val(plain(f.peer_name));
                 $('#edit\\.monitor').val(plain(f.monitor));
                 $('#edit\\.monitor6').val(plain(f.monitor6 || ''));
                 $('#edit\\.mtu').val(f.mtu);
@@ -925,7 +940,7 @@
         $('#create\\.mtu').after($('#wgct-measure-wrap').detach().show());
         $('#create\\.config').after($('#wgct-file-wrap').detach().show());
         $('#wgct-measure').on('click', measure);
-        fileLoader($('#wgct-file-btn'), $('#wgct-file'), $('#create\\.config'));
+        fileLoader($('#wgct-file-btn'), $('#wgct-file'), $('#create\\.config'), $('#create\\.peer_label'));
         $('#create\\.config').on('input', ipv6Defaults);
         $('#create\\.ipv6').on('change', natRows);
         $('#create\\.template').on('change', natRows);
@@ -945,7 +960,7 @@
         $('#edit\\.mtu').after($('#wgct-edit-measure-wrap').detach().show());
         $('#edit\\.config').after($('#wgct-edit-file-wrap').detach().show());
         $('#edit\\.nat4').closest('td').append($('#wgct-edit-kept-wrap').detach());
-        fileLoader($('#wgct-edit-file-btn'), $('#wgct-edit-file'), $('#edit\\.config'));
+        fileLoader($('#wgct-edit-file-btn'), $('#wgct-edit-file'), $('#edit\\.config'), $('#edit\\.peer_label'));
         $('#wgct-edit-measure').on('click', editMeasure);
         $('#edit\\.config').on('input', editDefaults);
         $('#edit\\.ipv6').on('change', editRows);
