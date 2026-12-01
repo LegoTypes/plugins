@@ -903,7 +903,7 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap, ?str
     $safe = wgct_mtu_safe_mode($plan['mode'], wgct_mtu_overrides_instance($inst['mtu'], $ifMtu));
     if ($safe !== $plan['mode']) {
         $c[] = "{$mtuNote}; so this edit runs the tunnel apply instead of the {$plan['mode']} apply: WireGuard's reread alone"
-            . " would set {$t['device']} to the instance MTU {$mtuNow}, and only the restart applies {$ifMtu} again";
+            . " could set {$t['device']} to the instance MTU {$mtuNow}, and only the restart applies {$ifMtu} again";
         $plan['mode'] = $safe;
     } elseif ($need['peer'] && !isset($plan['instance']['mtu']) && $ifMtu !== '' && (int)$ifMtu !== $mtuNow) {
         /* a rename under the override that keeps its apply (an instance without an MTU, whose reread sets none, or the
@@ -1291,7 +1291,7 @@ function wgct_edit_selftest(): int {
     $override = 'NOTE mtu-override: interface opt11 sets its own MTU 1300, which wins over the instance MTU;'
         . ' the finding stays until Interfaces > opt11 clears it';
     $instead = fn (string $mode): string => $override . "; so this edit runs the tunnel apply instead of the {$mode} apply:"
-        . ' WireGuard\'s reread alone would set wg1 to the instance MTU 1420, and only the restart applies 1300 again';
+        . ' WireGuard\'s reread alone could set wg1 to the instance MTU 1420, and only the restart applies 1300 again';
     $mtuNotes = fn (array $p): array => array_values(array_filter($p['changes'], fn (string $l): bool => str_starts_with($l, 'NOTE mtu-override')));
     $p = $plan(['peer_label' => 'srv-2'] + $none, null, $s);
     wgct_check($t, 'edit peer label: a rename under an interface MTU overriding a set instance MTU runs the tunnel apply, and says why',

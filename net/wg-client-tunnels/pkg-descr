@@ -84,9 +84,9 @@ Plugin Changelog
   peer in the same save, and a change of the label alone makes WireGuard
   reread the tunnel's file without restarting a tunnel the plugin created
   (the new apply mode peer); the routes apply rereads that file too
-* On a tunnel whose interface MTU overrides a set instance MTU, the peer
-  and routes applies run as the tunnel apply, an Edit's and the Apply
-  button's alike: WireGuard's reread alone would set the instance MTU on
+* On a tunnel whose interface MTU overrides a set instance MTU, the peer,
+  routes and first applies run as the tunnel apply, an Edit's and the
+  Apply button's alike: WireGuard's reread alone would set the instance MTU on
   the device while the MSS clamp follows the interface's
 * The peer and routes applies configure the edited tunnel's WireGuard
   instance alone, never another tunnel, and an Edit of a tunnel whose
