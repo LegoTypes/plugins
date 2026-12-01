@@ -66,7 +66,10 @@
 # Case 4c: the control user's Edit of rehearse with the peer label alone (no dry) answers HTTP 200, saved, with the
 #         peer mode's three steps (template reload OPNsense/Wireguard, wireguard configure, filter reload), each OK.
 #         The peer's old name, read from tunnels/edit_form first, is then posted back the same way, so the VM keeps
-#         its peer as it was.
+#         its peer as it was. Neither apply raises a gateway alarm: configd logs no "replaying gateway alarm" line
+#         between two markers, and rehearse's dpinger keeps its pid. rehearse's endpoint is a dummy, so it reads down,
+#         and core's 20-recover would restart its monitor on any alarm; the case first checks that it reads down and
+#         its monitor runs, so the pid check cannot pass for want of a monitor. cron is stopped meanwhile.
 #
 # Case 5: an unmanaged WireGuard instance: apply refuses it and does nothing. The instance
 #         is created through core's Server model with a synthetic key, a documentation-range address and
@@ -379,13 +382,49 @@ edit_reply() {
         foreach (is_array($j["apply"] ?? null) ? $j["apply"] : [] as $a) { $s[] = $a["action"] . "=" . $a["result"]; }
         echo is_array($j) ? ($j["result"] ?? "none") : "not-json", " ", implode(",", $s);' "$T/body"
 }
+# rehearse_gw: rehearse's gateway status; rehearse_dpinger: its monitor's pid, or absent
+rehearse_gw() {
+    $PHP /usr/local/opnsense/scripts/routes/gateway_status.php \
+        | $PHP -r '$d = json_decode(stream_get_contents(STDIN), true); echo $d["rehearse"]["status"] ?? "absent";'
+}
+rehearse_dpinger() {
+    rd_p=$(cat /var/run/dpinger_rehearse.pid 2> /dev/null)
+    if [ -n "$rd_p" ] && kill -0 "$rd_p" 2> /dev/null; then echo "$rd_p"; else echo absent; fi
+}
+# peer_edit LABEL: the control user's Edit of rehearse with LABEL alone; prints the HTTP status, the reply's result
+# and steps, the replay lines configd logged during it, and whether rehearse's dpinger kept its pid. When that is not
+# what case 4c expects, configd's window and the gateway log's last lines follow on stderr, as evidence
+peer_edit() {
+    pe_pid=$(rehearse_dpinger)
+    pe_mark=$(lmark configd)
+    pe_code=$(call "$CTL_CRED" "tunnels/edit/$UUID" -d "edit[peer_label]=$1")
+    pe_reply=$(edit_reply)
+    pe_replays=$(lcount configd "$pe_mark" -F -e 'replaying gateway alarm for')
+    pe_now=$(rehearse_dpinger)
+    pe_out="$pe_code $pe_reply; replays $pe_replays; rehearse's dpinger $([ "$pe_now" = "$pe_pid" ] && echo kept || echo "$pe_pid -> $pe_now")"
+    if [ "$pe_out" != "200 saved $PEER_STEPS; replays 0; rehearse's dpinger kept" ]; then
+        {
+            echo "      | configd since the marker:"
+            lwindow configd "$pe_mark" | grep -v -e 'list gateways' -e 'table record count' -e 'dhcp.*options' -e 'list divert' \
+                | sed -e 's/\[meta sequenceId="[0-9]*"\] //' -e 's/^/      |   /' | cut -c1-240
+            echo "      | the gateway log's last lines:"
+            cat "$(ls /var/log/gateways/gateways_*.log | tail -1)" | tail -8 | sed 's/^/      |   /' | cut -c1-240
+        } >&2
+    fi
+    echo "$pe_out"
+}
 PEER_STEPS="template reload OPNsense/Wireguard=OK,wireguard configure=OK,filter reload=OK"
+cq=$(cron_quiesce) && cq=cron-quiet
+reconcile_drained 150
 curl -sk -m 150 -o "$T/body" -u "$CTL_CRED" "$API/tunnels/edit_form/$UUID" > /dev/null
 PEER_NAME=$($PHP -r '$j = json_decode((string)file_get_contents($argv[1]), true); echo $j["form"]["peer_name"] ?? "";' "$T/body")
-check "control user: Edit with the peer label alone answers 200, saved, with the peer mode's three steps, each OK" \
-    "$(call "$CTL_CRED" "tunnels/edit/$UUID" -d 'edit[peer_label]=rehearse-srv-x') $(edit_reply)" "200 saved $PEER_STEPS"
-check "control user: Edit with the peer's old name '$PEER_NAME' alone puts it back: 200, saved, with the peer mode's steps" \
-    "$(call "$CTL_CRED" "tunnels/edit/$UUID" -d "edit[peer_label]=$PEER_NAME") $(edit_reply)" "200 saved $PEER_STEPS"
+check "peer label (precondition): cron is stopped, rehearse reads down (any gateway alarm would have core restart its monitor) and its monitor runs" \
+    "$cq $(rehearse_gw) $([ "$(rehearse_dpinger)" = absent ] && echo no-monitor || echo monitor)" "cron-quiet down monitor"
+check "control user: Edit with the peer label alone answers 200, saved, with the peer mode's three steps, each OK, and raises no gateway alarm (rehearse's monitor keeps its pid)" \
+    "$(peer_edit rehearse-srv-x)" "200 saved $PEER_STEPS; replays 0; rehearse's dpinger kept"
+check "control user: Edit with the peer's old name '$PEER_NAME' alone puts it back: 200, saved, with the peer mode's steps, and no gateway alarm" \
+    "$(peer_edit "$PEER_NAME")" "200 saved $PEER_STEPS; replays 0; rehearse's dpinger kept"
+service cron start > /dev/null 2>&1
 
 # case 7: the service's Apply
 svc_status() {
