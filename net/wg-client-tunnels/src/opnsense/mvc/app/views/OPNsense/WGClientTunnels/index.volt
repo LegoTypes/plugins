@@ -457,9 +457,29 @@
         }
 
         /* "Load file": the browser reads the file into the textbox, and its name into the peer label when
-         * one is given; nothing is uploaded */
+         * one is given; nothing is uploaded. A label a file set belongs to that file: a hand edit of the
+         * textbox (a paste, or clearing it), or a later file whose name cleans to nothing, puts back the
+         * label from before the file, unless the label itself was changed by hand since. Each opening of
+         * the dialog starts over. */
         function fileLoader(button, input, target, label) {
+            var before = null;    // the label before the file that set it
+            var fromFile = null;  // the label the last file set, while it is the file's
+            var filling = false;  // the loader's own input event on the textbox
+            var restore = function () {
+                if (fromFile !== null && label.val() === fromFile) {
+                    label.val(before);
+                }
+                before = fromFile = null;
+            };
             button.on('click', function () { input.click(); });
+            if (label) {
+                target.on('input', function () {
+                    if (!filling) {
+                        restore();
+                    }
+                });
+                label.closest('.modal').on('show.bs.modal', function () { before = fromFile = null; });
+            }
             input.on('change', function () {
                 var file = this.files && this.files[0];
                 if (!file) {
@@ -468,9 +488,20 @@
                 var reader = new FileReader();
                 var fromName = label ? peerLabelFromFile(file.name) : '';
                 reader.onload = function () {
-                    target.val(reader.result).trigger('input');
-                    if (fromName !== '') {
+                    filling = true;
+                    try {
+                        target.val(reader.result).trigger('input');
+                    } finally {
+                        filling = false;
+                    }
+                    if (label && fromName === '') {
+                        restore();
+                    } else if (label) {
+                        if (fromFile === null || label.val() !== fromFile) {
+                            before = label.val();
+                        }
                         label.val(fromName);
+                        fromFile = fromName;
                     }
                     input.val('');
                 };
