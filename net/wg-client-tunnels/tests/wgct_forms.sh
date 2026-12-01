@@ -88,11 +88,35 @@ report "page: no brief beside core's help" "$(grep -n -e 'brief' "$V"; forms '<b
 # translation): each sits in a block that carries its row's help key (data-for help_for_<field>), so the row's help
 # icon and core's full help show and hide it with the help, and the page moves the block into the row
 report "forms: no web address in help" "$(printf '%s\n' "$texts" | grep -e 'legotypes[.]github[.]io' -e 'https\{0,1\}:')"
-links=$(awk '
-    /data-for="help_for_wgclienttunnels[.]/ { k = $0; sub(/.*data-for="help_for_/, "", k); sub(/".*/, "", k); next }
-    k != "" && /<\/div>/ { k = ""; next }
-    k != "" { s = $0; while (match(s, /href="[^"]*"/)) { print k " " substr(s, RSTART + 6, RLENGTH - 7); s = substr(s, RSTART + RLENGTH) } }
+# the page outside Volt and HTML comments, so a commented-out block counts as missing
+live=$(awk '
+    {
+        s = $0; out = ""
+        while (s != "") {
+            if (c == 1) { i = index(s, "#}"); if (i == 0) s = ""; else { c = 0; s = substr(s, i + 2) } }
+            else if (c == 2) { i = index(s, "-->"); if (i == 0) s = ""; else { c = 0; s = substr(s, i + 3) } }
+            else {
+                i = index(s, "{#"); j = index(s, "<!--")
+                if (i == 0 && j == 0) { out = out s; s = "" }
+                else if (j == 0 || (i != 0 && i < j)) { out = out substr(s, 1, i - 1); c = 1; s = substr(s, i + 2) }
+                else { out = out substr(s, 1, j - 1); c = 2; s = substr(s, j + 4) }
+            }
+        }
+        print out
+    }
 ' "$V")
+# each link as "<help key> <href>", from a block keyed data-for="help_for_<field>" to its </div>, on one line or many
+links=$(printf '%s\n' "$live" | awk '
+    { s = $0 }
+    match(s, /data-for="help_for_wgclienttunnels[.][a-z_]*"/) { k = substr(s, RSTART + 19, RLENGTH - 20); s = substr(s, RSTART + RLENGTH) }
+    k != "" {
+        while (match(s, /href="[^"]*"|<\/div>/)) {
+            t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+            if (t == "</div>") { k = ""; break }
+            print k " " substr(t, 7, length(t) - 7)
+        }
+    }
+')
 want="wgclienttunnels.wan_pins https://legotypes.github.io/wg-upstream-tunnels/#wan-pins
 wgclienttunnels.inner_source https://legotypes.github.io/wg-upstream-tunnels/#nat-only
 wgclienttunnels.inner_source https://legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag"
@@ -101,18 +125,34 @@ bad=""
 ${links:-none}
 not:
 $want"
+# the fields of general.xml that have a <help>: only those rows have a help icon to show the links
+helped=$(awk '
+    /<id>/ { id = $0; sub(/.*<id>/, "", id); sub(/<\/id>.*/, "", id) }
+    /<help>/ && id != "" { print id; id = "" }
+    /<\/field>/ { id = "" }
+' "$F/general.xml")
 for f in wan_pins inner_source; do
-    grep -q -F "id=\"wgct-links-$f\" class=\"hidden\" data-for=\"help_for_wgclienttunnels.$f\"" "$V" \
+    printf '%s\n' "$helped" | grep -q -x -F "wgclienttunnels.$f" \
         || bad="$bad${bad:+
-}no hidden block wgct-links-$f keyed to its row's help"
+}general.xml has no field wgclienttunnels.$f with help, so the row has no help icon to show its links"
+    tag=$(printf '%s\n' "$live" | grep -o -e "<div [^>]*data-for=\"help_for_wgclienttunnels[.]$f\"[^>]*>")
+    { printf '%s\n' "$tag" | grep -q -F "id=\"wgct-links-$f\"" && printf '%s\n' "$tag" | grep -q -F 'class="hidden"'; } \
+        || bad="$bad${bad:+
+}no block wgct-links-$f, hidden, keyed to its row's help"
 done
-grep -q -F "\$.each(['wan_pins', 'inner_source'], function (i, f) {" "$V" \
-    && grep -q -F "\$('#wgclienttunnels\\\\.' + f).closest('tr').children('td').eq(1).append(\$('#wgct-links-' + f).detach());" "$V" \
+# the move, as live code (not a // comment): first in the ready handler
+printf '%s\n' "$live" | grep -q -E "^[[:space:]]*[\$][.]each[(][[]'wan_pins', 'inner_source'[]], function [(]i, f[)] [{]\$" \
+    && printf '%s\n' "$live" | grep -q -E "^[[:space:]]*[\$][(]'#wgclienttunnels[\\\\][\\\\][.]' [+] f[)][.]closest[(]'tr'[)][.]children[(]'td'[)][.]eq[(]1[)][.]append[(][\$][(]'#wgct-links-' [+] f[)][.]detach[(][)][)];\$" \
     || bad="$bad${bad:+
 }the page does not move each links block into its row"
-[ -z "$(grep -n -e 'href="https://legotypes' "$V" | grep -v -e 'target="_blank" rel="noopener"')" ] \
-    || bad="$bad${bad:+
-}a web page link opens over the plugin's page (no target=\"_blank\" rel=\"noopener\")"
+# every link to the web page opens a new tab, as core's own outside links do (target _blank, rel noopener noreferrer)
+for a in $(printf '%s\n' "$live" | grep -o -e '<a [^>]*href="https://legotypes[^"]*"[^>]*>' | tr ' ' '\001'); do
+    a=$(printf '%s' "$a" | tr '\001' ' ')
+    { printf '%s\n' "$a" | grep -q -F 'target="_blank"' && printf '%s\n' "$a" | grep -q -E 'rel="[^"]*noopener' \
+        && printf '%s\n' "$a" | grep -q -E 'rel="[^"]*noreferrer'; } \
+        || bad="$bad${bad:+
+}a web page link without target=\"_blank\" and rel noopener noreferrer: $a"
+done
 report "page: the WAN pins and NATed traffic rows link their web page sections inside the row's help" "$bad"
 
 bad=""
