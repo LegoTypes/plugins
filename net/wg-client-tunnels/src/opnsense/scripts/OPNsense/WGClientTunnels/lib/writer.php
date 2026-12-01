@@ -898,7 +898,7 @@ function wgct_edit_commit(#[\SensitiveParameter] array $prep, bool $dry, bool $g
  * it again, or refuses a routing change it does not hold the lock for.
  *
  * @param array $prep wgct_edit_prepare() without errors
- * @return string none, filter, routes or tunnel
+ * @return string none, filter, peer, routes or tunnel
  */
 function wgct_edit_mode_unlocked(#[\SensitiveParameter] array $prep): string {
     $snap = wgct_snapshot_own_networks(wgct_action_snapshot(), $prep['own_addresses']);
