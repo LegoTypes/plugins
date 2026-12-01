@@ -102,8 +102,12 @@ Plugin Changelog
 * The help of WAN pins and Only NATed traffic into tunnels says these
   are block rules the plugin writes, and that the plugin's web page
   (legotypes.github.io/wg-upstream-tunnels/#plugin-rules) shows the
-  equivalent rule to write by hand. The WAN pins help no longer says "any WAN": the rule
-  covers every interface but the bound WAN
+  equivalent rule to write by hand. The WAN pins help no longer says
+  "any WAN": the rule covers every interface but the bound WAN
+* The Only NATed traffic into tunnels help says what it leaves open: a
+  policy rule that loses its gateway sends its traffic out by a WAN. It
+  links the web page's VPN-only tag, which closes that
+  (legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag)
 
 3.13_2
 

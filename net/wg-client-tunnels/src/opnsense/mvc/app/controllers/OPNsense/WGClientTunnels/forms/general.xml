@@ -37,7 +37,7 @@
         <id>wgclienttunnels.inner_source</id>
         <label>Only NATed traffic into tunnels</label>
         <type>checkbox</type>
-        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. Off removes these rules; the plugin's web page (legotypes.github.io/wg-upstream-tunnels/#nat-only) shows the equivalent rule to write by hand.</help>
+        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. Off removes these rules; the plugin's web page (legotypes.github.io/wg-upstream-tunnels/#nat-only) shows the equivalent rule to write by hand. It does not keep a policy rule's traffic off the WANs: a rule that loses its gateway (a lone tunnel gateway that is down, or a group whose tier 1 is disabled while the others are down) sends it out by the default route. Tagging the policy rules VPN_ONLY and blocking that tag at the WANs closes this, as the web page shows (legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag).</help>
     </field>
     <field>
         <id>wgclienttunnels.mss_clamp</id>
