@@ -521,9 +521,15 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
             $e['name'] = "a WireGuard instance named {$name} already exists";
         }
     }
+    /* the peer carries the peer label when one is given, else the tunnel name; only its own name has to be unique among peers */
+    $peerName = $req['peer_label'] !== '' ? $req['peer_label'] : $name;
+    $labelError = $req['peer_label'] !== '' ? wgct_peer_label_error($req['peer_label']) : null;
+    if ($labelError !== null) {
+        $e['peer_label'] = $labelError;
+    }
     foreach ($core['peers'] as $peer) {
-        if ($peer['name'] === $name) {
-            $e['name'] = "a WireGuard peer named {$name} already exists";
+        if ($peer['name'] === $peerName) {
+            $e[$req['peer_label'] !== '' ? 'peer_label' : 'name'] = "a WireGuard peer named {$peerName} already exists";
         }
     }
     $descr = wgct_interface_descr($name);
@@ -740,7 +746,7 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
         'disableroutes' => '1', 'gateway' => $far4, 'debug' => '0',
     ];
     $plan['peer'] = [
-        'enabled' => '1', 'name' => $name, 'pubkey' => $conf['peer_pubkey'],
+        'enabled' => '1', 'name' => $peerName, 'pubkey' => $conf['peer_pubkey'],
         'tunneladdress' => $ipv6 ? '0.0.0.0/0,::/0' : '0.0.0.0/0',
         'serveraddress' => $endpoint, 'serverport' => $conf['endpoint_port'], 'keepalive' => WGCT_KEEPALIVE,
     ];
@@ -795,7 +801,7 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
     } else {
         $c[] = 'IPv6 off: no IPv6 gateway, IPv4-only allowed IPs';
     }
-    $c[] = sprintf('wireguard peer %s -> %s%s', $name, wgct_format_endpoint($endpoint, $conf['endpoint_port']), $conf['has_psk'] ? ', with a preshared key' : '');
+    $c[] = sprintf('wireguard peer %s -> %s%s', $peerName, wgct_format_endpoint($endpoint, $conf['endpoint_port']), $conf['has_psk'] ? ', with a preshared key' : '');
     $c[] = "interface {$opt} ({$descr}) -> {$device}, enabled";
     foreach ($plan['gateways'] as $g) {
         $c[] = $g['fields']['force_down'] === '1'
@@ -1222,7 +1228,7 @@ function wgct_actions_fixture(): array {
 function wgct_actions_selftest(): int {
     $t = ['fail' => 0, 'total' => 0];
     $snap = wgct_actions_fixture();
-    $req = ['name' => 'tun_c', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'monitor6' => '2001:db8:ffff::12', 'ipv6' => true, 'unique' => null, 'mtu' => 1376,
+    $req = ['name' => 'tun_c', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'monitor6' => '2001:db8:ffff::12', 'ipv6' => true, 'unique' => null, 'mtu' => 1376, 'peer_label' => '',
             'template' => 'i-a', 'nat' => ['inet' => [], 'inet6' => []]];
     $conf = ['addresses' => ['inet' => ['192.0.2.2/32'], 'inet6' => ['fd00::1:1/128']], 'peer_pubkey' => base64_encode(str_repeat('B', 32)),
              'endpoint_ip' => '198.51.100.12', 'endpoint_port' => '51820', 'has_psk' => false];
@@ -1242,6 +1248,26 @@ function wgct_actions_selftest(): int {
     wgct_check($t, 'create: the peer allows both families, keepalive 25, no key material but the peer public key',
         $p['peer']['tunneladdress'] === '0.0.0.0/0,::/0' && $p['peer']['keepalive'] === '25' && $p['peer']['serveraddress'] === '198.51.100.12'
         && $p['peer']['serverport'] === '51820' && !isset($p['peer']['psk']));
+    $lp = wgct_plan_create($snap, ['peer_label' => 'srv-1'] + $req, $conf);
+    wgct_check($t, 'create: peer_label names the peer, the instance and gateways keep the tunnel name',
+        $lp['errors'] === [] && $lp['peer']['name'] === 'srv-1' && $lp['instance']['name'] === 'tun_c'
+        && $lp['gateways'][0]['name'] === 'tun_c' && $lp['gateways'][1]['name'] === 'tun_c-ipv6'
+        && array_filter($lp['changes'], fn (string $l): bool => str_starts_with($l, 'wireguard peer srv-1 -> ')) !== []);
+    wgct_check($t, 'create: an empty label names the peer with the tunnel name', $p['peer']['name'] === 'tun_c');
+    wgct_check($t, 'create: a taken label is refused on peer_label',
+        (wgct_plan_create($snap, ['peer_label' => 'tun_a'] + $req, $conf)['errors']['peer_label'] ?? '') === 'a WireGuard peer named tun_a already exists');
+    $tn = wgct_plan_create($snap, ['name' => 'tun_a'] + $req, $conf);
+    wgct_check($t, 'create: a taken name without a label is refused on name (the interface refusal is the last writer, as in 3.13), never on peer_label',
+        isset($tn['errors']['name']) && !isset($tn['errors']['peer_label']));
+    $s = $snap;
+    $s['core']['peers']['p-x'] = ['name' => 'tun_x', 'serveraddress' => '198.51.100.20', 'serverport' => '51820'];
+    wgct_check($t, 'create: a peer-only name without a label is refused on name by the peer check',
+        (wgct_plan_create($s, ['name' => 'tun_x'] + $req, $conf)['errors']['name'] ?? '') === 'a WireGuard peer named tun_x already exists');
+    wgct_check($t, 'create: a name equal to a peer-only name is free when the label differs',
+        !isset(wgct_plan_create($s, ['name' => 'tun_x', 'peer_label' => 'srv-1'] + $req, $conf)['errors']['name'])
+        && isset(wgct_plan_create($s, ['name' => 'tun_x'] + $req, $conf)['errors']['name']));
+    wgct_check($t, 'create: a bad label is refused on peer_label',
+        str_starts_with(wgct_plan_create($snap, ['peer_label' => 'a b'] + $req, $conf)['errors']['peer_label'] ?? '', 'a b: 1 to 64'));
     $g4 = $p['gateways'][0]['fields'] ?? [];
     $g6 = $p['gateways'][1]['fields'] ?? [];
     wgct_check($t, 'create: gateways take the template thresholds and the standard behaviour fields',
