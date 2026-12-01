@@ -1231,6 +1231,11 @@ function wgct_edit_selftest(): int {
     wgct_check($t, 'edit peer label: inside a swap the name rides the swap\'s peer write, mode tunnel',
         $p['errors'] === [] && $p['mode'] === 'tunnel' && ($p['peer']['name'] ?? '') === 'srv-2' && ($p['peer']['pubkey'] ?? '') === $key('L')
         && $has($p['changes'], 'peer tun_b: name tun_b -> srv-2'));
+    $p = $plan(['uuid' => 'i-b', 'wan' => 'WAN_A', 'peer_label' => 'srv-2'] + $none, $swapB(['endpoint_ip' => '198.51.100.40']));
+    wgct_check($t, 'edit peer label: a swap to a new endpoint carries the name with serveraddress and serverport in one peer write, mode tunnel',
+        $p['errors'] === [] && $p['mode'] === 'tunnel'
+        && $p['peer'] === ['serveraddress' => '198.51.100.40', 'serverport' => '51820', 'name' => 'srv-2']
+        && $has($p['changes'], 'peer tun_b: name tun_b -> srv-2'));
     $p = $plan(['uuid' => 'i-b', 'wan' => 'WAN_A'] + $none, $swapB(['endpoint_ip' => '198.51.100.40']));
     wgct_check($t, 'edit peer label: a swap without a label writes no name', $p['errors'] === [] && !isset($p['peer']['name']));
     wgct_check($t, 'edit peer label: a name another peer holds is refused on peer_label, as Create refuses it',
