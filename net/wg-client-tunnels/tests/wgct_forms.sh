@@ -108,7 +108,7 @@ live=$(awk '
 # each link as "<help key> <href>", from a block keyed data-for="help_for_<field>" to its </div>, on one line or many
 links=$(printf '%s\n' "$live" | awk '
     { s = $0 }
-    match(s, /data-for="help_for_wgclienttunnels[.][a-z_]*"/) { k = substr(s, RSTART + 19, RLENGTH - 20); s = substr(s, RSTART + RLENGTH) }
+    match(s, /data-for="help_for_wgclienttunnels[.][a-z0-9_]*"/) { k = substr(s, RSTART + 19, RLENGTH - 20); s = substr(s, RSTART + RLENGTH) }
     k != "" {
         while (match(s, /href="[^"]*"|<\/div>/)) {
             t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
@@ -125,10 +125,10 @@ bad=""
 ${links:-none}
 not:
 $want"
-# the fields of general.xml that have a <help>: only those rows have a help icon to show the links
+# the fields of general.xml that have a non-empty <help>: only those rows have a help icon to show the links
 helped=$(awk '
     /<id>/ { id = $0; sub(/.*<id>/, "", id); sub(/<\/id>.*/, "", id) }
-    /<help>/ && id != "" { print id; id = "" }
+    /<help>[^<]/ && id != "" { print id; id = "" }
     /<\/field>/ { id = "" }
 ' "$F/general.xml")
 for f in wan_pins inner_source; do
@@ -140,12 +140,26 @@ for f in wan_pins inner_source; do
         || bad="$bad${bad:+
 }no block wgct-links-$f, hidden, keyed to its row's help"
 done
-# the move, as live code (not a // comment): first in the ready handler
+# the move, as live code (not a // comment), and the first statement of the ready handler: nothing before it can
+# throw and leave the blocks outside the form
+first=$(printf '%s\n' "$live" | awk '
+    seen { t = $0; sub(/^[[:space:]]+/, "", t)
+           if (t != "" && substr(t, 1, 2) != "/" "*" && substr(t, 1, 1) != "*" && substr(t, 1, 2) != "//") { print; exit } }
+    /^[[:space:]]*[$][(]document[)][.]ready[(]function [(][)] [{]$/ { seen = 1 }
+')
+printf '%s\n' "$first" | grep -q -E "^[[:space:]]*[\$][.]each[(][[]'wan_pins', 'inner_source'[]], function [(]i, f[)] [{]\$" \
+    || bad="$bad${bad:+
+}the ready handler does not start with the move of the links blocks (it starts: ${first:-nothing})"
 printf '%s\n' "$live" | grep -q -E "^[[:space:]]*[\$][.]each[(][[]'wan_pins', 'inner_source'[]], function [(]i, f[)] [{]\$" \
     && printf '%s\n' "$live" | grep -q -E "^[[:space:]]*[\$][(]'#wgclienttunnels[\\\\][\\\\][.]' [+] f[)][.]closest[(]'tr'[)][.]children[(]'td'[)][.]eq[(]1[)][.]append[(][\$][(]'#wgct-links-' [+] f[)][.]detach[(][)][)];\$" \
     || bad="$bad${bad:+
 }the page does not move each links block into its row"
-# every link to the web page opens a new tab, as core's own outside links do (target _blank, rel noopener noreferrer)
+# every link to the web page opens a new tab, as core's own outside links do (target _blank, rel noopener noreferrer);
+# a tag split over lines escapes the per-tag match, so the tags matched must be every link to the web page
+n_href=$(printf '%s\n' "$live" | grep -o -e 'href="https://legotypes' | wc -l | tr -d ' ')
+n_tag=$(printf '%s\n' "$live" | grep -o -e '<a [^>]*href="https://legotypes[^"]*"[^>]*>' | wc -l | tr -d ' ')
+[ "$n_href" = "$n_tag" ] || bad="$bad${bad:+
+}$n_href links to the web page but $n_tag whole <a> tags on one line: write each tag on one line"
 for a in $(printf '%s\n' "$live" | grep -o -e '<a [^>]*href="https://legotypes[^"]*"[^>]*>' | tr ' ' '\001'); do
     a=$(printf '%s' "$a" | tr '\001' ' ')
     { printf '%s\n' "$a" | grep -q -F 'target="_blank"' && printf '%s\n' "$a" | grep -q -E 'rel="[^"]*noopener' \
