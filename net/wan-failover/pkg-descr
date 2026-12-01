@@ -19,6 +19,12 @@ the default route actually changed.
 Plugin Changelog
 ================
 
+1.8_2
+
+* Rebuilt in OPNsense's current plugin framework: the version file also
+  records the source tree it was built from (product_tree). Nothing else
+  changes.
+
 1.8_1
 
 * The minute evaluation starts 25 s past the minute instead of on it,
