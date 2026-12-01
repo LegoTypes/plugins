@@ -31,13 +31,13 @@
         <id>wgclienttunnels.wan_pins</id>
         <label>WAN pins</label>
         <type>checkbox</type>
-        <help>Keep each tunnel's handshakes on its own WAN. The plugin writes a block rule for UDP to each tunnel's endpoint on every interface but the WAN its endpoint route binds it to. Off removes these rules; the plugin's web page (legotypes.github.io/wg-upstream-tunnels/#wan-pins) shows the equivalent rule to write by hand.</help>
+        <help>Keep each tunnel's handshakes on its own WAN. The plugin writes a block rule for UDP to each tunnel's endpoint on every interface but the WAN its endpoint route binds it to. Off removes these rules; the plugin's web page, linked below, shows the equivalent rule to write by hand.</help>
     </field>
     <field>
         <id>wgclienttunnels.inner_source</id>
         <label>Only NATed traffic into tunnels</label>
         <type>checkbox</type>
-        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. Off removes these rules; the plugin's web page (legotypes.github.io/wg-upstream-tunnels/#nat-only) shows the equivalent rule to write by hand. This setting does not keep a policy rule's traffic off the WANs: a rule that loses its gateway (a lone tunnel gateway that is disabled, or a group whose tier 1 is disabled while the others are down) sends it out by the default route. Tagging the policy rules VPN_ONLY and blocking that tag at the WANs closes this, as the web page shows (legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag).</help>
+        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. Off removes these rules; the plugin's web page, linked below, shows the equivalent rule to write by hand. This setting does not keep a policy rule's traffic off the WANs: a rule that loses its gateway (a lone tunnel gateway that is disabled, or a group whose tier 1 is disabled while the others are down) sends it out by the default route. Tagging the policy rules VPN_ONLY and blocking that tag at the WANs closes this, as the web page also shows.</help>
     </field>
     <field>
         <id>wgclienttunnels.mss_clamp</id>
