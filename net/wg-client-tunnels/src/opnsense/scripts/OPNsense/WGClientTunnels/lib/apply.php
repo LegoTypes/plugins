@@ -308,7 +308,8 @@ function wgct_apply_mode_locks(string $mode): bool {
  * @return bool whether the mode's apply writes or restarts the tunnel's own gateways, so their alarm is replayed after
  *              it; peer only has WireGuard re-read its file, and an alarm for gateways whose status did not change
  *              would only have core's monitor hook restart every monitor that reads down. Gateways whose status changed
- *              during the hold are replayed for every mode. Pure.
+ *              during the hold are replayed for every mode that holds the gateway lock (wgct_apply_mode_locks());
+ *              filter and none take no lock and replay nothing. Pure.
  */
 function wgct_apply_mode_replays(string $mode): bool {
     return in_array($mode, ['first', 'tunnel', 'routes'], true);
@@ -1493,7 +1494,7 @@ function wgct_apply_selftest(): int {
         wgct_apply_mode_locks('first') && wgct_apply_mode_locks('tunnel') && wgct_apply_mode_locks('routes')
         && wgct_apply_mode_locks('peer')
         && !wgct_apply_mode_locks('filter') && !wgct_apply_mode_locks('none') && $refusedMode);
-    wgct_check($t, 'apply: first, tunnel and routes replay the tunnel\'s own gateways; peer, filter and none replay only what changed during the hold',
+    wgct_check($t, 'apply: first, tunnel and routes replay the tunnel\'s own gateways; peer replays only what changed during its hold; filter and none take no lock and replay nothing',
         wgct_apply_mode_replays('first') && wgct_apply_mode_replays('tunnel') && wgct_apply_mode_replays('routes')
         && !wgct_apply_mode_replays('peer') && !wgct_apply_mode_replays('filter') && !wgct_apply_mode_replays('none'));
 
