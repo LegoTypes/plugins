@@ -64,7 +64,8 @@
 #         PHP's error log does not grow: no fatal reaches core's crash reporter. cron is stopped meanwhile, so no
 #         tick runs without its library, and the file is put back at once (and at exit).
 # Case 4c: the control user's Edit of rehearse with the peer label alone (no dry) answers HTTP 200, saved, with the
-#         peer mode's three steps (template reload OPNsense/Wireguard, wireguard configure, filter reload), each OK.
+#         peer mode's three steps (template reload OPNsense/Wireguard, wireguard configure of rehearse's uuid alone,
+#         filter reload), each OK.
 #         The peer's old name, read from tunnels/edit_form first, is then posted back the same way, so the VM keeps
 #         its peer as it was. Neither apply raises a gateway alarm: configd logs no "replaying gateway alarm" line
 #         between two markers, and rehearse's dpinger keeps its pid. rehearse's endpoint is a dummy, so it reads down,
@@ -413,7 +414,7 @@ peer_edit() {
     fi
     echo "$pe_out"
 }
-PEER_STEPS="template reload OPNsense/Wireguard=OK,wireguard configure=OK,filter reload=OK"
+PEER_STEPS="template reload OPNsense/Wireguard=OK,wireguard configure $UUID=OK,filter reload=OK"
 cq=$(cron_quiesce) && cq=cron-quiet
 reconcile_drained 150
 curl -sk -m 150 -o "$T/body" -u "$CTL_CRED" "$API/tunnels/edit_form/$UUID" > /dev/null

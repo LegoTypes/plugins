@@ -856,12 +856,27 @@ function wgct_edit_replayed(array $plan): array {
 }
 
 /**
+ * Edit's plan on the current config and the instance's apply-pending record: the
+ * lock decision (wgct_edit_mode_unlocked()) and the locked commit both plan here,
+ * so the mode that took the gateway lock is the mode that is saved and applied,
+ * never weaker than an apply still pending (wgct_edit_apply_mode()).
+ *
+ * @param array $prep wgct_edit_prepare() without errors
+ * @return array wgct_plan_edit()
+ */
+function wgct_edit_plan_current(#[\SensitiveParameter] array $prep): array {
+    $snap = wgct_snapshot_own_networks(wgct_action_snapshot(), $prep['own_addresses']);
+    $pending = wgct_apply_pending_record($prep['req']['uuid'])['mode'] ?? null;
+    return wgct_plan_edit($snap, wgct_refs_snapshot($snap['core']['groups']), $prep['req'], wgct_edit_swap_state($snap, $prep), $pending);
+}
+
+/**
  * Edit's config write: re-plan on a snapshot taken
  * under Config::lock(), write only the differences, save once. A plan that
  * needs a routing apply is refused, nothing written, when the caller does not
- * hold the gateway lock (it classified the edit before the lock and config
- * changed meanwhile). Every saved Edit is marked apply-pending with its mode
- * until an apply of at least that mode completes.
+ * hold the gateway lock (it classified the edit before the lock and config,
+ * or the pending record, changed meanwhile). Every saved Edit is marked
+ * apply-pending with its mode until an apply of at least that mode completes.
  *
  * @param array $prep        wgct_edit_prepare() without errors
  * @param bool  $dry         validate and preview only
@@ -872,8 +887,7 @@ function wgct_edit_replayed(array $plan): array {
 function wgct_edit_commit(#[\SensitiveParameter] array $prep, bool $dry, bool $gatewayHeld): array {
     $uuid = $prep['req']['uuid'];
     $result = wgct_action_commit(function () use ($prep, $dry, $gatewayHeld, $uuid): array {
-        $snap = wgct_snapshot_own_networks(wgct_action_snapshot(), $prep['own_addresses']);
-        $plan = wgct_plan_edit($snap, wgct_refs_snapshot($snap['core']['groups']), $prep['req'], wgct_edit_swap_state($snap, $prep));
+        $plan = wgct_edit_plan_current($prep);
         $fail = fn (array $errors): array => ['save' => false, 'result' => wgct_result([
             'errors' => $errors, 'changes' => $plan['changes'], 'dry' => $dry, 'uuid' => $uuid,
         ])];
@@ -884,7 +898,7 @@ function wgct_edit_commit(#[\SensitiveParameter] array $prep, bool $dry, bool $g
             return ['save' => false, 'result' => wgct_result(['ok' => true, 'dry' => $dry, 'uuid' => $uuid])];
         }
         if (!$dry && !$gatewayHeld && wgct_apply_mode_locks($plan['mode'])) {
-            return $fail(['general' => 'the configuration changed while the edit was prepared, and it now needs a routing apply; nothing was written, try again']);
+            return $fail(['general' => 'the configuration or its pending apply changed while the edit was prepared, and it now needs a routing apply; nothing was written, try again']);
         }
         $errors = wgct_write_edit($plan, $prep['secret']);
         if ($errors !== []) {
@@ -903,17 +917,16 @@ function wgct_edit_commit(#[\SensitiveParameter] array $prep, bool $dry, bool $g
 }
 
 /**
- * The edit's apply mode on the current config, read without any lock, to
- * decide whether to take the gateway lock before wgct_edit_commit() (the lock
- * order). A refused plan reads as none; the locked re-plan then refuses
+ * The edit's apply mode on the current config and pending record, read without
+ * any lock, to decide whether to take the gateway lock before wgct_edit_commit()
+ * (the lock order). A refused plan reads as none; the locked re-plan then refuses
  * it again, or refuses a routing change it does not hold the lock for.
  *
  * @param array $prep wgct_edit_prepare() without errors
  * @return string none, filter, peer, routes or tunnel
  */
 function wgct_edit_mode_unlocked(#[\SensitiveParameter] array $prep): string {
-    $snap = wgct_snapshot_own_networks(wgct_action_snapshot(), $prep['own_addresses']);
-    $plan = wgct_plan_edit($snap, wgct_refs_snapshot($snap['core']['groups']), $prep['req'], wgct_edit_swap_state($snap, $prep));
+    $plan = wgct_edit_plan_current($prep);
     return $plan['errors'] === [] ? $plan['mode'] : 'none';
 }
 

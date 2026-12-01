@@ -246,8 +246,8 @@ function wgct_rebind_apply_steps(string $uuid): array {
  * The apply modes of `tunnel.php apply UUID [MODE]` and the configd action
  * apply_mode, weakest first: each mode's steps do what every
  * weaker mode's do (`interface routes configure` ends with a filter reload,
- * and the tunnel applies run both; routes rereads WireGuard's files as peer
- * does), which is what lets a stronger apply settle a weaker pending record
+ * and the tunnel applies run both; routes rereads the tunnel's WireGuard file
+ * as peer does), which is what lets a stronger apply settle a weaker pending record
  * (wgct_pending_settle()).
  */
 const WGCT_APPLY_MODES = ['filter', 'peer', 'routes', 'first', 'tunnel'];
@@ -256,10 +256,14 @@ const WGCT_APPLY_MODES = ['filter', 'peer', 'routes', 'first', 'tunnel'];
  * The configd steps of an apply mode. Pure.
  * - filter: an Edit of the NAT sources alone;
  * - peer: an Edit of the peer label (with or without NAT): core's template writes it into wgN.conf as a comment,
- *   so the file is rewritten and `wireguard configure` (no uuid, as in Create's steps: core acts only on the
- *   instances whose file hash changed) rereads it with a syncconf, not a restart, for a tunnel with disableroutes;
- * - routes: an Edit of the monitor (with or without NAT: facts 1), which also rereads WireGuard's files as peer
- *   does (a no-op when no file changed), so a label saved with a monitor change is covered;
+ *   so the file is rewritten and `wireguard configure <uuid>` rereads it with a syncconf, not a restart, for a
+ *   tunnel with disableroutes. The uuid keeps core on this instance: without one it walks every enabled instance,
+ *   reloads any whose file hash differs from its stat file (core's interface prepare deletes that file whenever it
+ *   applies the interface) and destroys the disabled ones. A label alone still holds the gateway lock and ends with
+ *   a filter reload: peer must do all that filter does (the ladder below), and core flushes and reloads an adopted
+ *   instance whose routes it manages, which changes routing;
+ * - routes: an Edit of the monitor (with or without NAT: facts 1), which also rereads the tunnel's WireGuard file as
+ *   peer does (a no-op when it did not change), so a label saved with a monitor change is covered;
  * - first: Create's steps, the API's apply right after its Create;
  * - tunnel: Create's steps, then `wireguard restart`: the re-run of Create's
  *   apply and an Edit of the tunnel itself. A re-run may find a device that
@@ -277,12 +281,12 @@ function wgct_apply_mode_steps(string $mode, string $uuid): array {
         'tunnel' => array_merge(WGCT_CREATE_APPLY_STEPS, [['wireguard restart', [$uuid]]]),
         'routes' => [
             ['template reload', ['OPNsense/Wireguard']],
-            ['wireguard configure', []],
+            ['wireguard configure', [$uuid]],
             ['interface routes configure', []],
         ],
         'peer' => [
             ['template reload', ['OPNsense/Wireguard']],
-            ['wireguard configure', []],
+            ['wireguard configure', [$uuid]],
             ['filter reload', []],
         ],
         'filter' => [['filter reload', []]],
@@ -320,6 +324,24 @@ function wgct_rerun_mode(?string $recorded): string {
     return $recorded === null || $recorded === 'first' ? 'tunnel' : $recorded;
 }
 
+/**
+ * The apply an Edit runs: its own mode, or the apply the instance's pending record still needs -- the one the Apply
+ * button would run (wgct_rerun_mode()) -- when that is stronger on WGCT_APPLY_MODES. An Edit's apply settles the record
+ * only when it is at least as strong (wgct_pending_settle()), and the weaker one could run half of what is owed: the
+ * WireGuard reread of a saved swap before its endpoint route exists. The same mode decides the gateway lock. An Edit
+ * that changes nothing (none) saves nothing and runs nothing. Pure.
+ *
+ * @param string      $planned  wgct_plan_edit()'s mode from the changes alone: none or one of WGCT_APPLY_MODES
+ * @param string|null $recorded the instance's pending mode, null when nothing is pending
+ */
+function wgct_edit_apply_mode(string $planned, ?string $recorded): string {
+    if ($planned === 'none' || $recorded === null) {
+        return $planned;
+    }
+    $owed = wgct_rerun_mode($recorded);
+    return array_search($owed, WGCT_APPLY_MODES, true) > array_search($planned, WGCT_APPLY_MODES, true) ? $owed : $planned;
+}
+
 /*
  * core's wg-service-control.php takes its argument as an instance only when
  * it matches this -- a lower-case v4 uuid -- and reads anything else as a
@@ -348,31 +370,25 @@ function wgct_step_refusal(string $action, array $params): ?string {
 
 /**
  * What an action's apply means for the apply-pending record of its instance. A complete apply mode -- its exact step
- * list, every step OK -- is that mode, which settles a record of the same or a weaker mode (wgct_pending_settle()). A
- * Rebind, a Sentinel repair or a failed apply is null and settles nothing. A saved Remove is 'forget' whatever its
- * apply did: the instance is no longer in config, so the record could never be shown or cleared again. Pure.
+ * list for this instance (wgct_apply_mode_steps()), every step OK -- is that mode, which settles a record of the same or
+ * a weaker mode (wgct_pending_settle()). A Rebind, a Sentinel repair, another instance's steps or a failed apply is null
+ * and settles nothing. A saved Remove is 'forget' whatever its apply did: the instance is no longer in config, so the
+ * record could never be shown or cleared again. Pure.
  *
  * @param list<array{0: string, 1: list<string>}> $steps  the action's configd steps
  * @param list<string>                            $failed wgct_failed_steps() of its apply
+ * @param string                                  $uuid   the instance whose record it settles
  * @return string|null 'forget', one of WGCT_APPLY_MODES, or null
  */
-function wgct_pending_outcome(array $steps, array $failed): ?string {
+function wgct_pending_outcome(array $steps, array $failed, string $uuid): ?string {
     if ($steps === WGCT_REMOVE_APPLY_STEPS) {
         return 'forget';
     }
     if ($failed !== []) {
         return null;
     }
-    if ($steps === WGCT_CREATE_APPLY_STEPS) {
-        return 'first';
-    }
-    $n = count(WGCT_CREATE_APPLY_STEPS);
-    if (count($steps) === $n + 1 && array_slice($steps, 0, $n) === WGCT_CREATE_APPLY_STEPS
-        && $steps[$n][0] === 'wireguard restart') {
-        return 'tunnel';
-    }
-    foreach (['routes', 'peer', 'filter'] as $mode) {
-        if ($steps === wgct_apply_mode_steps($mode, '')) {
+    foreach (WGCT_APPLY_MODES as $mode) {
+        if ($steps === wgct_apply_mode_steps($mode, $uuid)) {
             return $mode;
         }
     }
@@ -954,7 +970,7 @@ function wgct_routing_action(callable $commit, bool $dry): array {
         $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed)
             . '; the reconcile repairs what it can and the findings show the rest';
     }
-    $outcome = wgct_pending_outcome($result['steps'], $failed);
+    $outcome = wgct_pending_outcome($result['steps'], $failed, $result['uuid']);
     if ($result['uuid'] !== '' && $outcome !== null) {
         wgct_settle_apply_pending($result['uuid'], $outcome, $seen);
     }
@@ -1004,7 +1020,7 @@ function wgct_filter_action(callable $commit): array {
         $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed)
             . '; the reconcile repairs what it can and the findings show the rest';
     }
-    $outcome = wgct_pending_outcome($result['steps'], $failed);
+    $outcome = wgct_pending_outcome($result['steps'], $failed, $result['uuid']);
     if ($result['uuid'] !== '' && $outcome !== null) {
         wgct_settle_apply_pending($result['uuid'], $outcome, $seen);
     }
@@ -1076,7 +1092,7 @@ function wgct_apply_only(string $uuid, ?string $mode = null): array {
         $result['errors']['apply'] = 'these apply steps failed: ' . implode(', ', $failed)
             . '; the reconcile repairs what it can and the findings show the rest';
     }
-    $outcome = wgct_pending_outcome($steps, $failed);
+    $outcome = wgct_pending_outcome($steps, $failed, $uuid);
     if ($outcome !== null) {
         wgct_settle_apply_pending($uuid, $outcome, $seen);
     }
@@ -1408,6 +1424,7 @@ function wgct_apply_selftest(): int {
     wgct_check($t, 'apply: a refused/failed commit leaves ours empty, but a gateway that changed meanwhile is still replayed',
         wgct_replay_set([], ['WAN_A' => 'none'], ['WAN_A' => 'down'], $forceDown) === ['WAN_A' => false]);
     $u1 = '00000000-0000-4000-8000-000000000001';
+    $u2 = '00000000-0000-4000-8000-000000000002';
     wgct_check($t, 'apply: the pending record keeps only uuid entries with a time (and a mode, once written by 3.1)',
         wgct_pending_from_json([$u1 => 1700000000, 'not-a-uuid' => 1, '00000000-0000-4000-8000-000000000002' => 'soon'])
             === [$u1 => ['at' => 1700000000, 'mode' => 'first', 'mark' => 0]]);
@@ -1460,9 +1477,12 @@ function wgct_apply_selftest(): int {
     wgct_check($t, 'apply: modes -- first is Create\'s steps, tunnel adds wireguard restart <uuid>, routes and peer reread the WireGuard files, filter is one step',
         wgct_apply_mode_steps('first', $u1) === WGCT_CREATE_APPLY_STEPS
         && wgct_apply_mode_steps('tunnel', $u1) === array_merge(WGCT_CREATE_APPLY_STEPS, [['wireguard restart', [$u1]]])
-        && wgct_apply_mode_steps('routes', $u1) === [['template reload', ['OPNsense/Wireguard']], ['wireguard configure', []], ['interface routes configure', []]]
-        && wgct_apply_mode_steps('peer', $u1) === [['template reload', ['OPNsense/Wireguard']], ['wireguard configure', []], ['filter reload', []]]
+        && wgct_apply_mode_steps('routes', $u1) === [['template reload', ['OPNsense/Wireguard']], ['wireguard configure', [$u1]], ['interface routes configure', []]]
+        && wgct_apply_mode_steps('peer', $u1) === [['template reload', ['OPNsense/Wireguard']], ['wireguard configure', [$u1]], ['filter reload', []]]
         && wgct_apply_mode_steps('filter', $u1) === [['filter reload', []]]);
+    wgct_check($t, 'apply: peer and routes configure the tunnel\'s own instance alone, a uuid core reads as one instance (never the all-instance walk)',
+        wgct_apply_mode_steps('peer', $u1)[1] === ['wireguard configure', [$u1]] && wgct_step_refusal('wireguard configure', [$u1]) === null
+        && wgct_apply_mode_steps('routes', $u1)[1] === ['wireguard configure', [$u1]]);
     $refusedMode = false;
     try {
         wgct_apply_mode_steps('none', $u1);
@@ -1479,21 +1499,35 @@ function wgct_apply_selftest(): int {
 
     /* apply-pending: each complete mode is its outcome; a saved Remove forgets the record */
     $sentinelSteps = [['interface loopback configure', []], ['interface routes configure', []]];
-    wgct_check($t, 'apply: pending outcome -- each mode\'s complete step list with every step OK is that mode',
-        wgct_pending_outcome(WGCT_CREATE_APPLY_STEPS, []) === 'first'
-        && wgct_pending_outcome(wgct_apply_mode_steps('tunnel', $u1), []) === 'tunnel'
-        && wgct_pending_outcome(wgct_apply_mode_steps('routes', $u1), []) === 'routes'
-        && wgct_pending_outcome(wgct_apply_mode_steps('peer', $u1), []) === 'peer'
-        && wgct_pending_outcome(wgct_apply_mode_steps('filter', $u1), []) === 'filter');
+    wgct_check($t, 'apply: pending outcome -- each mode\'s complete step list for the instance, with every step OK, is that mode',
+        wgct_pending_outcome(WGCT_CREATE_APPLY_STEPS, [], $u1) === 'first'
+        && wgct_pending_outcome(wgct_apply_mode_steps('tunnel', $u1), [], $u1) === 'tunnel'
+        && wgct_pending_outcome(wgct_apply_mode_steps('routes', $u1), [], $u1) === 'routes'
+        && wgct_pending_outcome(wgct_apply_mode_steps('peer', $u1), [], $u1) === 'peer'
+        && wgct_pending_outcome(wgct_apply_mode_steps('filter', $u1), [], $u1) === 'filter');
+    wgct_check($t, 'apply: pending outcome -- another instance\'s step list is no mode of this one',
+        wgct_pending_outcome(wgct_apply_mode_steps('peer', $u2), [], $u1) === null
+        && wgct_pending_outcome(wgct_apply_mode_steps('routes', $u2), [], $u1) === null
+        && wgct_pending_outcome(wgct_apply_mode_steps('tunnel', $u2), [], $u1) === null);
     wgct_check($t, 'apply: pending outcome -- none for a failed step, a Rebind, a Sentinel apply or a partial list',
-        wgct_pending_outcome(WGCT_CREATE_APPLY_STEPS, ['wireguard configure']) === null
-        && wgct_pending_outcome(wgct_apply_mode_steps('tunnel', $u1), ['wireguard restart ' . $u1]) === null
-        && wgct_pending_outcome(wgct_apply_mode_steps('filter', $u1), ['filter reload']) === null
-        && wgct_pending_outcome(wgct_rebind_apply_steps($u1), []) === null
-        && wgct_pending_outcome($sentinelSteps, []) === null
-        && wgct_pending_outcome(array_slice(WGCT_CREATE_APPLY_STEPS, 1), []) === null);
+        wgct_pending_outcome(WGCT_CREATE_APPLY_STEPS, ['wireguard configure'], $u1) === null
+        && wgct_pending_outcome(wgct_apply_mode_steps('tunnel', $u1), ['wireguard restart ' . $u1], $u1) === null
+        && wgct_pending_outcome(wgct_apply_mode_steps('filter', $u1), ['filter reload'], $u1) === null
+        && wgct_pending_outcome(wgct_rebind_apply_steps($u1), [], $u1) === null
+        && wgct_pending_outcome($sentinelSteps, [], $u1) === null
+        && wgct_pending_outcome(array_slice(WGCT_CREATE_APPLY_STEPS, 1), [], $u1) === null);
     wgct_check($t, 'apply: a saved Remove forgets the record even when its apply failed (the instance is gone from config)',
-        wgct_pending_outcome(WGCT_REMOVE_APPLY_STEPS, ['filter reload']) === 'forget');
+        wgct_pending_outcome(WGCT_REMOVE_APPLY_STEPS, ['filter reload'], $u1) === 'forget');
+    wgct_check($t, 'apply: an Edit runs the stronger of its own mode and the one its pending record still needs, as the Apply button would run it',
+        wgct_edit_apply_mode('peer', null) === 'peer'
+        && wgct_edit_apply_mode('peer', 'routes') === 'routes'
+        && wgct_edit_apply_mode('filter', 'peer') === 'peer'
+        && wgct_edit_apply_mode('routes', 'peer') === 'routes'
+        && wgct_edit_apply_mode('peer', 'first') === 'tunnel'
+        && wgct_edit_apply_mode('tunnel', 'filter') === 'tunnel'
+        && wgct_edit_apply_mode('filter', 'filter') === 'filter');
+    wgct_check($t, 'apply: an Edit that changes nothing runs nothing, whatever its pending record needs (the Apply button runs that)',
+        wgct_edit_apply_mode('none', 'routes') === 'none' && wgct_edit_apply_mode('none', null) === 'none');
     $rec = wgct_pending_mark([], $u1, 'filter', 100, 1);
     wgct_check($t, 'apply: pending mark -- the stronger of the recorded and the new mode is kept, with the new time and mark',
         $rec === [$u1 => ['at' => 100, 'mode' => 'filter', 'mark' => 1]]
