@@ -894,7 +894,8 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): arr
         default => "apply: the tunnel apply (as Create's), then wireguard restart, so {$label} handshakes again on its new path",
     };
     $plan['changes'] = $c;
-    $plan['replay'] = array_values(array_filter(
+    /* peer writes no gateway and restarts no monitor, so it replays none of the tunnel's own (wgct_apply_mode_replays()) */
+    $plan['replay'] = $plan['mode'] === 'peer' ? [] : array_values(array_filter(
         [$t['gw4'], $v6Change === 'on' ? $name6 : ($v6Change === 'off' ? null : $t['gw6'])],
         fn (?string $g): bool => $g !== null
     ));
@@ -1221,12 +1222,16 @@ function wgct_edit_selftest(): int {
     wgct_check($t, 'edit peer label: a new label alone renames the peer, apply mode peer',
         $p['errors'] === [] && $p['mode'] === 'peer' && $p['peer'] === ['name' => 'srv-2']
         && $p['changes'] === ['peer tun_a: name tun_a -> srv-2', $peerApply]);
+    wgct_check($t, 'edit peer label: a label alone replays none of the tunnel\'s gateways (no gateway written, no monitor restarted)',
+        $p['mode'] === 'peer' && $p['replay'] === []);
     $p = $plan(['peer_label' => 'srv-2', 'nat' => ['inet' => ['opt3'], 'inet6' => null]] + $none);
     wgct_check($t, 'edit peer label: with a NAT change the mode is peer, not filter',
         $p['errors'] === [] && $p['mode'] === 'peer' && $p['nat']['delete'] !== []);
     $p = $plan(['peer_label' => 'srv-2', 'monitor' => '203.0.113.20'] + $none);
     wgct_check($t, 'edit peer label: with a monitor change the mode is routes',
         $p['errors'] === [] && $p['mode'] === 'routes' && $p['peer'] === ['name' => 'srv-2']);
+    wgct_check($t, 'edit peer label: with a monitor change both gateways are replayed, as routes replays them',
+        $p['mode'] === 'routes' && $p['replay'] === ['tun_a', 'tun_a-ipv6']);
     $p = $plan(['uuid' => 'i-b', 'peer_label' => 'srv-2'] + $none, $swapB(['peer_pubkey' => $key('L')], $key('K'), false));
     wgct_check($t, 'edit peer label: inside a swap the name rides the swap\'s peer write, mode tunnel',
         $p['errors'] === [] && $p['mode'] === 'tunnel' && ($p['peer']['name'] ?? '') === 'srv-2' && ($p['peer']['pubkey'] ?? '') === $key('L')
