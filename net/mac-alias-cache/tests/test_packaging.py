@@ -335,11 +335,11 @@ def test_changelog_has_version():
     version = variables["PLUGIN_VERSION"]
     if "PLUGIN_REVISION" in variables:
         version += "_" + variables["PLUGIN_REVISION"]
-    # a feature release: the minor version, with no revision
-    assert version == "1.4"
+    # a revision of the feature release: rebuilt in the current plugin framework, nothing else changes
+    assert version == "1.4_1"
     versions = changelog()
     assert versions[0] == version
-    assert len(versions) == len(set(versions)) and versions[1] == "1.3"
+    assert len(versions) == len(set(versions)) and versions[1:3] == ["1.4", "1.3"]
 
 
 def test_the_package_describes_both_of_its_functions_and_the_limits():
