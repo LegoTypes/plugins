@@ -101,7 +101,9 @@ Plugin Changelog
   rules were never affected
 * The help of WAN pins and Only NATed traffic into tunnels says these
   are block rules the plugin writes, and that the plugin's web page
-  shows the equivalent rule to write by hand. Under each row's help, a
+  shows the equivalent rule to write by hand. Each says to leave it on
+  unless you write that rule yourself: off, the plugin stops writing its
+  rules and never changes rules of your own. Under each row's help, a
   link opens that section of the web page in a new tab; the help icon
   and full help show and hide it with the help, and the help text
   itself stays plain. The WAN pins help no longer says "any WAN": the
