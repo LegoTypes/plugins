@@ -52,6 +52,7 @@ const WGCT_GATEWAY_LOCK_FILE = '/tmp/filter_reload_gateway.lock';
 /* core files the contract check reads (wgct_core_contract) */
 const WGCT_CORE_ACTIONS_INTERFACE = '/usr/local/opnsense/service/conf/actions.d/actions_interface.conf';
 const WGCT_CORE_ROUTING_SCRIPT = '/usr/local/etc/rc.routing_configure';
+const WGCT_CORE_PEER_MODEL = '/usr/local/opnsense/mvc/app/models/OPNsense/Wireguard/Client.xml';
 /*
  * Every core internal the plugin copies, with the texts in core's file that show core still does what the copy
  * assumes, as 26.7.7 holds them: each the line the copy relies on, exact enough that a similar line elsewhere in the
@@ -123,6 +124,17 @@ const WGCT_CORE_COPIES = [
         'texts' => [
             "killbypid('/var/run/gateway_watcher.pid', 'HUP');",
             "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,",
+        ],
+    ],
+    /*
+     * wgct_peer_label_error() judges a peer label by core's peer-name mask. One text holds the name field's tag, its
+     * Required line and the mask together, since Server.xml carries the same mask for the server's name
+     */
+    'peer_name_mask' => [
+        'path' => WGCT_CORE_PEER_MODEL,
+        'texts' => [
+            "<name type=\"TextField\">\n                    <Required>Y</Required>\n"
+            . '                    <Mask>/^([0-9a-zA-Z._\-]){1,64}$/u</Mask>',
         ],
     ],
     /* wgct_core_read_routes() reads the static routes raw, keeping the Routes model's view of them: enabled by default */
