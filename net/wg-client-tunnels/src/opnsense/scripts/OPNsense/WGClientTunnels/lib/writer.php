@@ -908,7 +908,7 @@ function wgct_edit_mode_unlocked(#[\SensitiveParameter] array $prep): string {
 
 /**
  * Edit from the command line: preview, or the whole pipeline with the lock
- * its apply needs -- routes/tunnel through wgct_routing_action() (gateway
+ * its apply needs -- peer/routes/tunnel through wgct_routing_action() (gateway
  * lock, route todos, apply, replay, reconcile), filter/none through
  * wgct_filter_action() (config lock only).
  *
