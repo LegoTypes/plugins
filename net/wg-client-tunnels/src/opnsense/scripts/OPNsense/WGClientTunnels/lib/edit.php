@@ -521,11 +521,6 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap, ?str
             $plan['peer']['name'] = $req['peer_label'];
             $need['peer'] = true;
             $c[] = "peer {$label}: name {$peerCore['name']} -> {$req['peer_label']}";
-            /* WireGuard's reread (core's wg_start()) sets the instance MTU and does not reapply the interface's */
-            $mtuAfter = isset($plan['instance']['mtu']) ? (int)$plan['instance']['mtu'] : $mtuNow;
-            if ($ifMtu !== '' && (int)$ifMtu !== $mtuAfter && !in_array($mtuNote, $c, true)) {
-                $c[] = $mtuNote;
-            }
         }
     }
 
@@ -903,6 +898,17 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap, ?str
     $plan['mode'] = wgct_edit_apply_mode($own, $pending);
     if ($plan['mode'] !== $own) {
         $c[] = "NOTE apply-pending: an earlier change to {$label} still needs the {$plan['mode']} apply, so this edit runs it instead of its own {$own} apply";
+    }
+    /* a rename rewrites wgN.conf. On the peer and routes applies WireGuard's reread (core's wg_start()) sets the instance
+     * MTU when one is set, and reapplies the interface's only when core reloads the instance (Disable routes off); the
+     * tunnel applies end with a restart, which reapplies the interface's */
+    $mtuAfter = isset($plan['instance']['mtu']) ? (int)$plan['instance']['mtu'] : $mtuNow;
+    if ($need['peer'] && $ifMtu !== '' && (int)$ifMtu !== $mtuAfter && !in_array($mtuNote, $c, true)) {
+        $c[] = in_array($plan['mode'], ['peer', 'routes'], true) && $inst['mtu'] !== ''
+            ? "NOTE mtu-override: WireGuard's reread sets {$t['device']} to the instance MTU {$mtuAfter}; with Disable routes on"
+                . " (every tunnel the plugin creates) it stays there until interface {$opt} is next applied, which sets its MTU"
+                . " {$ifMtu} again; an instance whose routes core manages is reloaded by core and keeps {$ifMtu}"
+            : $mtuNote;
     }
     if ($plan['mode'] === 'tunnel' && !$snap['wireguard_enabled']) {
         $c[] = 'WARNING WireGuard is disabled (VPN > WireGuard > Settings); the tunnel starts once it is enabled';
@@ -1282,12 +1288,30 @@ function wgct_edit_selftest(): int {
         $p['errors'] === [] && $p['mode'] === 'none');
     $s = $snap;
     $s['core']['interfaces']['opt11']['mtu'] = '1300';
+    $reread = 'NOTE mtu-override: WireGuard\'s reread sets wg1 to the instance MTU 1420; with Disable routes on'
+        . ' (every tunnel the plugin creates) it stays there until interface opt11 is next applied, which sets its MTU'
+        . ' 1300 again; an instance whose routes core manages is reloaded by core and keeps 1300';
+    $mtuNotes = fn (array $p): array => array_values(array_filter($p['changes'], fn (string $l): bool => str_starts_with($l, 'NOTE mtu-override')));
     $p = $plan(['peer_label' => 'srv-2'] + $none, null, $s);
-    wgct_check($t, 'edit peer label: a rename on a tunnel whose interface MTU overrides the instance MTU says the mtu-override finding stays',
-        $p['mode'] === 'peer' && $has($p['changes'], 'NOTE mtu-override: interface opt11 sets its own MTU 1300'));
+    wgct_check($t, 'edit peer label: a rename on the peer apply, interface MTU overriding a set instance MTU => the reread sets the instance MTU until the interface is next applied',
+        $p['mode'] === 'peer' && $mtuNotes($p) === [$reread]);
+    $p = $plan(['peer_label' => 'srv-2', 'monitor' => '203.0.113.20'] + $none, null, $s);
+    wgct_check($t, 'edit peer label: ... and on the routes apply, which rereads the same way',
+        $p['mode'] === 'routes' && $mtuNotes($p) === [$reread]);
+    $p = $plan(['peer_label' => 'srv-2'] + $none, null, $s, [], 'first');
+    wgct_check($t, 'edit peer label: a rename that runs a pending tunnel apply says the interface MTU wins (the restart reapplies it)',
+        $p['mode'] === 'tunnel' && count($mtuNotes($p)) === 1 && str_starts_with($mtuNotes($p)[0], 'NOTE mtu-override: interface opt11 sets its own MTU 1300'));
+    $s2 = $s;
+    $s2['core']['instances']['i-a']['mtu'] = '';
+    $p = $plan(['peer_label' => 'srv-2'] + $none, null, $s2);
+    wgct_check($t, 'edit peer label: a rename on an instance without an MTU says the interface MTU wins (the reread sets none)',
+        $p['mode'] === 'peer' && count($mtuNotes($p)) === 1 && str_starts_with($mtuNotes($p)[0], 'NOTE mtu-override: interface opt11 sets its own MTU 1300'));
     $p = $plan(['peer_label' => 'srv-2', 'mtu' => 1400] + $none, null, $s);
-    wgct_check($t, 'edit peer label: a rename with a new MTU the interface overrides says it once',
-        count(array_filter($p['changes'], fn (string $l): bool => str_starts_with($l, 'NOTE mtu-override'))) === 1);
+    wgct_check($t, 'edit peer label: a rename with a new MTU the interface overrides says it once, as the MTU change says it',
+        $p['mode'] === 'tunnel' && count($mtuNotes($p)) === 1 && str_starts_with($mtuNotes($p)[0], 'NOTE mtu-override: interface opt11 sets its own MTU 1300'));
+    $p = $plan(['peer_label' => 'srv-2', 'mtu' => 1300] + $none, null, $s);
+    wgct_check($t, 'edit peer label: a rename with a new MTU equal to the interface MTU says nothing about it',
+        $p['mode'] === 'tunnel' && $mtuNotes($p) === []);
     wgct_check($t, 'edit peer label: no mtu-override line on a tunnel without the override',
         !$has($plan(['peer_label' => 'srv-2'] + $none)['changes'], 'mtu-override'));
 
