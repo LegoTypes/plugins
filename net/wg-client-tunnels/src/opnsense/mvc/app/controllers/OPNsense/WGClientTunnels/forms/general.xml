@@ -31,13 +31,13 @@
         <id>wgclienttunnels.wan_pins</id>
         <label>WAN pins</label>
         <type>checkbox</type>
-        <help>Keep each tunnel's handshakes on its own WAN. The plugin writes a block rule for UDP to each tunnel's endpoint on every interface but the WAN its endpoint route binds it to. Off removes these rules; the plugin's page shows the equivalent rule to write by hand.</help>
+        <help>Keep each tunnel's handshakes on its own WAN. The plugin writes a block rule for UDP to each tunnel's endpoint on every interface but the WAN its endpoint route binds it to. Off removes these rules; the plugin's web page (legotypes.github.io/wg-upstream-tunnels) shows the equivalent rule to write by hand.</help>
     </field>
     <field>
         <id>wgclienttunnels.inner_source</id>
         <label>Only NATed traffic into tunnels</label>
         <type>checkbox</type>
-        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. Off removes these rules; the plugin's page shows the equivalent rule to write by hand.</help>
+        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. Off removes these rules; the plugin's web page (legotypes.github.io/wg-upstream-tunnels) shows the equivalent rule to write by hand.</help>
     </field>
     <field>
         <id>wgclienttunnels.mss_clamp</id>
