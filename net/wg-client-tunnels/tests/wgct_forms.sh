@@ -84,6 +84,37 @@ report "page: no inline style block and no width style" "$(grep -n -e '<style' -
 
 report "page: no brief beside core's help" "$(grep -n -e 'brief' "$V"; forms '<brief>')"
 
+# The web page's sections are links on the page, never in help text (a link there puts markup and an address into
+# translation): each sits in a block that carries its row's help key (data-for help_for_<field>), so the row's help
+# icon and core's full help show and hide it with the help, and the page moves the block into the row
+report "forms: no web address in help" "$(printf '%s\n' "$texts" | grep -e 'legotypes[.]github[.]io' -e 'https\{0,1\}:')"
+links=$(awk '
+    /data-for="help_for_wgclienttunnels[.]/ { k = $0; sub(/.*data-for="help_for_/, "", k); sub(/".*/, "", k); next }
+    k != "" && /<\/div>/ { k = ""; next }
+    k != "" { s = $0; while (match(s, /href="[^"]*"/)) { print k " " substr(s, RSTART + 6, RLENGTH - 7); s = substr(s, RSTART + RLENGTH) } }
+' "$V")
+want="wgclienttunnels.wan_pins https://legotypes.github.io/wg-upstream-tunnels/#wan-pins
+wgclienttunnels.inner_source https://legotypes.github.io/wg-upstream-tunnels/#nat-only
+wgclienttunnels.inner_source https://legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag"
+bad=""
+[ "$links" = "$want" ] || bad="the links by row's help key are:
+${links:-none}
+not:
+$want"
+for f in wan_pins inner_source; do
+    grep -q -F "id=\"wgct-links-$f\" class=\"hidden\" data-for=\"help_for_wgclienttunnels.$f\"" "$V" \
+        || bad="$bad${bad:+
+}no hidden block wgct-links-$f keyed to its row's help"
+done
+grep -q -F "\$.each(['wan_pins', 'inner_source'], function (i, f) {" "$V" \
+    && grep -q -F "\$('#wgclienttunnels\\\\.' + f).closest('tr').children('td').eq(1).append(\$('#wgct-links-' + f).detach());" "$V" \
+    || bad="$bad${bad:+
+}the page does not move each links block into its row"
+[ -z "$(grep -n -e 'href="https://legotypes' "$V" | grep -v -e 'target="_blank" rel="noopener"')" ] \
+    || bad="$bad${bad:+
+}a web page link opens over the plugin's page (no target=\"_blank\" rel=\"noopener\")"
+report "page: the WAN pins and NATed traffic rows link their web page sections inside the row's help" "$bad"
+
 bad=""
 grep -q -F "partial('layout_partials/base_apply_button', {'data_endpoint': '/api/wgclienttunnels/service/reconfigure', 'data_service_widget': 'wgclienttunnels'" "$V" \
     || bad="no base_apply_button for service/reconfigure with the service widget"
