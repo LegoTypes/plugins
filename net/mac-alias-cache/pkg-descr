@@ -10,9 +10,11 @@ or "configctl macaliascache flush").
 It can also give each MAC alias the IPv6 addresses host discovery
 misses. Host discovery records an address when it sees a host send a
 neighbor solicitation or advertisement from it. A host that answers for
-a privacy address from its stable address never gets a row for the
-privacy address (opnsense/hostwatch#39), and a rule on the alias then
-misses the connections the host opens from it. With the setting "Add
+a privacy address from its stable address gets no row for the privacy
+address unless host discovery's Promiscuous mode is on, which records it
+from the host's duplicate address detection probe (opnsense/hostwatch#39);
+with it off, a rule on the alias misses the connections the host opens
+from it. With the setting "Add
 addresses from the neighbor table" on the plugin's page turned on, and
 while host discovery is on, the plugin adds to core's cache, each
 minute, the IPv6 addresses the kernel's neighbor table has for a MAC of
