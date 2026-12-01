@@ -28,7 +28,7 @@
  * Edit: the request check, the outbound NAT
  * as Edit sees it, the dialog's prefill and the planner. All pure. The
  * planner compares the requested values with the derived record and returns
- * only the differences, the apply mode they need (none < filter < routes <
+ * only the differences, the apply mode they need (none < filter < peer < routes <
  * tunnel), or why it cannot proceed. A replacement config's private and
  * preshared keys never reach this file: the planner sees the config's public
  * parts, our public key, and whether its preshared key equals the stored one.
@@ -425,7 +425,7 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): arr
     $plan['peer_uuid'] = $peerUuid;
     $e = [];
     $c = [];
-    $need = ['tunnel' => false, 'routes' => false, 'filter' => false];
+    $need = ['tunnel' => false, 'routes' => false, 'peer' => false, 'filter' => false];
 
     /* MTU */
     $mtuNow = wgct_edit_instance_mtu($inst);
@@ -497,6 +497,25 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): arr
                     $e['config'] = "{$pub['endpoint_ip']} is the monitor of {$gwName}; a tunnel endpoint may not be a monitor IP";
                 }
             }
+        }
+    }
+
+    /* the peer's name: a label equal to the current name is no change, so a name core accepted earlier is not judged again */
+    if ($req['peer_label'] !== null && $req['peer_label'] !== $peerCore['name']) {
+        $labelError = wgct_peer_label_error($req['peer_label']);
+        if ($labelError !== null) {
+            $e['peer_label'] = $labelError;
+        } else {
+            foreach ($core['peers'] as $otherPeerUuid => $otherPeerCore) {
+                if ((string)$otherPeerUuid !== $peerUuid && $otherPeerCore['name'] === $req['peer_label']) {
+                    $e['peer_label'] = "a WireGuard peer named {$req['peer_label']} already exists";
+                }
+            }
+        }
+        if (!isset($e['peer_label'])) {
+            $plan['peer']['name'] = $req['peer_label'];
+            $need['peer'] = true;
+            $c[] = "peer {$label}: name {$peerCore['name']} -> {$req['peer_label']}";
         }
     }
 
@@ -860,7 +879,7 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): arr
         $plan['errors'] = $e;
         return $plan;
     }
-    $plan['mode'] = $need['tunnel'] ? 'tunnel' : ($need['routes'] ? 'routes' : ($need['filter'] ? 'filter' : 'none'));
+    $plan['mode'] = $need['tunnel'] ? 'tunnel' : ($need['routes'] ? 'routes' : ($need['peer'] ? 'peer' : ($need['filter'] ? 'filter' : 'none')));
     if ($plan['mode'] === 'none') {
         $plan['changes'] = [];
         return $plan;
@@ -870,7 +889,8 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): arr
     }
     $c[] = match ($plan['mode']) {
         'filter' => 'apply: filter reload',
-        'routes' => 'apply: interface routes configure (gateways and monitors; it ends with a filter reload)',
+        'peer' => "apply: WireGuard reads {$label}'s new configuration (template reload, wireguard configure), then a filter reload; a tunnel Create made is not restarted",
+        'routes' => 'apply: template reload and wireguard configure (WireGuard rereads changed files only), then interface routes configure (gateways and monitors; it ends with a filter reload)',
         default => "apply: the tunnel apply (as Create's), then wireguard restart, so {$label} handshakes again on its new path",
     };
     $plan['changes'] = $c;
@@ -911,8 +931,8 @@ function wgct_edit_selftest(): int {
     $key = fn (string $c): string => base64_encode(str_repeat($c, 32));
     $has = fn (array $lines, string $needle): bool => array_filter($lines, fn (string $l): bool => str_contains($l, $needle)) !== [];
     $u = '00000000-0000-4000-8000-000000000001';
-    $none = ['uuid' => 'i-a', 'wan' => null, 'monitor' => null, 'monitor6' => null, 'mtu' => null, 'ipv6' => null, 'unique' => null, 'nat' => ['inet' => null, 'inet6' => null]];
-    $keepA = ['uuid' => 'i-a', 'wan' => 'WAN_A', 'monitor' => '203.0.113.9', 'monitor6' => '2001:db8:ffff::9', 'mtu' => 1420, 'ipv6' => true, 'unique' => true,
+    $none = ['uuid' => 'i-a', 'peer_label' => null, 'wan' => null, 'monitor' => null, 'monitor6' => null, 'mtu' => null, 'ipv6' => null, 'unique' => null, 'nat' => ['inet' => null, 'inet6' => null]];
+    $keepA = ['uuid' => 'i-a', 'peer_label' => null, 'wan' => 'WAN_A', 'monitor' => '203.0.113.9', 'monitor6' => '2001:db8:ffff::9', 'mtu' => 1420, 'ipv6' => true, 'unique' => true,
               'nat' => ['inet' => ['opt3', 'TailscaleNetworks'], 'inet6' => ['opt3']]];
     $plan = fn (array $req, ?array $swap = null, ?array $s = null, array $refs = []): array => wgct_plan_edit($s ?? $snap, $refs, $req, $swap);
     /* tun_b's current config, with public overrides */
@@ -1192,6 +1212,37 @@ function wgct_edit_selftest(): int {
         !isset($plan(['ipv6' => false] + $keepA)['errors']['monitor6']));
 
     /* ---- server swap ---- */
+    /* ---- the peer label ---- */
+    $peerApply = 'apply: WireGuard reads tun_a\'s new configuration (template reload, wireguard configure), then a filter reload; a tunnel Create made is not restarted';
+    $p = $plan(['peer_label' => 'tun_a'] + $none);
+    wgct_check($t, 'edit peer label: the current name is no change (mode none, no peer write, no lines)',
+        $p['errors'] === [] && $p['mode'] === 'none' && $p['peer'] === [] && $p['changes'] === []);
+    $p = $plan(['peer_label' => 'srv-2'] + $none);
+    wgct_check($t, 'edit peer label: a new label alone renames the peer, apply mode peer',
+        $p['errors'] === [] && $p['mode'] === 'peer' && $p['peer'] === ['name' => 'srv-2']
+        && $p['changes'] === ['peer tun_a: name tun_a -> srv-2', $peerApply]);
+    $p = $plan(['peer_label' => 'srv-2', 'nat' => ['inet' => ['opt3'], 'inet6' => null]] + $none);
+    wgct_check($t, 'edit peer label: with a NAT change the mode is peer, not filter',
+        $p['errors'] === [] && $p['mode'] === 'peer' && $p['nat']['delete'] !== []);
+    $p = $plan(['peer_label' => 'srv-2', 'monitor' => '203.0.113.20'] + $none);
+    wgct_check($t, 'edit peer label: with a monitor change the mode is routes',
+        $p['errors'] === [] && $p['mode'] === 'routes' && $p['peer'] === ['name' => 'srv-2']);
+    $p = $plan(['uuid' => 'i-b', 'peer_label' => 'srv-2'] + $none, $swapB(['peer_pubkey' => $key('L')], $key('K'), false));
+    wgct_check($t, 'edit peer label: inside a swap the name rides the swap\'s peer write, mode tunnel',
+        $p['errors'] === [] && $p['mode'] === 'tunnel' && ($p['peer']['name'] ?? '') === 'srv-2' && ($p['peer']['pubkey'] ?? '') === $key('L')
+        && $has($p['changes'], 'peer tun_b: name tun_b -> srv-2'));
+    $p = $plan(['uuid' => 'i-b', 'wan' => 'WAN_A'] + $none, $swapB(['endpoint_ip' => '198.51.100.40']));
+    wgct_check($t, 'edit peer label: a swap without a label writes no name', $p['errors'] === [] && !isset($p['peer']['name']));
+    wgct_check($t, 'edit peer label: a name another peer holds is refused on peer_label, as Create refuses it',
+        ($plan(['peer_label' => 'tun_b'] + $none)['errors']['peer_label'] ?? '') === 'a WireGuard peer named tun_b already exists');
+    wgct_check($t, 'edit peer label: a label outside core\'s mask is refused, naming it',
+        str_contains($plan(['peer_label' => 'a b'] + $none)['errors']['peer_label'] ?? '', 'a b'));
+    $s = $snap;
+    $s['core']['peers']['p-a']['name'] = 'a b';
+    $p = $plan(['peer_label' => 'a b'] + $none, null, $s);
+    wgct_check($t, 'edit peer label: an unchanged name core accepted earlier is not judged again',
+        $p['errors'] === [] && $p['mode'] === 'none');
+
     $p = $plan(['uuid' => 'i-b'] + $none, $swapB(['peer_pubkey' => $key('L'), 'has_psk' => true], $key('K'), false));
     wgct_check($t, 'edit: a new config for the same server replaces the keys only; no route change; no private key in the plan',
         $p['errors'] === [] && $p['swap_keys'] === true && $p['instance'] === ['pubkey' => $key('K')] && $p['peer'] === ['pubkey' => $key('L')]
