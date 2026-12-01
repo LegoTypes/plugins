@@ -10,7 +10,13 @@
         <id>create.name</id>
         <label>Name</label>
         <type>text</type>
-        <help>Letters, digits, underscores and hyphens. Names the instance, the peer and the gateways (NAME and NAME-ipv6); the interface gets it without hyphens and underscores.</help>
+        <help>Letters, digits, underscores and hyphens. Names the instance and the gateways (NAME and NAME-ipv6), and the peer when Peer label is empty; the interface gets it without hyphens and underscores.</help>
+    </field>
+    <field>
+        <id>create.peer_label</id>
+        <label>Peer label</label>
+        <type>text</type>
+        <help>Optional: the name of the WireGuard peer, for the server this config connects to. Load file fills it from the file name. When it is empty the peer takes the tunnel name. Name the tunnel for its use on this firewall and the peer for its server, so a new config changes no gateway, group or rule.</help>
     </field>
     <field>
         <id>create.wan</id>
