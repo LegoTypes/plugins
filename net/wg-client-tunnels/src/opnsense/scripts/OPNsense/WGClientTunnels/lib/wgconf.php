@@ -40,11 +40,25 @@ require_once __DIR__ . '/selftest.php';
 
 /* core's gateway names stop at 32 characters and the IPv6 gateway adds "-ipv6" */
 const WGCT_NAME_PATTERN = '/^[a-zA-Z0-9_-]{1,27}$/D';
+/* core's peer-name mask (the Wireguard Client model's name field), which the apply.php core-copy check watches */
+const WGCT_PEER_LABEL_PATTERN = '/^[0-9a-zA-Z._-]{1,64}$/D';
 const WGCT_TUNNEL_MTU_MIN = 1280;
 const WGCT_TUNNEL_MTU_MAX = 1420;
 const WGCT_KEEPALIVE = '25';
 /* the Create request's keys: the API form's create.<key> and the CLI's JSON */
-const WGCT_CREATE_FIELDS = ['config', 'name', 'wan', 'monitor', 'monitor6', 'ipv6', 'unique', 'mtu', 'template', 'nat4', 'nat6'];
+const WGCT_CREATE_FIELDS = ['config', 'name', 'peer_label', 'wan', 'monitor', 'monitor6', 'ipv6', 'unique', 'mtu', 'template', 'nat4', 'nat6'];
+
+/**
+ * The planners call this, not the request functions, so a value that did not change is never judged.
+ *
+ * @param string $label candidate peer label
+ * @return string|null null when core's peer-name mask takes it, else the refusal
+ */
+function wgct_peer_label_error(string $label): ?string {
+    return preg_match(WGCT_PEER_LABEL_PATTERN, $label) === 1
+        ? null
+        : "{$label}: 1 to 64 letters, digits, \".\", \"_\" or \"-\"";
+}
 
 /**
  * @param string $key candidate WireGuard key
@@ -229,7 +243,7 @@ function wgct_request_flag(mixed $v): array {
  *                           mtu: int or digits ('' or absent = measure);
  *                           nat4/nat6: list of strings or a comma-separated string
  * @param bool  $mtuRequired the API requires an MTU; the CLI measures one when absent
- * @return array{errors: array<string, string>, req: array{name: string, wan: string, monitor: string, monitor6: string, ipv6: ?bool, unique: ?bool, mtu: ?int, template: string, nat: array{inet: list<string>, inet6: list<string>}}, text: string}
+ * @return array{errors: array<string, string>, req: array{name: string, peer_label: string, wan: string, monitor: string, monitor6: string, ipv6: ?bool, unique: ?bool, mtu: ?int, template: string, nat: array{inet: list<string>, inet6: list<string>}}, text: string}
  */
 function wgct_create_request(#[\SensitiveParameter] array $raw, bool $mtuRequired): array {
     $errors = [];
@@ -267,6 +281,10 @@ function wgct_create_request(#[\SensitiveParameter] array $raw, bool $mtuRequire
     if (preg_match(WGCT_NAME_PATTERN, $name) !== 1) {
         $errors['name'] = '1 to 27 letters, digits, "_" or "-" (the IPv6 gateway adds "-ipv6" and gateway names stop at 32)';
     }
+    /* the label's value is judged by the planner (wgct_peer_label_error()); only its type is judged here */
+    if (!is_string($raw['peer_label'] ?? '')) {
+        $errors['peer_label'] = 'the peer label as text';
+    }
     $wan = $str('wan');
     if ($wan === '') {
         $errors['wan'] = 'choose the WAN the tunnel is bound to';
@@ -295,7 +313,7 @@ function wgct_create_request(#[\SensitiveParameter] array $raw, bool $mtuRequire
     return [
         'errors' => $errors,
         'req' => [
-            'name' => $name, 'wan' => $wan, 'monitor' => $monitor, 'monitor6' => $monitor6,
+            'name' => $name, 'peer_label' => $str('peer_label'), 'wan' => $wan, 'monitor' => $monitor, 'monitor6' => $monitor6,
             'ipv6' => $ipv6, 'unique' => $unique,
             'mtu' => $mtu, 'template' => $str('template'),
             'nat' => ['inet' => $list('nat4'), 'inet6' => $list('nat6')],
@@ -430,7 +448,7 @@ function wgct_wgconf_selftest(): int {
     $r = wgct_create_request($raw, true);
     wgct_check($t, 'request: API form strings => typed request',
         $r['errors'] === [] && $r['text'] === $base
-        && $r['req'] === ['name' => 'tun_c', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'monitor6' => '2001:db8:ffff::12', 'ipv6' => true, 'unique' => false,
+        && $r['req'] === ['name' => 'tun_c', 'peer_label' => '', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'monitor6' => '2001:db8:ffff::12', 'ipv6' => true, 'unique' => false,
                           'mtu' => 1376, 'template' => '', 'nat' => ['inet' => ['opt3', 'TailscaleNetworks'], 'inet6' => []]]);
 
     $json = ['config' => $base, 'name' => 'tun_c', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'nat4' => ['opt3', ' ', 7]];
@@ -442,6 +460,17 @@ function wgct_wgconf_selftest(): int {
         wgct_create_request($json + ['monitor6' => ' 2001:db8:ffff::12 '], false)['req']['monitor6'] === '2001:db8:ffff::12'
         && wgct_create_request($json, false)['req']['monitor6'] === ''
         && wgct_create_request($json + ['monitor6' => 7], false)['req']['monitor6'] === '');
+
+    wgct_check($t, 'request: peer_label is trimmed into the request; absent or null is empty; a non-string is refused',
+        wgct_create_request($json + ['peer_label' => ' srv-1 '], false)['req']['peer_label'] === 'srv-1'
+        && wgct_create_request($json, false)['req']['peer_label'] === ''
+        && wgct_create_request($json + ['peer_label' => null], false)['req']['peer_label'] === ''
+        && (wgct_create_request($json + ['peer_label' => ['x']], false)['errors']['peer_label'] ?? '') === 'the peer label as text');
+    wgct_check($t, 'peer label: core\'s peer-name mask; a refusal starts with the value',
+        wgct_peer_label_error('XX-7.b_c') === null
+        && str_starts_with(wgct_peer_label_error(str_repeat('a', 65)) ?? '', str_repeat('a', 65) . ': 1 to 64 letters')
+        && str_starts_with(wgct_peer_label_error('a b') ?? '', 'a b: 1 to 64 letters')
+        && wgct_peer_label_error('') !== null);
 
     $r = wgct_create_request($json, true);
     wgct_check($t, 'request: API requires the MTU', ($r['errors']['mtu'] ?? '') === 'measure or enter the MTU');

@@ -41,7 +41,7 @@ require_once __DIR__ . '/actions.php';
 require_once __DIR__ . '/selftest.php';
 
 /* the Edit request's keys: the API form's edit.<key> and the CLI's JSON (which adds uuid) */
-const WGCT_EDIT_FIELDS = ['config', 'wan', 'monitor', 'monitor6', 'mtu', 'ipv6', 'unique', 'nat4', 'nat6'];
+const WGCT_EDIT_FIELDS = ['config', 'peer_label', 'wan', 'monitor', 'monitor6', 'mtu', 'ipv6', 'unique', 'nat4', 'nat6'];
 
 /**
  * The typed Edit request. $raw is a form/JSON boundary, so every value is
@@ -53,7 +53,7 @@ const WGCT_EDIT_FIELDS = ['config', 'wan', 'monitor', 'monitor6', 'mtu', 'ipv6',
  *
  * @param array  $raw  keys of WGCT_EDIT_FIELDS
  * @param string $uuid the managed instance
- * @return array{errors: array<string, string>, req: array{uuid: string, wan: ?string, monitor: ?string, monitor6: ?string, mtu: ?int, ipv6: ?bool, unique: ?bool, nat: array{inet: ?list<string>, inet6: ?list<string>}}, text: string}
+ * @return array{errors: array<string, string>, req: array{uuid: string, peer_label: ?string, wan: ?string, monitor: ?string, monitor6: ?string, mtu: ?int, ipv6: ?bool, unique: ?bool, nat: array{inet: ?list<string>, inet6: ?list<string>}}, text: string}
  */
 function wgct_edit_request(#[\SensitiveParameter] array $raw, string $uuid): array {
     $errors = [];
@@ -90,6 +90,15 @@ function wgct_edit_request(#[\SensitiveParameter] array $raw, string $uuid): arr
             $errors['wan'] = 'a gateway name';
         } elseif ($str('wan') !== '') {
             $wan = $str('wan');
+        }
+    }
+    /* the peer label's value is judged by the planner (wgct_peer_label_error()); '' is unchanged, as the GUI sends it for a tunnel with none */
+    $peerLabel = null;
+    if ($given('peer_label')) {
+        if (!is_string($raw['peer_label'])) {
+            $errors['peer_label'] = 'the peer label as text';
+        } elseif ($str('peer_label') !== '') {
+            $peerLabel = $str('peer_label');
         }
     }
     /* the monitor's and MTU's values are judged by the planner, and only when they differ from the
@@ -140,7 +149,7 @@ function wgct_edit_request(#[\SensitiveParameter] array $raw, string $uuid): arr
     return [
         'errors' => $errors,
         'req' => [
-            'uuid' => $uuid, 'wan' => $wan, 'monitor' => $monitor, 'monitor6' => $monitor6, 'mtu' => $mtu,
+            'uuid' => $uuid, 'peer_label' => $peerLabel, 'wan' => $wan, 'monitor' => $monitor, 'monitor6' => $monitor6, 'mtu' => $mtu,
             'ipv6' => $flags['ipv6'], 'unique' => $flags['unique'], 'nat' => $nat,
         ],
         'text' => is_string($raw['config'] ?? null) ? $raw['config'] : '',
@@ -929,7 +938,7 @@ function wgct_edit_selftest(): int {
                             'ipv6' => '1', 'unique' => '0', 'nat4' => 'opt3,TailscaleNetworks', 'nat6' => ''], $u);
     wgct_check($t, 'edit request: the API form (every field, strings) => typed; an empty NAT list is an empty list, not "keep"',
         $r['errors'] === [] && $r['text'] === ''
-        && $r['req'] === ['uuid' => $u, 'wan' => 'WAN_A', 'monitor' => '203.0.113.9', 'monitor6' => null, 'mtu' => 1420, 'ipv6' => true, 'unique' => false,
+        && $r['req'] === ['uuid' => $u, 'peer_label' => null, 'wan' => 'WAN_A', 'monitor' => '203.0.113.9', 'monitor6' => null, 'mtu' => 1420, 'ipv6' => true, 'unique' => false,
                           'nat' => ['inet' => ['opt3', 'TailscaleNetworks'], 'inet6' => []]]);
     $r = wgct_edit_request(['monitor' => '203.0.113.20', 'wan' => ''], $u);
     wgct_check($t, 'edit request: absent keys, and an empty WAN, keep the current value (null)',
@@ -945,6 +954,12 @@ function wgct_edit_selftest(): int {
     sort($keys);
     wgct_check($t, 'edit request: a non-number MTU and a non-string monitor are field errors',
         $keys === ['monitor', 'mtu']);
+    wgct_check($t, 'edit request: peer_label is trimmed; absent, null and empty keep it (null); a non-string is refused',
+        wgct_edit_request(['peer_label' => ' srv-2 '], 'i-a')['req']['peer_label'] === 'srv-2'
+        && wgct_edit_request([], 'i-a')['req']['peer_label'] === null
+        && wgct_edit_request(['peer_label' => null], 'i-a')['req']['peer_label'] === null
+        && wgct_edit_request(['peer_label' => ''], 'i-a')['req']['peer_label'] === null
+        && (wgct_edit_request(['peer_label' => 7], 'i-a')['errors']['peer_label'] ?? '') === 'the peer label as text');
     wgct_check($t, 'edit request: a uuid that is not one is refused',
         wgct_edit_request([], 'i-a')['errors'] === ['general' => 'not a tunnel uuid']);
 
