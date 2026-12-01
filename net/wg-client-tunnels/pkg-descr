@@ -92,8 +92,9 @@ Plugin Changelog
   26.7.9 and later. It had stopped with a fatal error there; the live
   rules were never affected
 * The help of WAN pins and Only NATed traffic into tunnels says these
-  are block rules the plugin writes, and that the plugin's page shows
-  the equivalent rule to write by hand. The WAN pins help no longer
+  are block rules the plugin writes, and that the plugin's web page
+  (legotypes.github.io/wg-upstream-tunnels) shows the equivalent rule to
+  write by hand. The WAN pins help no longer
   says "any WAN": the rule covers every interface but the bound WAN
 
 3.13_2
