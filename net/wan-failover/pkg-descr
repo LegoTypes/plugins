@@ -2,7 +2,7 @@ WAN Failover Plugin
 
 Decides when an IPv4 WAN leaves service and when it comes back, moves
 connections to the right WAN both ways, and restarts Tailscale only when
-the default route actually changed.
+the default route actually changed, or came back after there was none.
 
 - A WAN whose dpinger loss exceeds the gateway's own threshold, or that is
   hard down, is held with force_down while another WAN is usable; once

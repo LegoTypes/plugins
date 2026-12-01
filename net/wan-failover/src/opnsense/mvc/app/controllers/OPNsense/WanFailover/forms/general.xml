@@ -33,6 +33,6 @@
         <id>wanfailover.tailscale_restart</id>
         <label>Restart Tailscale</label>
         <type>checkbox</type>
-        <help>Restart tailscaled when the IPv4 default route moves to another gateway and stays there, so it reconnects on the new path.</help>
+        <help>Restart tailscaled when the IPv4 default route moves to another gateway and stays there, or comes back after there was none, so it reconnects on the new path.</help>
     </field>
 </form>
