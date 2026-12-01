@@ -54,7 +54,7 @@ Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit
   measure-mtu WAN ENDPOINT            measure the tunnel MTU for WAN -> ENDPOINT
   apply UUID [MODE]                   run a tunnel's apply again; without MODE, the apply its saved change still
                                       needs (apply-pending), else tunnel (Create's apply, then wireguard restart);
-                                      MODE: filter, routes, first (Create's apply alone) or tunnel
+                                      MODE: filter, peer, routes, first (Create's apply alone) or tunnel
   release-holds                       the package removal's: release the gateways the health mirror's own hold
                                       records prove it holds down (an IPv6 gateway only when its tunnel is
                                       healthy), forget every other record; exits 0 even when it fails or is refused
