@@ -82,11 +82,15 @@ Plugin Changelog
 * Create and Edit take a Peer label, the WireGuard peer's name, which
   Load file fills from the config file's name: a server swap renames the
   peer in the same save, and a change of the label alone makes WireGuard
-  reread the tunnel's file without restarting a tunnel Create made (the
-  new apply mode peer); the routes apply rereads WireGuard's files too.
-  A pending peer apply left at a downgrade to 3.13 is forgotten: nothing
-  is lost but the new name's comment in the tunnel's file, which the
-  next WireGuard apply writes
+  reread the tunnel's file without restarting a tunnel the plugin created
+  (the new apply mode peer); the routes apply rereads that file too
+* The peer and routes applies configure the edited tunnel's WireGuard
+  instance alone, never another tunnel, and an Edit of a tunnel whose
+  earlier apply is still pending runs that apply when it is the stronger
+* A pending peer apply left at a downgrade to 3.13 is forgotten. The
+  peer keeps its new name; what the apply still owed waits for the next
+  apply that does it: the name's comment in the tunnel's file, and the
+  filter reload of a NAT change saved with the label
 * The render self-test's stand-in for core's firewall plugin takes core
   26.7.9's $origin argument, so "tunnel.php --selftest" runs again on
   26.7.9 and later. It had stopped with a fatal error there; the live
@@ -94,8 +98,8 @@ Plugin Changelog
 * The help of WAN pins and Only NATed traffic into tunnels says these
   are block rules the plugin writes, and that the plugin's web page
   (legotypes.github.io/wg-upstream-tunnels) shows the equivalent rule to
-  write by hand. The WAN pins help no longer
-  says "any WAN": the rule covers every interface but the bound WAN
+  write by hand. The WAN pins help no longer says "any WAN": the rule
+  covers every interface but the bound WAN
 
 3.13_2
 
