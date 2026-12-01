@@ -63,6 +63,10 @@
 #         POST is refused with core's UserException (HTTP 500, "The plugin is being installed or upgraded") and
 #         PHP's error log does not grow: no fatal reaches core's crash reporter. cron is stopped meanwhile, so no
 #         tick runs without its library, and the file is put back at once (and at exit).
+# Case 4c: the control user's Edit of rehearse with the peer label alone (no dry) answers HTTP 200, saved, with the
+#         peer mode's three steps (template reload OPNsense/Wireguard, wireguard configure, filter reload), each OK.
+#         The peer's old name, read from tunnels/edit_form first, is then posted back the same way, so the VM keeps
+#         its peer as it was.
 #
 # Case 5: an unmanaged WireGuard instance: apply refuses it and does nothing. The instance
 #         is created through core's Server model with a synthetic key, a documentation-range address and
@@ -368,6 +372,20 @@ mv "$T/mirror.php.off" "$MIRROR_LIB"
 service cron start > /dev/null 2>&1
 check "control user: a settings/set POST while lib/mirror.php cannot be read is refused (HTTP 500: the plugin is being installed or upgraded) and PHP's error log does not grow" \
     "$code $(grep -c 'The plugin is being installed or upgraded' "$T/body") $(stat -f %z "$PHPLOG" 2> /dev/null || echo 0) $cq" "500 1 $log0 cron-quiet"
+
+# case 4c: the reply's result and its apply steps as ACTION=RESULT, of the body the last request left
+edit_reply() {
+    $PHP -r '$j = json_decode((string)file_get_contents($argv[1]), true); $s = [];
+        foreach (is_array($j["apply"] ?? null) ? $j["apply"] : [] as $a) { $s[] = $a["action"] . "=" . $a["result"]; }
+        echo is_array($j) ? ($j["result"] ?? "none") : "not-json", " ", implode(",", $s);' "$T/body"
+}
+PEER_STEPS="template reload OPNsense/Wireguard=OK,wireguard configure=OK,filter reload=OK"
+curl -sk -m 150 -o "$T/body" -u "$CTL_CRED" "$API/tunnels/edit_form/$UUID" > /dev/null
+PEER_NAME=$($PHP -r '$j = json_decode((string)file_get_contents($argv[1]), true); echo $j["form"]["peer_name"] ?? "";' "$T/body")
+check "control user: Edit with the peer label alone answers 200, saved, with the peer mode's three steps, each OK" \
+    "$(call "$CTL_CRED" "tunnels/edit/$UUID" -d 'edit[peer_label]=rehearse-srv-x') $(edit_reply)" "200 saved $PEER_STEPS"
+check "control user: Edit with the peer's old name '$PEER_NAME' alone puts it back: 200, saved, with the peer mode's steps" \
+    "$(call "$CTL_CRED" "tunnels/edit/$UUID" -d "edit[peer_label]=$PEER_NAME") $(edit_reply)" "200 saved $PEER_STEPS"
 
 # case 7: the service's Apply
 svc_status() {
