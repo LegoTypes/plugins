@@ -22,7 +22,7 @@
         <id>edit.peer_label</id>
         <label>Peer label</label>
         <type>text</type>
-        <help>The name of the WireGuard peer. Load file fills it from the replacement file name, so a server swap renames the peer in the same save. Changed on its own, WireGuard rereads the tunnel configuration without the restart a server swap makes. Left empty, the name stays. The tunnel name never changes.</help>
+        <help>The name of the WireGuard peer. Load file fills it from the replacement file name, so a server swap renames the peer in the same save. Changed on its own, WireGuard rereads the tunnel configuration without the restart a server swap makes, unless an MTU set on the interface overrides the instance MTU (finding mtu-override): then the tunnel restarts, so the interface MTU stays in effect. Left empty, the name stays. The tunnel name never changes.</help>
     </field>
     <field>
         <id>edit.wan</id>
