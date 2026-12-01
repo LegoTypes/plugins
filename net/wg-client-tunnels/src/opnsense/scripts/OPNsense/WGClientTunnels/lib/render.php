@@ -1213,7 +1213,8 @@ function wgct_render_selftest(): int {
             public array $rules = [];
             public array $anchors = [];
             public function __construct() {}
-            public function registerFilterRule($prio, $conf, $defaults = null) { $this->rules[] = [$prio, $conf]; }
+            /* Core 26.7.9 added $origin; the extra optional parameter keeps this valid for older cores too. */
+            public function registerFilterRule($prio, $conf, $defaults = null, $origin = 'default') { $this->rules[] = [$prio, $conf]; }
             public function registerAnchor($name, $type = 'fw', $priority = 0, $placement = 'tail', $quick = false) { $this->anchors[] = [$name, $type, $placement]; }
         };
     };
