@@ -845,6 +845,17 @@ function wgct_write_edit(array $plan, #[\SensitiveParameter] array $secret): arr
 }
 
 /**
+ * The gateways an Edit hands on for the alarm replay after its apply: the plan's, when its mode replays the
+ * tunnel's own (wgct_apply_mode_replays()), else none. Pure.
+ *
+ * @param array $plan wgct_plan_edit() without errors
+ * @return list<string>
+ */
+function wgct_edit_replayed(array $plan): array {
+    return wgct_apply_mode_replays($plan['mode']) ? $plan['replay'] : [];
+}
+
+/**
  * Edit's config write: re-plan on a snapshot taken
  * under Config::lock(), write only the differences, save once. A plan that
  * needs a routing apply is refused, nothing written, when the caller does not
@@ -881,7 +892,7 @@ function wgct_edit_commit(#[\SensitiveParameter] array $prep, bool $dry, bool $g
         }
         return ['save' => !$dry, 'result' => wgct_result([
             'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'uuid' => $uuid,
-            'gateways' => $plan['replay'], 'steps' => wgct_apply_mode_steps($plan['mode'], $uuid),
+            'gateways' => wgct_edit_replayed($plan), 'steps' => wgct_apply_mode_steps($plan['mode'], $uuid),
             'route_todos' => $plan['routes']['delete'] + $plan['kernel_routes'], 'apply_mode' => $plan['mode'],
         ])];
     }, 'edit ' . $uuid);
