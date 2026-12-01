@@ -343,6 +343,28 @@ function wgct_edit_apply_mode(string $planned, ?string $recorded): string {
     return array_search($owed, WGCT_APPLY_MODES, true) > array_search($planned, WGCT_APPLY_MODES, true) ? $owed : $planned;
 }
 
+/**
+ * The apply that keeps the interface MTU in effect: on a tunnel whose interface MTU overrides a set instance MTU, peer
+ * and routes run as tunnel. Their WireGuard reread (core's wg_start()) sets the instance MTU on the device and
+ * reapplies the interface's only when core reloads the instance, so the device could run at the instance MTU while the
+ * MSS clamp follows the interface's; the tunnel apply's restart reapplies the interface's. Pure.
+ *
+ * @param string $mode       one of WGCT_APPLY_MODES
+ * @param bool   $mtuOverride whether the interface MTU overrides a set instance MTU (wgct_mtu_overrides_instance())
+ */
+function wgct_mtu_safe_mode(string $mode, bool $mtuOverride): string {
+    return $mtuOverride && in_array($mode, ['peer', 'routes'], true) ? 'tunnel' : $mode;
+}
+
+/**
+ * @param string $instanceMtu  the instance MTU as core stores it, empty when unset (WireGuard's reread then sets none)
+ * @param string $interfaceMtu the interface MTU as core stores it, empty when unset
+ * @return bool whether the interface MTU overrides a set instance MTU. Pure.
+ */
+function wgct_mtu_overrides_instance(string $instanceMtu, string $interfaceMtu): bool {
+    return $instanceMtu !== '' && $interfaceMtu !== '' && (int)$interfaceMtu !== (int)$instanceMtu;
+}
+
 /*
  * core's wg-service-control.php takes its argument as an instance only when
  * it matches this -- a lower-case v4 uuid -- and reads anything else as a
@@ -1034,7 +1056,8 @@ function wgct_filter_action(callable $commit): array {
  * (first) and Edit (its plan's mode) hand off here, and the Apply button of an
  * apply-pending tunnel runs it again -- without a mode, the mode its record
  * still needs (wgct_rerun_mode()). The modes are wgct_apply_mode_steps()'s;
- * filter takes no gateway lock. Only a complete run of at least the recorded
+ * peer and routes run as tunnel under an interface MTU override
+ * (wgct_mtu_safe_mode()); filter takes no gateway lock. Only a complete run of at least the recorded
  * mode settles apply-pending. An instance missing from the engine model's
  * managed list is refused ("not a managed tunnel") before any lock or step.
  *
@@ -1054,8 +1077,14 @@ function wgct_apply_only(string $uuid, ?string $mode = null): array {
     }
     $seen = wgct_apply_pending_record($uuid);
     $mode ??= wgct_rerun_mode($seen['mode'] ?? null);
+    /* the mode an Edit planned or the record holds, made safe against an interface MTU override at apply time:
+     * the override may have appeared after the save */
+    $core = wgct_core_snapshot();
+    $t = wgct_derive($core, [$uuid])['tunnels'][0];
+    $mode = wgct_mtu_safe_mode($mode, wgct_mtu_overrides_instance(
+        $core['instances'][$uuid]['mtu'] ?? '', $core['interfaces'][(string)$t['interface']]['mtu'] ?? ''
+    ));
     $steps = wgct_apply_mode_steps($mode, $uuid);
-    $t = wgct_derive(wgct_core_snapshot(), [$uuid])['tunnels'][0];
     if (in_array('instance-missing', array_column($t['findings'], 'code'), true)) {
         return wgct_result(['errors' => ['no WireGuard instance with this uuid'], 'uuid' => $uuid, 'apply_mode' => $mode]);
     }
@@ -1574,6 +1603,16 @@ function wgct_apply_selftest(): int {
     wgct_check($t, 'apply: the Apply button re-runs the recorded mode; Create\'s first apply and no record re-run as the tunnel apply',
         wgct_rerun_mode('filter') === 'filter' && wgct_rerun_mode('routes') === 'routes'
         && wgct_rerun_mode('first') === 'tunnel' && wgct_rerun_mode('tunnel') === 'tunnel' && wgct_rerun_mode(null) === 'tunnel');
+    wgct_check($t, 'apply: under an interface MTU override peer and routes run as tunnel; filter, first and tunnel are unchanged',
+        wgct_mtu_safe_mode('peer', true) === 'tunnel' && wgct_mtu_safe_mode('routes', true) === 'tunnel'
+        && wgct_mtu_safe_mode('filter', true) === 'filter' && wgct_mtu_safe_mode('first', true) === 'first'
+        && wgct_mtu_safe_mode('tunnel', true) === 'tunnel');
+    wgct_check($t, 'apply: without the override every mode is its own',
+        wgct_mtu_safe_mode('peer', false) === 'peer' && wgct_mtu_safe_mode('routes', false) === 'routes'
+        && wgct_mtu_safe_mode('filter', false) === 'filter');
+    wgct_check($t, 'apply: the override is an interface MTU differing from a set instance MTU; an unset one on either side is none',
+        wgct_mtu_overrides_instance('1420', '1300') && !wgct_mtu_overrides_instance('1300', '1300')
+        && !wgct_mtu_overrides_instance('', '1300') && !wgct_mtu_overrides_instance('1420', ''));
     /* `tunnel.php apply UUID` hands on no MODE (null); `apply UUID ''` hands on an empty one */
     $emptyMode = null;
     try {
