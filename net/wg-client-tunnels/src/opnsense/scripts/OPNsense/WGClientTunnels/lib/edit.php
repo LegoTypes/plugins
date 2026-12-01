@@ -29,7 +29,8 @@
  * as Edit sees it, the dialog's prefill and the planner. All pure. The
  * planner compares the requested values with the derived record and returns
  * only the differences, the apply mode they need (none < filter < peer < routes <
- * tunnel), or why it cannot proceed. A replacement config's private and
+ * tunnel) raised to an apply still pending, or why it cannot proceed. A
+ * replacement config's private and
  * preshared keys never reach this file: the planner sees the config's public
  * parts, our public key, and whether its preshared key equals the stored one.
  */
@@ -38,6 +39,7 @@ require_once __DIR__ . '/tunnels.php';
 require_once __DIR__ . '/refs.php';
 require_once __DIR__ . '/wgconf.php';
 require_once __DIR__ . '/actions.php';
+require_once __DIR__ . '/apply.php';
 require_once __DIR__ . '/selftest.php';
 
 /* the Edit request's keys: the API form's edit.<key> and the CLI's JSON (which adds uuid) */
@@ -372,13 +374,15 @@ function wgct_edit_prefill(array $snap, string $uuid): array {
  * @param array      $req  wgct_edit_request()['req']
  * @param array|null $swap null without a replacement config, else
  *                         ['public' => wgct_parse_wgquick()['public'], 'own_pubkey' => string, 'psk_same' => bool]
+ * @param string|null $pending the mode the instance's apply-pending record still needs, null when none
+ *                         (wgct_edit_apply_mode(): the plan's mode is never weaker than it)
  * @return array{errors: array<string, string>, changes: list<string>, mode: string, uuid: string, name: string, opt: string,
  *               instance: array<string, string>, peer_uuid: string, peer: array<string, string>, swap_keys: bool,
  *               gateways: array{update: array<string, array<string, string>>, add: list<array<string, string>>, delete: list<string>},
  *               routes: array{add: list<array<string, string>>, update: array<string, array<string, string>>, delete: array<string, string>},
  *               nat: array{add: list<array<string, string>>, delete: list<string>}, replay: list<string>}
  */
-function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): array {
+function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap, ?string $pending): array {
     $uuid = $req['uuid'];
     $plan = [
         'errors' => [], 'changes' => [], 'mode' => 'none', 'uuid' => $uuid, 'name' => '', 'opt' => '',
@@ -879,18 +883,30 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap): arr
         $plan['errors'] = $e;
         return $plan;
     }
-    $plan['mode'] = $need['tunnel'] ? 'tunnel' : ($need['routes'] ? 'routes' : ($need['peer'] ? 'peer' : ($need['filter'] ? 'filter' : 'none')));
-    if ($plan['mode'] === 'none') {
+    $own = match (true) {
+        $need['tunnel'] => 'tunnel',
+        $need['routes'] => 'routes',
+        $need['peer'] => 'peer',
+        $need['filter'] => 'filter',
+        default => 'none',
+    };
+    if ($own === 'none') {
         $plan['changes'] = [];
         return $plan;
+    }
+    $plan['mode'] = wgct_edit_apply_mode($own, $pending);
+    if ($plan['mode'] !== $own) {
+        $c[] = "NOTE apply-pending: an earlier change to {$label} still needs the {$plan['mode']} apply, so this edit runs it instead of its own {$own} apply";
     }
     if ($plan['mode'] === 'tunnel' && !$snap['wireguard_enabled']) {
         $c[] = 'WARNING WireGuard is disabled (VPN > WireGuard > Settings); the tunnel starts once it is enabled';
     }
     $c[] = match ($plan['mode']) {
         'filter' => 'apply: filter reload',
-        'peer' => "apply: WireGuard reads {$label}'s new configuration (template reload, wireguard configure), then a filter reload; a tunnel Create made is not restarted",
-        'routes' => 'apply: template reload and wireguard configure (WireGuard rereads changed files only), then interface routes configure (gateways and monitors; it ends with a filter reload)',
+        'peer' => "apply: WireGuard reads {$label}'s new configuration (template reload, wireguard configure {$label} only), then a filter reload;"
+            . ' a tunnel the plugin created is not restarted, an instance whose routes core manages is reloaded by core',
+        'routes' => "apply: template reload and wireguard configure ({$label} only; WireGuard rereads a changed file),"
+            . ' then interface routes configure (gateways and monitors; it ends with a filter reload)',
         default => "apply: the tunnel apply (as Create's), then wireguard restart, so {$label} handshakes again on its new path",
     };
     $plan['changes'] = $c;
@@ -935,7 +951,8 @@ function wgct_edit_selftest(): int {
     $none = ['uuid' => 'i-a', 'peer_label' => null, 'wan' => null, 'monitor' => null, 'monitor6' => null, 'mtu' => null, 'ipv6' => null, 'unique' => null, 'nat' => ['inet' => null, 'inet6' => null]];
     $keepA = ['uuid' => 'i-a', 'peer_label' => null, 'wan' => 'WAN_A', 'monitor' => '203.0.113.9', 'monitor6' => '2001:db8:ffff::9', 'mtu' => 1420, 'ipv6' => true, 'unique' => true,
               'nat' => ['inet' => ['opt3', 'TailscaleNetworks'], 'inet6' => ['opt3']]];
-    $plan = fn (array $req, ?array $swap = null, ?array $s = null, array $refs = []): array => wgct_plan_edit($s ?? $snap, $refs, $req, $swap);
+    $plan = fn (array $req, ?array $swap = null, ?array $s = null, array $refs = [], ?string $pending = null): array
+        => wgct_plan_edit($s ?? $snap, $refs, $req, $swap, $pending);
     /* tun_b's current config, with public overrides */
     $swapB = fn (array $over = [], ?string $own = null, bool $pskSame = true): array => [
         'public' => array_merge(['addresses' => ['inet' => ['192.0.2.2/32'], 'inet6' => []], 'peer_pubkey' => $key('Q'),
@@ -1214,7 +1231,10 @@ function wgct_edit_selftest(): int {
 
     /* ---- server swap ---- */
     /* ---- the peer label ---- */
-    $peerApply = 'apply: WireGuard reads tun_a\'s new configuration (template reload, wireguard configure), then a filter reload; a tunnel Create made is not restarted';
+    $peerApply = 'apply: WireGuard reads tun_a\'s new configuration (template reload, wireguard configure tun_a only), then a filter reload;'
+        . ' a tunnel the plugin created is not restarted, an instance whose routes core manages is reloaded by core';
+    $routesApply = 'apply: template reload and wireguard configure (tun_a only; WireGuard rereads a changed file),'
+        . ' then interface routes configure (gateways and monitors; it ends with a filter reload)';
     $p = $plan(['peer_label' => 'tun_a'] + $none);
     wgct_check($t, 'edit peer label: the current name is no change (mode none, no peer write, no lines)',
         $p['errors'] === [] && $p['mode'] === 'none' && $p['peer'] === [] && $p['changes'] === []);
@@ -1230,6 +1250,8 @@ function wgct_edit_selftest(): int {
     $p = $plan(['peer_label' => 'srv-2', 'monitor' => '203.0.113.20'] + $none);
     wgct_check($t, 'edit peer label: with a monitor change the mode is routes',
         $p['errors'] === [] && $p['mode'] === 'routes' && $p['peer'] === ['name' => 'srv-2']);
+    wgct_check($t, 'edit peer label: the peer and routes apply lines name the edited tunnel alone, word for word',
+        $plan(['peer_label' => 'srv-2'] + $none)['changes'][1] === $peerApply && end($p['changes']) === $routesApply);
     wgct_check($t, 'edit peer label: with a monitor change both gateways are replayed, as routes replays them: the save hands both on',
         $p['mode'] === 'routes' && $p['replay'] === ['tun_a', 'tun_a-ipv6'] && wgct_edit_replayed($p) === ['tun_a', 'tun_a-ipv6']);
     $p = $plan(['uuid' => 'i-b', 'peer_label' => 'srv-2'] + $none, $swapB(['peer_pubkey' => $key('L')], $key('K'), false));
@@ -1252,6 +1274,27 @@ function wgct_edit_selftest(): int {
     $p = $plan(['peer_label' => 'a b'] + $none, null, $s);
     wgct_check($t, 'edit peer label: an unchanged name core accepted earlier is not judged again',
         $p['errors'] === [] && $p['mode'] === 'none');
+
+    /* ---- an apply still pending ---- */
+    $p = $plan(['peer_label' => 'srv-2'] + $none, null, null, [], 'routes');
+    wgct_check($t, 'edit pending: a label alone on a tunnel whose routes apply is pending runs that routes apply, and the preview says so',
+        $p['errors'] === [] && $p['mode'] === 'routes'
+        && $p['changes'] === [
+            'peer tun_a: name tun_a -> srv-2',
+            'NOTE apply-pending: an earlier change to tun_a still needs the routes apply, so this edit runs it instead of its own peer apply',
+            $routesApply,
+        ]);
+    wgct_check($t, 'edit pending: the pending routes apply replays the tunnel\'s gateways, as the Apply button\'s routes apply does',
+        wgct_edit_replayed($p) === ['tun_a', 'tun_a-ipv6']);
+    $p = $plan(['peer_label' => 'srv-2'] + $none, null, null, [], 'first');
+    wgct_check($t, 'edit pending: a pending first apply (Create\'s) is run as the tunnel apply, as the Apply button runs it',
+        $p['mode'] === 'tunnel' && $has($p['changes'], 'still needs the tunnel apply') && $has($p['changes'], 'apply: the tunnel apply'));
+    $p = $plan(['peer_label' => 'srv-2'] + $none, null, null, [], 'filter');
+    wgct_check($t, 'edit pending: a weaker pending apply changes nothing (the edit\'s own apply covers it)',
+        $p['mode'] === 'peer' && $p['changes'] === ['peer tun_a: name tun_a -> srv-2', $peerApply]);
+    $p = $plan(['peer_label' => 'tun_a'] + $none, null, null, [], 'tunnel');
+    wgct_check($t, 'edit pending: an edit that changes nothing saves and applies nothing, whatever is pending',
+        $p['mode'] === 'none' && $p['changes'] === []);
 
     $p = $plan(['uuid' => 'i-b'] + $none, $swapB(['peer_pubkey' => $key('L'), 'has_psk' => true], $key('K'), false));
     wgct_check($t, 'edit: a new config for the same server replaces the keys only; no route change; no private key in the plan',

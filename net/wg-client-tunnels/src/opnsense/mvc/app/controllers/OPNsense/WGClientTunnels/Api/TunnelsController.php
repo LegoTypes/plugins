@@ -220,7 +220,9 @@ class TunnelsController extends ApiControllerBase
      * Edit: {edit: {...}, dry: 1} previews; without dry it saves the
      * differences in-process (the only step that sees a key) and hands the
      * apply to `apply_mode <uuid> <mode>`. The gateway lock is held for the save
-     * only when the edit changes routing, and released before configd.
+     * whenever that mode takes it (wgct_apply_mode_locks(): every mode but filter,
+     * peer included, as its `wireguard configure` can reload an interface; the mode
+     * is never weaker than an apply still pending), and released before configd.
      */
     public function editAction(string $uuid = ''): array
     {
