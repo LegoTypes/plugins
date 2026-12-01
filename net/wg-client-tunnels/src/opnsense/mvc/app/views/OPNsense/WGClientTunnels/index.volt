@@ -26,6 +26,11 @@
 
 <script>
     $(document).ready(function () {
+        /* each row's web page links under its help, first, so a later error cannot leave them outside the form; they
+         * keep core's hidden/show classes, so the row's help icon and full help toggle them */
+        $.each(['wan_pins', 'inner_source'], function (i, f) {
+            $('#wgclienttunnels\\.' + f).closest('tr').children('td').eq(1).append($('#wgct-links-' + f).detach());
+        });
         var links = {
             instance: '/ui/wireguard/general#instances',
             peers: '/ui/wireguard/general#peers',
@@ -961,10 +966,6 @@
         updateServiceControlUI('wgclienttunnels');
         /* the sentinel's repair belongs with the switch for the other half of the default-route exclusion */
         $('#wgclienttunnels\\.default_guard').closest('tr').children('td').eq(1).append($('#wgct-exclusion-wrap').detach().show());
-        /* each row's web page links under its help; they keep core's hidden/show classes, so its help toggles them */
-        $.each(['wan_pins', 'inner_source'], function (i, f) {
-            $('#wgclienttunnels\\.' + f).closest('tr').children('td').eq(1).append($('#wgct-links-' + f).detach());
-        });
         $('#frm_dialogCreate').prepend($('<div id="wgct-create-errors"/>'));
         $('#frm_dialogRebind').prepend($('<div id="wgct-rebind-errors"/>'));
         /* the config textbox holds the private key while it is pasted: no browser cloud spellcheck, no
@@ -1040,11 +1041,11 @@
    there puts markup and an address into translation); each block carries its row's help key, so the row's help icon
    and core's full help show and hide it with the help, once the page has moved it into the row #}
 <div id="wgct-links-wan_pins" class="hidden" data-for="help_for_wgclienttunnels.wan_pins">
-    <small><a href="https://legotypes.github.io/wg-upstream-tunnels/#wan-pins" target="_blank" rel="noopener"><i class="fa fa-external-link fa-fw"></i>{{ lang._('WAN pins on the web page: the equivalent rule to write by hand') }}</a></small>
+    <small><a href="https://legotypes.github.io/wg-upstream-tunnels/#wan-pins" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('WAN pins on the web page: the equivalent rule to write by hand') }}</a></small>
 </div>
 <div id="wgct-links-inner_source" class="hidden" data-for="help_for_wgclienttunnels.inner_source">
-    <small><a href="https://legotypes.github.io/wg-upstream-tunnels/#nat-only" target="_blank" rel="noopener"><i class="fa fa-external-link fa-fw"></i>{{ lang._('Only NATed traffic on the web page: the equivalent rule to write by hand') }}</a></small><br/>
-    <small><a href="https://legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag" target="_blank" rel="noopener"><i class="fa fa-external-link fa-fw"></i>{{ lang._('A VPN-only tag on the web page: keeping policy traffic off the WANs') }}</a></small>
+    <small><a href="https://legotypes.github.io/wg-upstream-tunnels/#nat-only" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('Only NATed traffic on the web page: the equivalent rule to write by hand') }}</a></small><br/>
+    <small><a href="https://legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('A VPN-only tag on the web page: keeping policy traffic off the WANs') }}</a></small>
 </div>
 <span id="wgct-measure-wrap" style="display: none;">
     <button type="button" class="btn btn-default btn-xs" id="wgct-measure"><i class="fa fa-tachometer fa-fw"></i> {{ lang._('Measure') }}</button>
