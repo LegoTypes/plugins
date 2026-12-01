@@ -51,6 +51,12 @@ Limits of the addresses from the neighbor table:
 Plugin Changelog
 ================
 
+1.4_1
+
+* Rebuilt in OPNsense's current plugin framework: the version file also
+  records the source tree it was built from (product_tree). Nothing else
+  changes.
+
 1.4
 
 * A new setting, off by default, so an upgrade changes no alias until
