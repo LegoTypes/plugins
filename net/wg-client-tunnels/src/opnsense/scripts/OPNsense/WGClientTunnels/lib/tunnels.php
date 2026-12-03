@@ -113,9 +113,6 @@ const WGCT_CLAMP_PRIORITY = 0;
 /* the largest max-mss pf takes: one above it would fail the load of core's whole ruleset */
 const WGCT_MAX_MSS = 65535;
 
-/* the pf anchor name for the MSS clamp lines */
-const WGCT_MSS_ANCHOR = 'wgclienttunnels_mss';
-
 /**
  * @param string $code   key of WGCT_FINDINGS
  * @param string $detail what was found
@@ -1349,39 +1346,6 @@ function wgct_pin_rules(array $pinSet) {
  */
 function wgct_mss_applies(array $t): bool {
     return $t['enabled'] && $t['interface'] !== null && $t['interface_enabled'] && wgct_valid_wg_device($t['device']);
-}
-
-/**
- * The MSS anchor's contents: both directions, because the segment size a
- * LAN host uses is set by the SYN-ACK arriving inbound on the tunnel. A
- * max-mss below the family's minimum would make pfctl reject the whole
- * anchor, so a tunnel too small to clamp safely (mtu-too-small) is skipped
- * for that family instead.
- *
- * @param array $derived  wgct_derive()
- * @param bool  $mssClamp the mss_clamp switch
- * @return array sorted pf lines
- */
-function wgct_mss_lines(array $derived, $mssClamp) {
-    $lines = [];
-    if (!$mssClamp) {
-        return $lines;
-    }
-    foreach ($derived['tunnels'] as $t) {
-        if (!wgct_mss_applies($t)) {
-            continue;
-        }
-        $n = (int)substr($t['device'], 2);
-        $mtu = (int)$t['mtu'];
-        if ($mtu >= 576) {
-            $lines[] = sprintf('match on wg%d inet proto tcp all scrub (max-mss %d)', $n, $mtu - 40);
-        }
-        if ($t['ipv6_address'] !== null && $mtu >= 1280) {
-            $lines[] = sprintf('match on wg%d inet6 proto tcp all scrub (max-mss %d)', $n, $mtu - 60);
-        }
-    }
-    sort($lines);
-    return $lines;
 }
 
 /**

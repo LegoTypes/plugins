@@ -104,7 +104,7 @@ function wgclienttunnels_configure_do($verbose = false)
 }
 
 /**
- * Rendered enforcement: WAN pins, inner-source blocks and the MSS anchor,
+ * Rendered enforcement: the MSS clamp, WAN pins and inner-source blocks,
  * derived from the managed tunnels at every filter reload (boot included).
  * The paths are the production ones; wgclienttunnels_firewall_at() takes
  * them as parameters so tests/wgct_hook.php can use temporary ones.
@@ -119,13 +119,10 @@ function wgclienttunnels_firewall($fw)
  * write or log) while the package removal's marker ($runDir/removing) exists.
  *
  * 1. lib/render.php registers the rules it derives and records them as the
- *    footprint (footprint.json) inside a filter reload.
+ *    footprint (footprint.json).
  * 2. When the library is missing, throws while loading or the render did not
  *    register its rules, the footprint is read here with no library and its
- *    rules are registered at this hook's pin priority (the band core's Rules
- *    page groups, whatever priority the footprint recorded), plus the MSS anchor if
- *    the render did not get that far. The anchor's contents are not reloaded:
- *    pf keeps a named anchor's rules across a main ruleset load.
+ *    rules are registered, at the priorities a render gives them.
  * 3. A warning names the reason once per distinct reason and outcome
  *    (fallback.logged); fallback.json tells the views since when the footprint
  *    is enforced. A later successful render removes both and logs the recovery.
@@ -136,14 +133,12 @@ function wgclienttunnels_firewall($fw)
  * render.php's own chain checks its file and throws a \RuntimeException naming
  * it, which the try/catch below turns into the fallback.
  *
- * core also calls this hook to list rules for display (list_non_mvc_rules.php,
- * firewall_rule_lookup.php): rules are registered either way so the Rules
- * page shows what pf holds, while state files, the rendered record and the log
- * change only inside a real filter reload.
+ * Core calls this hook only while it builds the ruleset of a filter reload
+ * (filter_configure_sync(), since 26.7.10), so every call may write state.
  *
- * The literals here (pin priority 99999, anchor wgclienttunnels_mss, state
- * paths) copy render.php's constants because the library may be the thing
- * that is missing; wgct_render_selftest() holds them equal.
+ * The literals here (the rule priorities, the state paths) copy the library's
+ * constants because the library may be the thing that is missing;
+ * wgct_render_selftest() holds them equal.
  *
  * @param string                    $libDir    the plugin's lib/ directory
  * @param string                    $footprint the footprint file
@@ -155,7 +150,6 @@ function wgclienttunnels_firewall_at(string $libDir, string $footprint, string $
     if (is_file($runDir . '/removing')) {
         return;
     }
-    $apply = wgclienttunnels_in_filter_reload(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS));
     $entered = false;
     $registered = false;
     $reason = 'the render failed';
@@ -166,7 +160,7 @@ function wgclienttunnels_firewall_at(string $libDir, string $footprint, string $
             require_once $libDir . '/render.php';
             $entered = true;
             $rendered = null;
-            $registered = wgct_render_firewall($fw, null, true, $rendered, null, null, fn (): bool => $apply);
+            $registered = wgct_render_firewall($fw, null, $rendered);
             if (!$registered && is_array($rendered) && is_string($rendered['error'] ?? null) && $rendered['error'] !== '') {
                 $reason = $rendered['error'];
             }
@@ -176,11 +170,9 @@ function wgclienttunnels_firewall_at(string $libDir, string $footprint, string $
     }
     try {
         if ($registered) {
-            if ($apply) {
-                wgclienttunnels_fallback_clear($runDir);
-            }
+            wgclienttunnels_fallback_clear($runDir);
         } else {
-            wgclienttunnels_fallback($fw, $footprint, $runDir, $reason, $entered, $apply);
+            wgclienttunnels_fallback($fw, $footprint, $runDir, $reason, $entered);
         }
     } catch (\Throwable $e) {
         wgclienttunnels_log('err', '[wgct-render] the footprint fallback failed: ' . $e->getMessage());
@@ -188,28 +180,51 @@ function wgclienttunnels_firewall_at(string $libDir, string $footprint, string $
 }
 
 /**
- * Steps 2-5 of wgclienttunnels_firewall_at().
+ * Register rules with core. The clamp's match rules go before every rule core
+ * has (its lowest priority is 1): they decide nothing, but only apply to a
+ * packet that reaches them. The pins are blocks, at the top of core's early
+ * automatic rules.
+ *
+ * @param \OPNsense\Firewall\Plugin $fw
+ * @param list<array>               $rules rule confs (wgct_rules(), or a footprint's)
+ */
+function wgclienttunnels_register($fw, array $rules): void
+{
+    foreach ($rules as $conf) {
+        $fw->registerFilterRule($conf['type'] === 'match' ? 0 : 99999, $conf);
+    }
+}
+
+/**
+ * Register what a footprint holds. One from 3.14 or older names the anchor that
+ * holds its MSS clamp: pf keeps a named anchor's rules across a load of the main
+ * ruleset, so they are in force as long as the ruleset calls them.
+ *
+ * @param \OPNsense\Firewall\Plugin $fw
+ * @param array                     $record wgclienttunnels_read_footprint()
+ */
+function wgclienttunnels_register_footprint($fw, array $record): void
+{
+    if (isset($record['anchor'])) {
+        $fw->registerAnchor($record['anchor'], 'fw', 0, 'head');
+    }
+    wgclienttunnels_register($fw, $record['rules']);
+}
+
+/**
+ * Steps 2 and 3 of wgclienttunnels_firewall_at().
  *
  * @param \OPNsense\Firewall\Plugin $fw
  * @param string                    $footprint the footprint file
  * @param string                    $runDir    the run directory
  * @param string                    $reason    why the render did not register its rules
- * @param bool                      $entered   the render ran, so it registered the MSS anchor already
- * @param bool                      $apply     inside a real filter reload
+ * @param bool                      $entered   the render ran, so it wrote its own record of the failure
  */
-function wgclienttunnels_fallback($fw, string $footprint, string $runDir, string $reason, bool $entered, bool $apply): void
+function wgclienttunnels_fallback($fw, string $footprint, string $runDir, string $reason, bool $entered): void
 {
     $record = wgclienttunnels_read_footprint($footprint);
     if ($record !== null) {
-        if (!$entered) {
-            $fw->registerAnchor('wgclienttunnels_mss', 'fw', 0, 'head');
-        }
-        foreach ($record['rules'] as $conf) {
-            $fw->registerFilterRule(99999, $conf);
-        }
-    }
-    if (!$apply) {
-        return;
+        wgclienttunnels_register_footprint($fw, $record);
     }
     /* pf now holds the footprint or nothing, not what a rendered record describes. With no footprint, a failed
      * render's own record stays (it holds no pins), so render-failed shows its error. */
@@ -242,7 +257,7 @@ function wgclienttunnels_fallback($fw, string $footprint, string $runDir, string
 }
 
 /**
- * A render succeeded inside a filter reload: the fallback is over. Logs the
+ * A render succeeded: the fallback is over. Logs the
  * recovery once, when a failure was reported.
  *
  * @param string $runDir the run directory
@@ -259,24 +274,6 @@ function wgclienttunnels_fallback_clear(string $runDir): void
     if ($reported) {
         wgclienttunnels_log('notice', '[wgct-render] render recovered');
     }
-}
-
-/**
- * True iff the frames contain filter_configure_sync: a real filter reload,
- * not a rules-listing call. Pure over debug_backtrace()-shaped frames; also
- * render.php's default for its own check.
- *
- * @param array $frames
- * @return bool
- */
-function wgclienttunnels_in_filter_reload(array $frames): bool
-{
-    foreach ($frames as $frame) {
-        if (($frame['function'] ?? null) === 'filter_configure_sync') {
-            return true;
-        }
-    }
-    return false;
 }
 
 /**
@@ -303,12 +300,43 @@ function wgclienttunnels_read_state_file(string $path, int $maxBytes): ?string
 }
 
 /**
- * The footprint, or null when there is none or it is
- * not exactly what a render writes: 'at' and 'priority' ints, 'anchor'
- * matching ^[a-z_]+$, 'rules' a list of block rules whose keys come from the
- * fixed set, whose values are strings or bools and whose label is 32 hex
- * digits, 'mss' a list of strings, and no other key. A footprint of any
- * other shape is never registered in part. The single reader: render.php
+ * Whether a decoded rule of a footprint is one a render registers: its keys come
+ * from the fixed set, its values are strings or bools, its label is 32 hex
+ * digits, and it is either a block, or the clamp's match rule, whose scrub holds
+ * a max-mss that pf loads and nothing else.
+ *
+ * @param mixed $rule
+ * @param bool  $clamp accept the clamp's match rule
+ * @return bool
+ */
+function wgclienttunnels_footprint_rule(mixed $rule, bool $clamp): bool
+{
+    $keys = ['type', 'direction', 'quick', 'log', 'interface', 'interfacenot', 'ipprotocol', 'protocol', 'from',
+             'from_not', 'to', 'label', 'descr', 'scrub'];
+    if (!is_array($rule) || !is_string($rule['label'] ?? null) || preg_match('/^[0-9a-f]{32}$/D', $rule['label']) !== 1) {
+        return false;
+    }
+    foreach ($rule as $key => $value) {
+        if (!in_array($key, $keys, true) || !(is_string($value) || is_bool($value))) {
+            return false;
+        }
+    }
+    if (($rule['type'] ?? null) === 'block') {
+        return !isset($rule['scrub']);
+    }
+    return $clamp && ($rule['type'] ?? null) === 'match' && ($rule['quick'] ?? null) === false
+        && is_string($rule['interface'] ?? null) && $rule['interface'] !== '' && ($rule['protocol'] ?? null) === 'tcp'
+        && is_string($rule['scrub'] ?? null) && preg_match('/^max-mss ([1-9][0-9]{2,4})$/D', $rule['scrub'], $m) === 1
+        && (int)$m[1] <= 65535;
+}
+
+/**
+ * The footprint, or null when there is none or it is not exactly what a render
+ * writes: 'at' an int, 'rules' a list of rules (wgclienttunnels_footprint_rule()),
+ * and no other key. What 3.14 and older wrote reads as itself too, until the
+ * first render after the upgrade replaces it: also 'priority' an int, 'anchor'
+ * matching ^[a-z_]+$, 'mss' a list of strings, and block rules only. A footprint
+ * of any other shape is never registered in part. The single reader: render.php
  * and freshness.php call it too.
  *
  * @param string $path
@@ -323,29 +351,18 @@ function wgclienttunnels_read_footprint(string $path): ?array
     }
     $keys = array_keys($data);
     sort($keys);
-    if ($keys !== ['anchor', 'at', 'mss', 'priority', 'rules'] || !is_int($data['at']) || !is_int($data['priority'])
-        || !is_string($data['anchor']) || preg_match('/^[a-z_]+$/D', $data['anchor']) !== 1
-        || !is_array($data['rules']) || !array_is_list($data['rules'])
-        || !is_array($data['mss']) || !array_is_list($data['mss'])) {
+    $legacy = $keys === ['anchor', 'at', 'mss', 'priority', 'rules'];
+    if (!($legacy || $keys === ['at', 'rules']) || !is_int($data['at']) || !is_array($data['rules']) || !array_is_list($data['rules'])) {
         return null;
     }
-    $ruleKeys = ['type', 'direction', 'quick', 'log', 'interface', 'interfacenot', 'ipprotocol', 'protocol', 'from',
-                 'from_not', 'to', 'label', 'descr'];
     foreach ($data['rules'] as $rule) {
-        if (!is_array($rule) || ($rule['type'] ?? null) !== 'block'
-            || !is_string($rule['label'] ?? null) || preg_match('/^[0-9a-f]{32}$/D', $rule['label']) !== 1) {
+        if (!wgclienttunnels_footprint_rule($rule, !$legacy)) {
             return null;
-        }
-        foreach ($rule as $key => $value) {
-            if (!in_array($key, $ruleKeys, true) || !(is_string($value) || is_bool($value))) {
-                return null;
-            }
         }
     }
-    foreach ($data['mss'] as $line) {
-        if (!is_string($line)) {
-            return null;
-        }
+    if ($legacy && (!is_int($data['priority']) || !is_string($data['anchor']) || preg_match('/^[a-z_]+$/D', $data['anchor']) !== 1
+        || !is_array($data['mss']) || !array_is_list($data['mss']) || array_filter($data['mss'], 'is_string') !== $data['mss'])) {
+        return null;
     }
     return $data;
 }

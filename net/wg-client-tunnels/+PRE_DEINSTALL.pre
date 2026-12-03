@@ -10,6 +10,7 @@ if [ -z "${PKG_UPGRADE:-}" ] && [ -x /usr/local/opnsense/scripts/OPNsense/WGClie
         touch /var/run/wgclienttunnels/removing || true
         /usr/local/bin/php -d log_errors=0 /usr/local/opnsense/scripts/OPNsense/WGClientTunnels/tunnel.php --json release-holds > /dev/null 2>&1 || true
         /usr/local/opnsense/scripts/OPNsense/WGClientTunnels/wgct.sh stop > /dev/null 2>&1 || true
+        # the MSS clamp's anchor of 3.14 and older, when the package goes before freshness.php flushed it
         /sbin/pfctl -a wgclienttunnels_mss -F rules > /dev/null 2>&1 || true
     ) 9>> /var/run/wgclienttunnels/health.lock
 fi

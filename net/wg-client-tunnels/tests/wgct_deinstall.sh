@@ -52,13 +52,14 @@
 #      up on health.lock after 60 s (its own bound), writes the marker and runs release-holds. Once the gateway lock
 #      is free the tick stops at the marker: no hold record, rehearse not forced down.
 #   b. With PKG_UPGRADE set: +PRE_DEINSTALL.pre with rehearse held changes nothing (the hold and its record, the
-#      state directories with the footprint, the MSS anchor, the pin labels in pf, no removal marker), and
+#      state directories with the footprint, the labels of the clamp and the pins in pf, no removal marker), and
 #      +POST_DEINSTALL.post keeps both state directories and the self-tests' directory.
 #   c. A real removal with rehearse held, mirror ticks running back to back all the while: +PRE_DEINSTALL.pre
-#      releases rehearse and no tick re-takes the hold; the removal marker stays, the MSS anchor is empty; with the
-#      marker wgct.sh reconcile, request_reconcile and a filter reload rebuild nothing; +POST_DEINSTALL.post then
+#      releases rehearse and no tick re-takes the hold; the removal marker stays, and the rules of 3.14's MSS anchor,
+#      which the case loads first, are gone; with the marker wgct.sh reconcile and request_reconcile rebuild nothing
+#      and a filter reload leaves no label of the plugin in pf; +POST_DEINSTALL.post then
 #      removes both state directories and the self-tests' directory.
-#   e. +POST_INSTALL.pre deletes a removal marker.
+#   e. +POST_INSTALL.pre deletes a removal marker, and marks the anchor of 3.14 for freshness.php when it holds a rule.
 # At exit, even on failure: configd running, the removal marker gone, config.xml put back as it was at the start
 # through core's Config::restoreBackup(), routing re-synced, the state rebuilt (wgct.sh reconcile, a filter reload,
 # one mirror tick), the gateways waited quiet (WAN_B up, no alarm of this test still pending, so none reaches the
@@ -425,19 +426,20 @@ release_wan_b
 
 # b. an upgrade: the .pre and the .post of the deinstall change nothing
 hold
+# the labels of every rule the plugin registers, the clamp's first
 labels=$($PHP -r '$f = json_decode((string)file_get_contents("/var/db/wgclienttunnels/footprint.json"), true); echo implode(" ", array_unique(array_column($f["rules"] ?? [], "label")));')
-pins() {
+clamps=$($PHP -r '$f = json_decode((string)file_get_contents("/var/db/wgclienttunnels/footprint.json"), true); echo count(array_filter($f["rules"] ?? [], fn (array $r): bool => $r["type"] === "match"));')
+in_pf() {
     n=0
     for l in $labels; do
         pfctl -sr 2> /dev/null | grep -q "label \"$l\"" && n=$((n + 1))
     done
     echo "$n"
 }
-pfctl -a "$ANCHOR" -sr 2> /dev/null > "$T/anchor.before"
-pins_before=$(pins)
-check "b: rehearse held, the footprint names its pins and pf holds them, the MSS anchor has rules" \
-    "$($PHP "$T/fact.php" force_down rehearse) $($PHP "$T/fact.php" rows) $([ -n "$labels" ] && echo labels) $pins_before $([ -s "$T/anchor.before" ] && echo anchor)" \
-    "1 1 labels $(echo $labels | wc -w | tr -d ' ') anchor"
+in_pf_before=$(in_pf)
+check "b: rehearse held, the footprint names its clamp and its pins, and pf holds them all" \
+    "$($PHP "$T/fact.php" force_down rehearse) $($PHP "$T/fact.php" rows) $([ "$clamps" -gt 0 ] && echo clamp) $([ "$(echo $labels | wc -w)" -gt "$clamps" ] && echo pins) $in_pf_before" \
+    "1 1 clamp pins $(echo $labels | wc -w | tr -d ' ')"
 mark=$(lmark wireguard)
 PKG_UPGRADE=true sh "$DIR/+PRE_DEINSTALL.pre"
 rc=$?
@@ -447,9 +449,7 @@ check "b: PKG_UPGRADE=true sh +PRE_DEINSTALL.pre exits 0 and writes no removal m
 check "b: the hold and its record stay" "$($PHP "$T/fact.php" force_down rehearse) $($PHP "$T/fact.php" rows) $($PHP "$T/fact.php" row_gateway)" "1 1 $RGW"
 check "b: /var/db/wgclienttunnels stays with footprint.json and boot.json, /var/run/wgclienttunnels stays" \
     "$([ -s "$DB/footprint.json" ] && [ -s "$DB/boot.json" ] && [ -d "$RUN" ] && echo kept || echo gone)" kept
-pfctl -a "$ANCHOR" -sr 2> /dev/null > "$T/anchor.after"
-check "b: the MSS anchor is unchanged" "$(cmp -s "$T/anchor.before" "$T/anchor.after" && echo same || echo changed)" same
-check "b: every pin label is still in pf" "$(pins)" "$pins_before"
+check "b: every label of the clamp and the pins is still in pf" "$(in_pf)" "$in_pf_before"
 check "b: nothing logged by release-holds" "$(deinstall_lines "$mark")" ""
 mkdir -p -m 700 "$SELFTEST_ROOT"
 PKG_UPGRADE=true sh "$DIR/+POST_DEINSTALL.post"
@@ -457,6 +457,8 @@ check "b: PKG_UPGRADE=true sh +POST_DEINSTALL.post exits 0 and keeps both state 
     "$? $([ -s "$DB/footprint.json" ] && [ -d "$RUN" ] && [ -d "$SELFTEST_ROOT" ] && echo kept || echo gone)" "0 kept"
 
 # c. a real removal, rehearse still held, with mirror ticks running back to back from before the .pre to after it
+echo 'match on lo0 inet proto tcp all scrub (max-mss 1340)' | pfctl -a "$ANCHOR" -f - 2> /dev/null
+check "c: the anchor of 3.14 holds a rule" "$(pfctl -a "$ANCHOR" -sr 2> /dev/null | wc -l | tr -d ' ')" 1
 rm -f "$T/stop" "$T/ticks"
 (
     while [ ! -e "$T/stop" ]; do
@@ -482,7 +484,7 @@ check "c: rehearse force_down=0 and no hold record after every tick; WAN_B still
 check "c: no tick took a hold after the release" \
     "$(lcount wireguard "$mark" -- '\[wgct-health\] rehearse: force_down')" 0
 check "c: one line in the WireGuard log: deinstall: released rehearse" "$(deinstall_lines "$mark")" "deinstall: released rehearse"
-check "c: the removal marker is there, both state directories still are (the .post removes them), the MSS anchor is empty" \
+check "c: the removal marker is there, both state directories still are (the .post removes them), the anchor of 3.14 is empty" \
     "$([ -f "$MARKER" ] && echo marker) $([ -d "$RUN" ] && [ -d "$DB" ] && echo dirs) $(pfctl -a "$ANCHOR" -sr 2> /dev/null | wc -l | tr -d ' ')" "marker dirs 0"
 mark=$(lmark wireguard)
 rm -f "$RUN/reconcile.pending"
@@ -491,8 +493,8 @@ rm -f "$RUN/reconcile.pending"
 "$S/wgct.sh" reconcile --cron
 /usr/local/sbin/configctl filter reload > /dev/null
 settled $LINENO
-check "c: with the marker, request_reconcile queues nothing, and reconcile and a filter reload render no anchor or footprint" \
-    "$([ -e "$RUN/reconcile.pending" ] && echo queued || echo none) $(pfctl -a "$ANCHOR" -sr 2> /dev/null | wc -l | tr -d ' ') $([ -e "$DB/footprint.json" ] && echo footprint || echo none)" "none 0 none"
+check "c: with the marker, request_reconcile queues nothing, and reconcile records no footprint, and a filter reload leaves none of the plugin's labels in pf" \
+    "$([ -e "$RUN/reconcile.pending" ] && echo queued || echo none) $(in_pf) $([ -e "$DB/footprint.json" ] && echo footprint || echo none)" "none 0 none"
 check "c: the minute reconcile says the package is being removed, once per run" \
     "$(lcount wireguard "$mark" -- 'the package is being removed')" 1
 sh "$DIR/+POST_DEINSTALL.post"
@@ -506,6 +508,13 @@ mkdir -p -m 700 "$RUN"
 : > "$MARKER"
 sh "$DIR/+POST_INSTALL.pre"
 check "e: sh +POST_INSTALL.pre exits 0 and deletes the removal marker" "$? $([ -e "$MARKER" ] && echo marker || echo none)" "0 none"
+check "e: with the anchor of 3.14 empty it leaves no marker for it" "$([ -e "$RUN/old_anchor" ] && echo marker || echo none)" none
+echo 'match on lo0 inet proto tcp all scrub (max-mss 1340)' | pfctl -a "$ANCHOR" -f - 2> /dev/null
+sh "$DIR/+POST_INSTALL.pre"
+check "e: with a rule in it, it leaves the marker freshness.php flushes it by, and the rule itself" \
+    "$? $([ -e "$RUN/old_anchor" ] && echo marker || echo none) $(pfctl -a "$ANCHOR" -sr 2> /dev/null | wc -l | tr -d ' ')" "0 marker 1"
+pfctl -a "$ANCHOR" -F rules 2> /dev/null
+rm -f "$RUN/old_anchor"
 
 echo "deinstall: $PASS/$((PASS + FAIL)) passed"
 [ "$FAIL" -eq 0 ]
