@@ -190,6 +190,34 @@ function wgct_selftest_modes(bool $wanPins, bool $innerSource): array {
 }
 
 /**
+ * A core snapshot with two tunnels bound to WAN_A, so they share its WAN pin rule: i-a (wg1 on opt11, endpoint
+ * 198.51.100.1) and i-b (wg2 on opt12, endpoint 198.51.100.10). WAN_B is there to bind to. Pure.
+ *
+ * @return array as wgct_core_render_snapshot() returns it
+ */
+function wgct_selftest_core(): array {
+    $if = fn (string $device): array => ['if' => $device, 'enable' => true, 'mtu' => '', 'mss' => '', 'descr' => ''];
+    $gateway = fn (string $interface, string $family): array => ['uuid' => "u-{$interface}-{$family}", 'interface' => $interface,
+        'ipprotocol' => $family, 'gateway' => '', 'monitor' => '', 'disabled' => false, 'force_down' => false, 'losshigh' => '',
+        'losslow' => '', 'time_period' => '', 'monitor_disable' => false, 'monitor_noroute' => false, 'latencylow' => '',
+        'latencyhigh' => ''];
+    $instance = fn (string $name, string $number, string $address, string $peer): array => ['name' => $name, 'enabled' => true,
+        'instance' => $number, 'mtu' => '', 'tunneladdress' => [$address], 'peers' => [$peer]];
+    $peer = fn (string $name, string $endpoint): array => ['name' => $name, 'serveraddress' => $endpoint, 'serverport' => '51820'];
+    return [
+        'instances' => ['i-a' => $instance('tun_a', '1', '192.0.2.2/32', 'p-a'), 'i-b' => $instance('tun_b', '2', '192.0.2.3/32', 'p-b')],
+        'peers' => ['p-a' => $peer('tun_a', '198.51.100.1'), 'p-b' => $peer('tun_b', '198.51.100.10')],
+        'interfaces' => ['opt1' => $if('igc2'), 'opt2' => $if('igc3'), 'opt11' => $if('wg1'), 'opt12' => $if('wg2')],
+        'routes' => [
+            'r-a' => ['network' => '198.51.100.1/32', 'gateway' => 'WAN_A', 'enabled' => true],
+            'r-b' => ['network' => '198.51.100.10/32', 'gateway' => 'WAN_A', 'enabled' => true],
+        ],
+        'gateways' => ['WAN_A' => $gateway('opt1', 'inet'), 'WAN_A6' => $gateway('opt1', 'inet6'), 'WAN_B' => $gateway('opt2', 'inet')],
+        'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [], 'ipv6_routes' => true, 'dpinger_defaults' => [],
+    ];
+}
+
+/**
  * What `pfctl -sr` prints for the plugin's rule confs once they are loaded: one line per endpoint of a rule with a
  * `to`, its address in pf's own notation, and one line per IP version of a rule that has both. Every WAN is igc2 and
  * every tunnel wg1. Pure.

@@ -29,7 +29,8 @@
 /*
  * Per tunnel and rule type (WAN pins, inner-source blocks) the plugin stores two choices: Create (the rule exists) and
  * Enabled (it blocks rather than only logs). The settings hold Enabled once more per type. This file turns them into
- * the mode a rule is rendered in. It asks configd for nothing: the filter hook's chain reads it.
+ * the mode a rule is rendered in, and says what pf holds for a tunnel from a listing it is given (wgct_rule_rows()). It
+ * asks configd for nothing and runs no process: the filter hook's chain reads it.
  */
 
 /* every require in the filter hook's chain checks its file first and throws (render.php) */
@@ -112,13 +113,15 @@ function wgct_rule_held_by(bool $optionEnabled, array $typeChoice): array {
 /**
  * The settings' switches per rule type. While the plugin is disabled no option is on.
  *
- * @return array<string, array{option: bool, enabled: bool}> by rule type
+ * @return array<string, array{plugin: bool, option: bool, enabled: bool}> by rule type: the plugin is enabled, the
+ *         type's option is on with it, and the type's Enabled
  */
 function wgct_rule_switches(\OPNsense\WGClientTunnels\WGClientTunnels $mdl): array {
     $on = $mdl->enabled->isEqual('1');
     return [
-        'wan_pins' => ['option' => $on && $mdl->wan_pins->isEqual('1'), 'enabled' => $mdl->wan_pins_enabled->isEqual('1')],
-        'inner_source' => ['option' => $on && $mdl->inner_source->isEqual('1'),
+        'wan_pins' => ['plugin' => $on, 'option' => $on && $mdl->wan_pins->isEqual('1'),
+            'enabled' => $mdl->wan_pins_enabled->isEqual('1')],
+        'inner_source' => ['plugin' => $on, 'option' => $on && $mdl->inner_source->isEqual('1'),
             'enabled' => $mdl->inner_source_enabled->isEqual('1')],
     ];
 }
@@ -197,6 +200,188 @@ function wgct_pf_holds_endpoint(array $ruleLines, string $label, string $endpoin
 }
 
 /**
+ * What a set of rule confs is made of as pf lists it: a label with each endpoint, or the label alone for a rule without
+ * endpoints. Pure.
+ *
+ * @param list<array> $rules rule confs, as wgct_rules() returns them
+ * @return array<string, array{label: string, endpoint: string}> by "label endpoint"; endpoint is '' for a rule without one
+ */
+function wgct_rule_parts(array $rules): array {
+    $parts = [];
+    foreach ($rules as $rule) {
+        foreach (wgct_rule_endpoints($rule) ?: [''] as $endpoint) {
+            $parts["{$rule['label']} {$endpoint}"] = ['label' => $rule['label'], 'endpoint' => $endpoint];
+        }
+    }
+    return $parts;
+}
+
+/**
+ * Whether pf holds a rule with this label, whatever its endpoints. Pure.
+ *
+ * @param list<string> $ruleLines `pfctl -sr` lines
+ * @param string       $label     a rule's label
+ * @return bool
+ */
+function wgct_pf_holds_label(array $ruleLines, string $label): bool {
+    foreach ($ruleLines as $line) {
+        if (str_contains($line, 'label "' . $label . '"')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * The parts pf holds. Pure.
+ *
+ * @param list<string> $ruleLines `pfctl -sr` lines
+ * @param array<string, array{label: string, endpoint: string}> $parts wgct_rule_parts()
+ * @return array<string, array{label: string, endpoint: string}> those of $parts that are in pf
+ */
+function wgct_parts_in_pf(array $ruleLines, array $parts): array {
+    return array_filter($parts, fn (array $p): bool => $p['endpoint'] === ''
+        ? wgct_pf_holds_label($ruleLines, $p['label'])
+        : wgct_pf_holds_endpoint($ruleLines, $p['label'], $p['endpoint']));
+}
+
+/**
+ * The rules the render writes for one type of one tunnel in a mode: none while the derivation gives it nothing to
+ * pin. Pure.
+ *
+ * @param array  $t    derived record
+ * @param string $type one of WGCT_RULE_TYPES
+ * @param string $mode block, log or none
+ * @return list<array> rule confs
+ */
+function wgct_tunnel_rules(array $t, string $type, string $mode): array {
+    $modes = [$type => $mode] + array_fill_keys(WGCT_RULE_TYPES, 'none');
+    return wgct_rules(wgct_pin_set(['tunnels' => [$t]], [$t['uuid'] => $modes]), []);
+}
+
+/**
+ * The tunnel with every pin an earlier render can have put in pf for it, whatever its state now: its endpoints on each
+ * WAN a managed tunnel is bound to and on none, and its interface. What it gives wgct_tunnel_rules() is what to look for
+ * when a rule should be gone. Pure.
+ *
+ * @param array $derived wgct_derive()
+ * @param array $t       one of its records
+ * @return array the record with those pins
+ */
+function wgct_tunnel_any_pins(array $derived, array $t): array {
+    $wans = [''];
+    foreach ($derived['tunnels'] as $record) {
+        $wans = [...$wans, ...array_column($record['pins']['wan'], 1), (string)$record['wan_interface']];
+    }
+    $endpoints = array_column($t['pins']['wan'], 0);
+    if ($t['endpoint_ip'] !== null) {
+        $endpoints[] = $t['endpoint_ip'];
+    }
+    $t['pins'] = ['wan' => [], 'inner' => $t['interface'] !== null];
+    foreach (array_unique($endpoints) as $endpoint) {
+        foreach (array_unique($wans) as $wan) {
+            $t['pins']['wan'][] = [$endpoint, $wan];
+        }
+    }
+    return $t;
+}
+
+/**
+ * Why the render writes no rule of a type for a tunnel: the first that applies. The WAN pin needs a bound endpoint and
+ * a wgN device, and no interface assignment; the NAT-only rule needs the interface too. Pure.
+ *
+ * @param array  $t      derived record, for which wgct_tunnel_rules() is empty
+ * @param array{plugin: bool, option: bool, enabled: bool} $switch the type's, from wgct_rule_switches()
+ * @param bool   $create the tunnel's Create for the type
+ * @return string plugin-off, option-off, left-to-you, tunnel-off (also a deleted instance), unbound, not-assigned (also
+ *                an instance without a number, so without a device) or interface-off
+ */
+function wgct_no_rule_reason(array $t, array $switch, bool $create): string {
+    return match (true) {
+        !$switch['plugin'] => 'plugin-off',
+        !$switch['option'] => 'option-off',
+        !$create => 'left-to-you',
+        !$t['enabled'] => 'tunnel-off',
+        $t['pins']['wan'] === [] && $t['bound_wan'] === null => 'unbound',
+        $t['interface'] === null => 'not-assigned',
+        default => 'interface-off',
+    };
+}
+
+/**
+ * What a tunnel's two rule types are set to, and what pf holds of them. `mode` is what the boxes and the settings ask
+ * for (wgct_rule_modes()); `state` is pf's:
+ *   - blocking: every endpoint of the tunnel is in its WAN's shared block rule (the NAT-only block is there), and no
+ *     log-only rule of the tunnel is. Also a WAN pin set to log only whose every endpoint the block rule holds for
+ *     another tunnel that has it too and blocks: reason shared-endpoint.
+ *   - log: its log-only rules are there with their endpoints, and no block rule of the plugin's holds one of them, but
+ *     for another tunnel that blocks;
+ *   - none: it should have no rule (reason says why) and pf holds none of either form;
+ *   - pending: anything else, so also a rule that should be gone, whose reason says why, and a wanted rule while pf
+ *     could not be read.
+ * Only the plugin's labels count, never a rule the user wrote for the same endpoint. A tunnel that was bound to a WAN
+ * no managed tunnel uses now has no label here to look for that WAN's rule by. Pure.
+ *
+ * @param array $derived wgct_derive() of every managed tunnel: the WAN pin rule is shared
+ * @param string $uuid   the tunnel's instance uuid
+ * @param array<string, array{plugin: bool, option: bool, enabled: bool}> $switches wgct_rule_switches()
+ * @param array<string, array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}> $choices
+ *        wgct_rule_choices()
+ * @param list<string>|null $pfLines `pfctl -sr` lines (wgct_pf_rule_lines()), null when pf could not be read
+ * @return list<array{type: string, create: bool, enabled: bool, mode: string, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool}>}>
+ *         in WGCT_RULE_TYPES order. held_by is empty unless the mode is log. ids are the labels of the rules the tunnel
+ *         should have, loaded when pf holds one with every endpoint of this tunnel, shared for the WAN pin that blocks;
+ *         with shared-endpoint the rule that blocks comes first
+ * @throws \InvalidArgumentException when $derived has no such tunnel
+ */
+function wgct_rule_rows(array $derived, string $uuid, array $switches, array $choices, ?array $pfLines): array {
+    $records = array_column($derived['tunnels'], null, 'uuid');
+    $t = $records[$uuid] ?? throw new \InvalidArgumentException("instance {$uuid} is not managed");
+    $modes = wgct_rule_modes($switches, $choices, array_keys($records));
+    unset($records[$uuid]);
+    $others = wgct_rule_parts(wgct_pin_rules(wgct_pin_set(['tunnels' => $records], $modes)));
+    $choice = $choices[$uuid] ?? wgct_rule_default();
+    $any = wgct_tunnel_any_pins($derived, $t);
+    $lines = $pfLines ?? [];
+    $rows = [];
+    foreach (WGCT_RULE_TYPES as $type) {
+        $mode = $modes[$uuid][$type];
+        $rules = wgct_tunnel_rules($t, $type, $mode);
+        $ids = [];
+        foreach ($rules as $rule) {
+            $parts = wgct_rule_parts([$rule]);
+            $ids[] = ['id' => $rule['label'], 'loaded' => wgct_parts_in_pf($lines, $parts) === $parts,
+                'shared' => $type === 'wan_pins' && $mode === 'block'];
+        }
+        $loaded = !in_array(false, array_column($ids, 'loaded'), true);
+        $logs = array_filter(wgct_tunnel_rules($any, $type, 'log'),
+            fn (array $r): bool => wgct_pf_holds_label($lines, $r['label'])) !== [];
+        $blocks = wgct_parts_in_pf($lines, wgct_rule_parts(wgct_tunnel_rules($any, $type, 'block')));
+        $forOthers = array_intersect_key($blocks, $others);
+        $blocksOwn = array_diff_key($blocks, $others) !== [];
+        $reason = '';
+        if ($rules === []) {
+            $reason = wgct_no_rule_reason($t, $switches[$type], $choice[$type]['create']);
+            $state = $logs || $blocksOwn ? 'pending' : 'none';
+        } elseif ($mode === 'block') {
+            $state = $loaded && !$logs ? 'blocking' : 'pending';
+        } elseif ($type === 'wan_pins'
+            && array_diff(array_column(wgct_rule_parts($rules), 'endpoint'), array_column($forOthers, 'endpoint')) === []) {
+            $state = 'blocking';
+            $reason = 'shared-endpoint';
+            $ids = [...array_map(fn (string $label): array => ['id' => $label, 'loaded' => true, 'shared' => true],
+                array_values(array_unique(array_column($forOthers, 'label')))), ...$ids];
+        } else {
+            $state = $loaded && !$blocksOwn ? 'log' : 'pending';
+        }
+        $rows[] = ['type' => $type, 'create' => $choice[$type]['create'], 'enabled' => $choice[$type]['enabled'], 'mode' => $mode,
+            'held_by' => $mode === 'log' ? wgct_rule_held_by($switches[$type]['enabled'], $choice[$type]) : [],
+            'state' => $state, 'reason' => $reason, 'ids' => $ids];
+    }
+    return $rows;
+}
+
+/**
  * Self-tests for the rule choices and for what pf holds of a rule.
  *
  * @return int exit code, 0 when every case passes
@@ -253,5 +438,213 @@ function wgct_rules_selftest(): int {
     wgct_check($t, 'rule endpoints: those of `to`, canonical; none without one',
         wgct_rule_endpoints(['to' => '2001:DB8:0::10,198.51.100.1']) === ['2001:db8::10', '198.51.100.1']
         && wgct_rule_endpoints(['from' => 'opt11ip']) === [] && wgct_rule_endpoints(['to' => '']) === []);
+
+    /* what pf holds for a tunnel. $pf is the ruleset a render of a core snapshot and choices loads, between rules of the
+     * user's; i-a and i-b share WAN_A's pin rule, and i-a's endpoint is the first part of i-b's */
+    $block = wgct_rule_default();
+    $logPins = wgct_rule_with($block, 'wan_pins', 'log');
+    $logInner = wgct_rule_with($block, 'inner_source', 'log');
+    $noPins = wgct_rule_with($block, 'wan_pins', 'off');
+    $noInner = wgct_rule_with($block, 'inner_source', 'off');
+    $switch = ['plugin' => true, 'option' => true, 'enabled' => true];
+    $allOn = ['wan_pins' => $switch, 'inner_source' => $switch];
+    $core = wgct_selftest_core();
+    $both = ['i-a', 'i-b'];
+    $set = fn (array $core, array $choices, ?array $switches = null): array
+        => wgct_pin_set(wgct_derive($core, $both), wgct_rule_modes($switches ?? $allOn, $choices, $both));
+    $pf = function (array $core, array $choices, ?array $switches = null) use ($set, $both): array {
+        $derived = wgct_derive($core, $both);
+        return array_merge(['scrub on igc2 all fragment reassemble'],
+            wgct_selftest_pf_lines(wgct_rules($set($core, $choices, $switches), wgct_mss_set($derived, true))),
+            ['pass out log quick on igc2 inet proto udp from any to 198.51.100.1 label "' . str_repeat('e5', 16) . '"']);
+    };
+    $rows = fn (array $core, array $choices, ?array $lines, ?array $switches = null, string $uuid = 'i-a'): array
+        => array_column(wgct_rule_rows(wgct_derive($core, $both), $uuid, $switches ?? $allOn, $choices, $lines), null, 'type');
+    /* [state, reason] of one type */
+    $state = function (string $type, array $core, array $choices, ?array $lines, ?array $switches = null,
+        string $uuid = 'i-a') use ($rows): array {
+        $row = $rows($core, $choices, $lines, $switches, $uuid)[$type];
+        return [$row['state'], $row['reason']];
+    };
+    $blockLabel = fn (string $type): string => array_values(array_filter(wgct_pin_rules($set($core, [])),
+        fn (array $r): bool => isset($r['to']) === ($type === 'wan_pins')))[0]['label'];
+    $logLabel = fn (array $choice): string => wgct_log_rules($set($core, ['i-a' => $choice])['log'])[0]['label'];
+    $wanLabel = $blockLabel('wan_pins');
+    $innerLabel = $blockLabel('inner_source');
+
+    wgct_check($t, 'rows: one per type in order, with the stored boxes, the mode and the rules as pf holds them; only the WAN pin is shared',
+        wgct_rule_rows(wgct_derive($core, $both), 'i-a', $allOn, [], $pf($core, [])) === [
+            ['type' => 'wan_pins', 'create' => true, 'enabled' => true, 'mode' => 'block', 'held_by' => [], 'state' => 'blocking',
+             'reason' => '', 'ids' => [['id' => $wanLabel, 'loaded' => true, 'shared' => true]]],
+            ['type' => 'inner_source', 'create' => true, 'enabled' => true, 'mode' => 'block', 'held_by' => [], 'state' => 'blocking',
+             'reason' => '', 'ids' => [['id' => $innerLabel, 'loaded' => true, 'shared' => false]]],
+        ]);
+    $logged = ['i-a' => wgct_rule_with($logPins, 'inner_source', 'log')];
+    wgct_check($t, 'rows: log only, loaded => log, each rule under its own label and none shared',
+        array_map(fn (array $r): array => [$r['mode'], $r['held_by'], $r['state'], $r['reason'], $r['ids']],
+            $rows($core, $logged, $pf($core, $logged))) === [
+                'wan_pins' => ['log', ['tunnel'], 'log', '', [['id' => $logLabel($logPins), 'loaded' => true, 'shared' => false]]],
+                'inner_source' => ['log', ['tunnel'], 'log', '', [['id' => $logLabel($logInner), 'loaded' => true, 'shared' => false]]],
+            ]);
+    $settingsLog = array_fill_keys(WGCT_RULE_TYPES, ['plugin' => true, 'option' => true, 'enabled' => false]);
+    wgct_check($t, 'rows: log only is held by the settings, the tunnel or both; a rule that is not log only is held by none',
+        $rows($core, [], null, $settingsLog)['wan_pins']['held_by'] === ['settings']
+        && $rows($core, $logged, null, $settingsLog)['inner_source']['held_by'] === ['settings', 'tunnel']
+        && $rows($core, ['i-a' => wgct_rule_with($logPins, 'wan_pins', 'off')], null, $settingsLog)['wan_pins']['held_by'] === []);
+
+    foreach (['wan_pins' => [$logPins, $noPins], 'inner_source' => [$logInner, $noInner]] as $type => [$log1, $off1]) {
+        [$b, $l, $o] = [[], ['i-a' => $log1], ['i-a' => $off1]];
+        wgct_check($t, "rows: {$type}: wanted block, pf still with the log-only rule, or with none => pending",
+            $state($type, $core, $b, $pf($core, $l)) === ['pending', ''] && $state($type, $core, $b, $pf($core, $o)) === ['pending', '']);
+        wgct_check($t, "rows: {$type}: wanted log, pf still with the block rule, or with none => pending",
+            $state($type, $core, $l, $pf($core, $b)) === ['pending', ''] && $state($type, $core, $l, $pf($core, $o)) === ['pending', '']);
+        wgct_check($t, "rows: {$type}: Create off => none, left to the user; pf still with the block or the log-only rule => pending",
+            $state($type, $core, $o, $pf($core, $o)) === ['none', 'left-to-you']
+            && $state($type, $core, $o, $pf($core, $b)) === ['pending', 'left-to-you']
+            && $state($type, $core, $o, $pf($core, $l)) === ['pending', 'left-to-you']);
+        wgct_check($t, "rows: {$type}: both forms in pf is neither blocking nor log only",
+            $state($type, $core, $b, array_merge($pf($core, $b), $pf($core, $l)))[0] === 'pending'
+            && $state($type, $core, $l, array_merge($pf($core, $b), $pf($core, $l)))[0] === 'pending');
+        wgct_check($t, "rows: {$type}: pf not read => a wanted rule is pending and not loaded, one that is not wanted is none",
+            $state($type, $core, $b, null) === ['pending', ''] && $state($type, $core, $l, null) === ['pending', '']
+            && $state($type, $core, $o, null) === ['none', 'left-to-you']
+            && array_column($rows($core, $b, null)[$type]['ids'], 'loaded') === [false]);
+    }
+
+    /* the shared WAN pin rule: its label alone says nothing of one tunnel */
+    $joining = $pf($core, ['i-a' => $logPins]);
+    $row = $rows($core, [], $joining)['wan_pins'];
+    wgct_check($t, 'rows: the shared WAN pin with only the other tunnel\'s endpoint, the old log-only rule still there => pending, and not loaded',
+        str_contains(implode("\n", $joining), $wanLabel) && $row['state'] === 'pending'
+        && $row['ids'] === [['id' => $wanLabel, 'loaded' => false, 'shared' => true]]
+        && $state('wan_pins', $core, [], $joining, null, 'i-b') === ['blocking', '']);
+    wgct_check($t, 'rows: 198.51.100.1 is not found in the line for 198.51.100.10',
+        $state('wan_pins', $core, [], $pf($core, ['i-a' => $noPins])) === ['pending', '']
+        && $state('wan_pins', $core, ['i-a' => $noPins], $pf($core, ['i-a' => $noPins])) === ['none', 'left-to-you']);
+    $moved = $core;
+    $moved['peers']['p-a']['serveraddress'] = '198.51.100.2';
+    $moved['routes']['r-a']['network'] = '198.51.100.2/32';
+    wgct_check($t, 'rows: the endpoint changed and pf has the old one => pending, blocking or log only, though the label is there',
+        $state('wan_pins', $moved, [], $pf($core, [])) === ['pending', '']
+        && $state('wan_pins', $moved, ['i-a' => $logPins], $pf($core, ['i-a' => $logPins])) === ['pending', '']);
+    $rebound = $core;
+    $rebound['routes']['r-a']['gateway'] = 'WAN_B';
+    wgct_check($t, 'rows: bound to another WAN and pf has the old rule => pending; loaded => blocking',
+        $state('wan_pins', $rebound, [], $pf($core, [])) === ['pending', '']
+        && $state('wan_pins', $rebound, [], $pf($rebound, [])) === ['blocking', '']);
+    $down = $core;
+    $down['interfaces']['opt1']['enable'] = false;
+    wgct_check($t, 'rows: the bound WAN is unavailable => the rule on every interface is the one looked for',
+        $state('wan_pins', $down, [], $pf($down, [])) === ['blocking', ''] && $state('wan_pins', $down, [], $pf($core, [])) === ['pending', '']);
+    $onB = $core;
+    $onB['routes']['r-b']['gateway'] = 'WAN_B';
+    $bothOnB = $onB;
+    $bothOnB['routes']['r-a']['gateway'] = 'WAN_B';
+    wgct_check($t, 'rows: Create off, and pf still has the rule of the WAN it was bound to, or of an unavailable one => pending',
+        $state('wan_pins', $onB, ['i-a' => $noPins], $pf($bothOnB, [])) === ['pending', 'left-to-you']
+        && $state('wan_pins', $onB, ['i-a' => $noPins], $pf($bothOnB, ['i-a' => $logPins])) === ['pending', 'left-to-you']
+        && $state('wan_pins', $core, ['i-a' => $noPins], $pf($down, [])) === ['pending', 'left-to-you']);
+
+    /* a hand-built pair with one endpoint: a block rule for one of them blocks the other */
+    $same = $core;
+    $same['peers']['p-b']['serveraddress'] = '198.51.100.1';
+    $row = $rows($same, ['i-a' => $logPins], $pf($same, ['i-a' => $logPins]))['wan_pins'];
+    wgct_check($t, 'rows: log only with the endpoint of a tunnel that blocks => blocking, shared-endpoint, and the rule that blocks is named first',
+        [$row['mode'], $row['state'], $row['reason']] === ['log', 'blocking', 'shared-endpoint']
+        && $row['ids'] === [['id' => $wanLabel, 'loaded' => true, 'shared' => true],
+                            ['id' => $logLabel($logPins), 'loaded' => true, 'shared' => false]]);
+    $bothLog = ['i-a' => $logPins, 'i-b' => $logPins];
+    wgct_check($t, 'rows: the same endpoint and neither blocks => log; pf still with a block rule for it => pending',
+        $state('wan_pins', $same, $bothLog, $pf($same, $bothLog)) === ['log', '']
+        && $state('wan_pins', $same, $bothLog, $pf($same, ['i-a' => $logPins])) === ['pending', '']);
+    wgct_check($t, 'rows: the same endpoint, Create off here and the other tunnel blocks => none: the rule in pf is the other\'s',
+        $state('wan_pins', $same, ['i-a' => $noPins], $pf($same, ['i-a' => $noPins])) === ['none', 'left-to-you']);
+
+    /* an IPv4 and an IPv6 endpoint: a rule for each */
+    $two = $core;
+    $two['instances']['i-a']['peers'] = ['p-a', 'p-a6'];
+    $two['peers']['p-a6'] = ['name' => 'tun_a6', 'serveraddress' => '2001:DB8:0::10', 'serverport' => '51820'];
+    $two['routes']['r-a6'] = ['network' => '2001:db8::10/128', 'gateway' => 'WAN_A6', 'enabled' => true];
+    $row = $rows($two, [], $pf($two, []))['wan_pins'];
+    $half = $rows($two, [], $pf($core, []))['wan_pins'];
+    wgct_check($t, 'rows: an IPv4 and an IPv6 endpoint => two ids, and blocking only with both loaded',
+        $row['state'] === 'blocking' && array_column($row['ids'], 'loaded') === [true, true]
+        && count(array_unique(array_column($row['ids'], 'id'))) === 2
+        && $half['state'] === 'pending' && array_column($half['ids'], 'loaded') === [true, false]);
+    $two['peers']['p-b']['serveraddress'] = '198.51.100.1';
+    wgct_check($t, 'rows: log only with two endpoints and one of them blocked for another tunnel => log, never blocking',
+        $state('wan_pins', $two, ['i-a' => $logPins], $pf($two, ['i-a' => $logPins])) === ['log', '']);
+
+    /* why there is no rule, from the derivation */
+    $with = function (callable $change) use ($core): array {
+        $change($core);
+        return $core;
+    };
+    $tunnelOff = $with(function (array &$c): void { $c['instances']['i-a']['enabled'] = false; });
+    $unbound = $with(function (array &$c): void { $c['routes']['r-a']['enabled'] = false; });
+    $unassigned = $with(function (array &$c): void { unset($c['interfaces']['opt11']); });
+    $ifOff = $with(function (array &$c): void { $c['interfaces']['opt11']['enable'] = false; });
+    $reason = fn (array $core, array $choices = [], ?array $switches = null): array
+        => array_values(array_map(fn (array $r): array => [$r['state'], $r['reason']],
+            $rows($core, $choices, $pf($core, $choices, $switches), $switches)));
+    $none = fn (string $why): array => ['none', $why];
+    $blocking = ['blocking', ''];
+    $pluginOff = array_fill_keys(WGCT_RULE_TYPES, ['plugin' => false, 'option' => false, 'enabled' => true]);
+    $optionOff = ['wan_pins' => ['option' => false] + $switch] + $allOn;
+    wgct_check($t, 'rows: the reasons plugin-off, option-off, tunnel-off and unbound, for each type they apply to',
+        $reason($core, [], $pluginOff) === [$none('plugin-off'), $none('plugin-off')]
+        && $reason($core, [], $optionOff) === [$none('option-off'), $blocking]
+        && $reason($tunnelOff) === [$none('tunnel-off'), $none('tunnel-off')]
+        && $reason($unbound) === [$none('unbound'), $none('unbound')]);
+    wgct_check($t, 'rows: the WAN pin needs no interface, so not-assigned and interface-off are the NAT-only rule\'s alone',
+        $reason($unassigned) === [$blocking, $none('not-assigned')] && $reason($ifOff) === [$blocking, $none('interface-off')]);
+    $noDevice = $with(function (array &$c): void { $c['instances']['i-a']['instance'] = ''; });
+    wgct_check($t, 'rows: a bound instance without a wgN device has neither rule => not-assigned; a deleted one => tunnel-off',
+        $reason($noDevice) === [$none('not-assigned'), $none('not-assigned')]
+        && $reason($with(function (array &$c): void { unset($c['instances']['i-a']); })) === [$none('tunnel-off'), $none('tunnel-off')]);
+    /* every reason at once, then one less each time */
+    $all = $with(function (array &$c): void {
+        $c['instances']['i-a']['enabled'] = false;
+        $c['routes']['r-a']['enabled'] = false;
+        $c['interfaces']['opt11']['enable'] = false;
+    });
+    $allBound = $all;
+    $allBound['instances']['i-a']['enabled'] = true;
+    $innerOff = ['inner_source' => ['option' => false] + $switch] + $allOn;
+    $unboundUnassigned = $unassigned;
+    $unboundUnassigned['routes']['r-a']['enabled'] = false;
+    wgct_check($t, 'rows: of several reasons the first counts: plugin, option, Create, tunnel, WAN, then the interface',
+        $reason($all, ['i-a' => $noInner], $pluginOff)[1] === $none('plugin-off')
+        && $reason($all, ['i-a' => $noInner], $innerOff)[1] === $none('option-off')
+        && $reason($all, ['i-a' => $noInner])[1] === $none('left-to-you')
+        && $reason($all)[1] === $none('tunnel-off') && $reason($allBound)[1] === $none('unbound')
+        && $reason($unboundUnassigned)[1] === $none('unbound'));
+    wgct_check($t, 'rows: a rule that is no longer wanted and is still in pf => pending, whatever the reason',
+        $state('wan_pins', $core, [], $pf($core, []), $pluginOff) === ['pending', 'plugin-off']
+        && $state('wan_pins', $tunnelOff, [], $pf($core, [])) === ['pending', 'tunnel-off']
+        && $state('wan_pins', $unbound, [], $pf($core, [])) === ['pending', 'unbound']
+        && $state('inner_source', $unbound, [], $pf($core, [])) === ['pending', 'unbound']
+        && $state('inner_source', $ifOff, [], $pf($core, [])) === ['pending', 'interface-off']);
+
+    /* the same endpoint in a rule the user wrote is not the plugin's */
+    $users = ['block drop out log quick on ! igc2 inet proto udp from any to 198.51.100.1 label "' . str_repeat('f6', 16) . '"'];
+    wgct_check($t, 'rows: a block rule of the user\'s with the tunnel\'s endpoint counts for nothing',
+        $state('wan_pins', $core, ['i-a' => $noPins], array_merge($pf($core, ['i-a' => $noPins]), $users)) === ['none', 'left-to-you']
+        && $state('wan_pins', $core, ['i-a' => $logPins], array_merge($pf($core, ['i-a' => $logPins]), $users)) === ['log', '']
+        && $state('wan_pins', $core, [], array_merge($pf($core, ['i-a' => $noPins]), $users)) === ['pending', '']);
+    $refused = false;
+    try {
+        wgct_rule_rows(wgct_derive($core, ['i-b']), 'i-a', $allOn, [], []);
+    } catch (\InvalidArgumentException) {
+        $refused = true;
+    }
+    wgct_check($t, 'rows: a tunnel that is not managed is refused', $refused);
+
+    $switchesOf = fn (string $enabled, array $want): bool => wgct_selftest_config(
+        "<WGClientTunnels version=\"3.2.0\"><enabled>{$enabled}</enabled><wan_pins>1</wan_pins><inner_source>0</inner_source></WGClientTunnels>",
+        fn (): bool => wgct_rule_switches(new \OPNsense\WGClientTunnels\WGClientTunnels()) === $want);
+    wgct_check($t, 'rules: the switches tell a disabled plugin from an option that is off',
+        $switchesOf('0', $pluginOff)
+        && $switchesOf('1', ['wan_pins' => $switch, 'inner_source' => array_replace($switch, ['option' => false])]));
     return wgct_tally_report('rules', $t);
 }
