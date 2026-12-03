@@ -70,7 +70,8 @@ function wgct_log(int $priority, string $message): void {
 
 /* finding code => [blocking, where it is fixed] */
 const WGCT_FINDINGS = [
-    'instance-missing' => [true, 'the managed WireGuard instance was deleted; Remove in the tunnel list (tunnel.php remove) drops it from the managed list'],
+    'instance-missing' => [true, 'the managed WireGuard instance was deleted; Stop managing in the tunnel list (tunnel.php stop-managing) drops it'
+        . ' from the managed list and names a gateway that stays marked down; Remove (tunnel.php remove) only drops it'],
     'not-assigned' => [true, 'Interfaces > Assignments: assign the wgN device'],
     'interface-disabled' => [true, "Interfaces > the tunnel's interface: enable it"],
     'not-single-peer' => [true, 'VPN > WireGuard > Instances: exactly one peer'],

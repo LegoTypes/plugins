@@ -421,6 +421,8 @@ function wgct_view_selftest(): int {
         array_filter($hints, fn (string $h): bool => stripos($h, 'system log') !== false || str_contains($h, 'Log Files > General')) === []);
     wgct_check($t, 'view: the render-failed and core-contract hints name the plugin log page',
         str_contains(WGCT_FINDINGS['render-failed'][1], WGCT_LOG_PAGE) && str_contains(WGCT_FINDINGS['core-contract'][1], WGCT_LOG_PAGE));
+    wgct_check($t, 'view: the hint for a deleted instance names both ways to drop it from the list',
+        str_contains(WGCT_FINDINGS['instance-missing'][1], 'tunnel.php remove') && str_contains(WGCT_FINDINGS['instance-missing'][1], 'tunnel.php stop-managing'));
     $contract = wgct_core_contract_findings(['drift' => ['route_todo: x changed', 'clamp_scrub: z changed'], 'fixed' => ['far_gw6: y fixed']]);
     wgct_check($t, 'view: each drift line is a core-contract finding, never blocking, and a core fix is no finding',
         array_map(fn (array $f): array => [$f['code'], $f['blocking'], $f['detail']], $contract) === [

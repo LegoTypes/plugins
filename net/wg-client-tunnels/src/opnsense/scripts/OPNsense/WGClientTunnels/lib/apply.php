@@ -557,6 +557,32 @@ function wgct_forget_after_save(array $result, callable $forget): array {
 }
 
 /**
+ * Settle the apply-pending record after a saved action's apply, without letting a failure take the result with it, its
+ * steps and notices included: it is noted in errors['pending'], unless a failed mark or drop already speaks of the record
+ * there. Nothing to settle: no instance, no outcome, or a mode when no record was there as the apply began
+ * (wgct_pending_settle() would keep whatever came since).
+ *
+ * @param array                                        $result  wgct_result() of a saved action
+ * @param ?string                                      $outcome wgct_pending_outcome()
+ * @param array{at: int, mode: string, mark: int}|null $seen    the record just before the apply's first step
+ * @param callable(): void                             $settle  the settle
+ * @return array $result, with errors['pending'] when the settle failed
+ */
+function wgct_settle_after_apply(array $result, ?string $outcome, ?array $seen, callable $settle): array {
+    if ($result['uuid'] === '' || $outcome === null || ($outcome !== 'forget' && $seen === null)) {
+        return $result;
+    }
+    try {
+        $settle();
+    } catch (\Throwable $e) {
+        $result['errors'] += ['pending' => 'saved, but its apply-pending record could not be '
+            . ($outcome === 'forget' ? "dropped ({$e->getMessage()}); the tunnel is gone, so the record has no effect"
+                : "cleared ({$e->getMessage()}); Apply on its row clears it")];
+    }
+    return $result;
+}
+
+/**
  * The advice appended to a failure that may have happened after a save
  * (lib/cli.php and the API's Create). Only Create and Apply leave a tunnel
  * whose apply `tunnel.php apply` completes; for the other writers the list
@@ -767,8 +793,9 @@ function wgct_apply_pending_lock(string $path, int $timeoutMs): \SplFileObject {
  * a settle never clears a mark it did not see: wgct_pending_settle()); written
  * atomically, and only when the change changed something. A lock still held after
  * WGCT_APPLY_PENDING_LOCK_WAIT_MS throws, as every other bounded wait does: a mark's
- * caller notes it in its result (wgct_mark_after_save()), a settle's fails its command,
- * whose record then still says apply-pending, so the next apply settles it.
+ * caller notes it in its result (wgct_mark_after_save()), as a routing action's settle does
+ * (wgct_settle_after_apply()); any other settle's fails its command. The record then still
+ * says apply-pending, so the next apply settles it.
  *
  * @param callable(array<string, array{at: int, mode: string, mark: int}>): array<string, array{at: int, mode: string, mark: int}> $change
  * @throws \RuntimeException when the record's directory cannot be made, its lock is still held, or it cannot be written
@@ -1051,15 +1078,20 @@ function wgct_gateway_locked_commit(callable $commit): array {
     return $result;
 }
 
+/* what a result says after a failed apply step: of a managed tunnel, and of one the plugin has just stopped managing */
+const WGCT_APPLY_ADVICE = 'the reconcile repairs what it can and the findings show the rest';
+const WGCT_STOP_APPLY_ADVICE = 'use Apply on System: Gateways, which sets up the routes again and then reloads the firewall rules';
+
 /**
  * The gateway-lock order for an action that changes routing. A dry run takes no gateway
  * lock and applies nothing.
  *
  * @param callable(): array $commit a writer from writer.php, returning wgct_result()
  * @param bool              $dry
+ * @param string            $advice what to do after a failed apply step
  * @return array wgct_result() with 'apply' and 'after' filled once saved
  */
-function wgct_routing_action(callable $commit, bool $dry): array {
+function wgct_routing_action(callable $commit, bool $dry, string $advice = WGCT_APPLY_ADVICE): array {
     if ($dry) {
         return $commit();
     }
@@ -1115,14 +1147,10 @@ function wgct_routing_action(callable $commit, bool $dry): array {
     }
     $failed = wgct_failed_steps($result['apply']);
     if ($failed !== []) {
-        $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed)
-            . '; the reconcile repairs what it can and the findings show the rest';
+        $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed) . "; {$advice}";
     }
     $outcome = wgct_pending_outcome($result['steps'], $failed, $result['uuid']);
-    if ($result['uuid'] !== '' && $outcome !== null) {
-        wgct_settle_apply_pending($result['uuid'], $outcome, $seen);
-    }
-    return $result;
+    return wgct_settle_after_apply($result, $outcome, $seen, fn () => wgct_settle_apply_pending($result['uuid'], (string)$outcome, $seen));
 }
 
 /**
@@ -1819,6 +1847,22 @@ function wgct_apply_selftest(): int {
     wgct_check($t, 'apply: a pending record that cannot be dropped after the save is noted in the result, never thrown, so the apply still runs',
         $failedForget['saved'] === true && $failedForget['ok'] === true && str_contains($failedForget['errors']['pending'] ?? '', 'still held')
         && wgct_forget_after_save($saved, function (): void {}) === $saved);
+    $throws = function (): void { throw new \RuntimeException('not created'); };
+    $runs = 0;
+    $counted = function () use (&$runs): void { $runs++; };
+    $seenRec = ['at' => 1, 'mode' => 'filter', 'mark' => 1];
+    $unsettled = wgct_settle_after_apply($saved, 'filter', $seenRec, $throws);
+    wgct_check($t, 'apply: a settle that fails after the apply is noted in the result, never thrown: the notices and the steps stay',
+        $unsettled['saved'] === true && $unsettled['ok'] === true && str_contains($unsettled['errors']['pending'] ?? '', 'not created')
+        && str_contains($unsettled['errors']['pending'] ?? '', 'Apply on its row')
+        && str_contains(wgct_settle_after_apply($saved, 'forget', null, $throws)['errors']['pending'] ?? '', 'not created'));
+    wgct_check($t, 'apply: what a failed drop or mark already said of the record is kept when the settle fails too',
+        wgct_settle_after_apply($failedForget, 'filter', $seenRec, $throws)['errors'] === $failedForget['errors']);
+    $noop = wgct_settle_after_apply($saved, null, $seenRec, $throws) === $saved && wgct_settle_after_apply($saved, 'filter', null, $throws) === $saved
+        && wgct_settle_after_apply(['uuid' => ''] + $saved, 'forget', null, $throws) === ['uuid' => ''] + $saved;
+    wgct_check($t, 'apply: settled only for an instance, with an outcome, and a mode only against a record that was there when the apply began',
+        $noop && wgct_settle_after_apply($saved, 'filter', $seenRec, $counted) === $saved
+        && wgct_settle_after_apply($saved, 'forget', null, $counted) === $saved && $runs === 2);
     wgct_check($t, 'apply: the Apply button re-runs the recorded mode; Create\'s first apply and no record re-run as the tunnel apply',
         wgct_rerun_mode('filter') === 'filter' && wgct_rerun_mode('routes') === 'routes'
         && wgct_rerun_mode('first') === 'tunnel' && wgct_rerun_mode('tunnel') === 'tunnel' && wgct_rerun_mode(null) === 'tunnel');

@@ -589,10 +589,10 @@ function wgct_remove_commit(string $uuid, bool $dry): array {
 
 /**
  * Stop managing's config write: the instance leaves the managed list with its rule choices, the hold records of its
- * gateways go, and those the plugin holds down are released, in one save. Everything the plan decides from is read under
- * the lock, but the dpinger readings.
+ * gateways and of orphans go (wgct_plan_stop()), and those the plugin holds down are released, in one save. Everything the
+ * plan decides from is read under the lock, but the dpinger readings.
  *
- * @param ?array $readings wgct_collect_dpinger(), read with no lock held, null when unavailable
+ * @param ?array $readings wgct_collect_dpinger(), read before Config::lock(), null when unavailable
  * @return array wgct_result(): gateways are the released ones, whose alarm is replayed
  */
 function wgct_stop_commit(string $uuid, bool $dry, ?array $readings): array {
@@ -605,7 +605,7 @@ function wgct_stop_commit(string $uuid, bool $dry, ?array $readings): array {
         $derived = wgct_derive($snap['core'], [$uuid]);
         $plan = wgct_plan_stop($snap, $uuid, [
             'rows' => $holds['rows'], 'live_boot' => $holds['live_boot'], 'previous_boot' => $holds['previous_boot'],
-            'readings' => $readings, 'pending' => wgct_apply_pending_record($uuid) !== null,
+            'readings' => $readings, 'pending' => wgct_apply_pending_record($uuid)['mode'] ?? null,
             'clamp' => wgct_clamp_for($derived['tunnels'][0], $enabled && $settings->mss_clamp->isEqual('1')),
             /* the route set has a line for this tunnel after its state line */
             'ipv6_routes' => count(wgct_route_lines($derived, $enabled, $settings->ipv6_routes->isEqual('1'))) > 1,
@@ -649,17 +649,17 @@ function wgct_stop_commit(string $uuid, bool $dry, ?array $readings): array {
 }
 
 /**
- * Stop managing: the dpinger readings with no lock held, then the order of every action that changes routing
- * (wgct_routing_action()). Once saved, the tunnel's pending record is dropped before the apply runs, since no page shows
- * the record of a tunnel the plugin does not manage, and one log line says what became of its gateways: a failed apply
- * loses the result that names them.
+ * Stop managing, in the order of every action that changes routing (wgct_routing_action()). The dpinger readings are taken
+ * under the gateway lock and before Config::lock(), as a package removal takes them: a wait for the gateway lock would age
+ * them. Once saved, the tunnel's pending record is dropped before the apply runs, since no page shows the record of a tunnel
+ * the plugin does not manage, and one log line says what became of its gateways: an apply that throws loses the result that
+ * names them.
  *
  * @return array wgct_result()
  */
 function wgct_stop_action(string $uuid, bool $dry): array {
-    $readings = wgct_collect_dpinger();
-    return wgct_routing_action(function () use ($uuid, $dry, $readings): array {
-        $result = wgct_stop_commit($uuid, $dry, $readings);
+    return wgct_routing_action(function () use ($uuid, $dry): array {
+        $result = wgct_stop_commit($uuid, $dry, wgct_collect_dpinger());
         if (!$result['saved']) {
             return $result;
         }
@@ -668,7 +668,7 @@ function wgct_stop_action(string $uuid, bool $dry): array {
         wgct_log(LOG_NOTICE, '[' . WGCT_ACTION_LOG_TAG . '] stop managing: '
             . implode('; ', [...array_column($leftDown, 'text'), ...$result['changes']]));
         return wgct_forget_after_save($result, fn () => wgct_settle_apply_pending($uuid, 'forget', null));
-    }, $dry);
+    }, $dry, WGCT_STOP_APPLY_ADVICE);
 }
 
 /**
