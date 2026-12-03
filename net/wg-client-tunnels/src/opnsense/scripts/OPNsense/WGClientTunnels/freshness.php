@@ -30,14 +30,15 @@
  * saved, so the reconcile (queued by the config syshook and core's hooks, and the minute cron) compares what the
  * hook last rendered -- and what pf actually holds -- with what is wanted now and acts on wgct_freshness_plan()'s
  * decision: when the pins or the MSS clamp differ, there is no rendered record, the render failed, the main ruleset
- * failed to load since the last render, or pf is missing labels the rendered rules produce, it asks configd for a
- * filter reload, DETACHED: this may run inside a configd action (configctl wgclienttunnels reconcile), and a synchronous configctl
- * there could re-enter configd. The hook re-renders during that reload.
+ * failed to load since the last render, or pf is missing labels the rendered rules produce, or endpoints under them
+ * (the tunnels bound to one WAN share its block rule's label), it asks configd for a filter reload, DETACHED: this may
+ * run inside a configd action (configctl wgclienttunnels reconcile), and a synchronous configctl there could re-enter
+ * configd. The hook re-renders during that reload.
  * Once pf holds every rule, the rules of the anchor that clamped the MSS up to 3.14 are flushed (wgct_old_anchor_due()).
  * While the hook enforces the footprint (no rendered record, fallback.json
- * present) the labels looked for in pf are the footprint's.
+ * present) the labels and endpoints looked for in pf are the footprint's.
  * What pf holds is listed (pfctl -sr) only when pf's ruleset checksum or the
- * rendered rules' labels differ from the last listing's (WGCT_OBSERVED_FILE),
+ * rendered rules' labels or endpoints differ from the last listing's (WGCT_OBSERVED_FILE),
  * or that listing counted a miss, not on every reconcile; a listing that a
  * filter reload cut short (an identical reload too) or straddled is never
  * used, and is listed again.
@@ -111,17 +112,17 @@ try {
      * listing fails or none can be trusted, and the plan then rests on the record alone.
      *
      * pf recomputes its ruleset checksum over the rules' labels at every load (an identical load keeps it), so
-     * `pfctl -sr` (seconds on a large ruleset) runs only when the checksum or the rendered rules' labels differ from
-     * observed.json's, or the record counts a miss; otherwise missing_labels is the recorded 0. A listing counts
-     * only when it is whole and the checksum read before it equals the one after (wgct_observe_listing). Any load
+     * `pfctl -sr` (seconds on a large ruleset) runs only when the checksum or the rendered rules' labels or endpoints
+     * differ from observed.json's, or the record counts a miss; otherwise missing_labels is the recorded 0. A listing
+     * counts only when it is whole and the checksum read before it equals the one after (wgct_observe_listing). Any load
      * during it, an identical one too, cuts it short: pfctl then prints `pfctl: DIOCGETRULE: Device busy` and
      * still exits 0, so its stderr is judged (wgct_pf_listing_usable). A listing cut short or straddled is listed
      * once more; a second leaves $missing null and records nothing, and is no failure ($observeTransient: a
      * notice, the next run lists again). An unreadable checksum lists as before and records nothing. */
     $missing = null;
     $missingFrom = null;
-    /* The labels pf should hold: the rendered rules', or, while the hook enforces the footprint (no rendered
-     * record, fallback.json present), the footprint's. */
+    /* The labels pf should hold, with their endpoints: the rendered rules', or, while the hook enforces the
+     * footprint (no rendered record, fallback.json present), the footprint's. */
     $fallback = $rendered === null ? wgct_read_fallback() : null;
     $footprint = wgct_read_footprint();
     $lookFor = wgct_rules_looked_for($rendered, $fallback, $fallback !== null ? $footprint : null);

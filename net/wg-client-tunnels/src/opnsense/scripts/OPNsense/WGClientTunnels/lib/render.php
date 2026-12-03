@@ -91,8 +91,8 @@ const WGCT_FRESHNESS_STATE_FILE = WGCT_RUN_DIR . '/freshness.json';
 const WGCT_RELOAD_SUPPRESS_SECONDS = 300;
 const WGCT_RELOAD_MAX_WINDOW_SECONDS = 3600;
 
-/* The last pfctl -sr listing's result: pf's ruleset checksum and the hash of the rule labels it was made for, and how
- * many of those labels pf did not hold. While both are unchanged the count is reused instead of listing again. */
+/* The last pfctl -sr listing's result: pf's ruleset checksum and the hash of the rule labels and endpoints it was made
+ * for, and how many of those labels pf did not hold, each with its endpoints. While both are unchanged the count is reused instead of listing again. */
 const WGCT_OBSERVED_FILE = WGCT_RUN_DIR . '/observed.json';
 
 /* Serializes freshness.php runs (the minute cron, a queued reconcile and
@@ -358,20 +358,25 @@ function wgct_enforces(array $record): bool {
 /**
  * How many of the rules pf should hold it does not. Pure; freshness.php runs
  * `pfctl -sr` and hands the result to wgct_freshness_plan() as $missing.
+ * A rule to endpoints is held only with every one of them: the tunnels bound to one WAN share the label of its block
+ * rule, so a label that is there says nothing of a tunnel that joined the rule since. Any other rule is held when its
+ * label is there.
  *
  * @param list<string> $ruleLines `pfctl -sr` lines; pf prints each rule's label as label "<32 hex>"
  * @param list<array>  $rules     the rule confs pf should hold (wgct_rules_looked_for())
- * @return int the number of distinct labels of $rules that pf does not hold
+ * @return int the number of distinct labels of $rules that pf does not hold, or not with every endpoint
  */
 function wgct_missing_labels(array $ruleLines, array $rules): int {
     $ruleText = implode("\n", $ruleLines);
-    $missing = 0;
-    foreach (array_unique(array_column($rules, 'label')) as $label) {
-        if (!str_contains($ruleText, 'label "' . $label . '"')) {
-            $missing++;
+    $missing = [];
+    foreach ($rules as $rule) {
+        $label = $rule['label'];
+        $absent = array_filter(wgct_rule_endpoints($rule), fn (string $ip): bool => !wgct_pf_holds_endpoint($ruleLines, $label, $ip));
+        if ($absent !== [] || !str_contains($ruleText, 'label "' . $label . '"')) {
+            $missing[$label] = true;
         }
     }
-    return $missing;
+    return count($missing);
 }
 
 /**
@@ -555,21 +560,28 @@ function wgct_pfctl_failure(string $what, array $run): string {
 }
 
 /**
- * Identifies the rule labels freshness looks for.
+ * Identifies what freshness looks for in pf: the rules' labels, and the endpoints under each, as wgct_missing_labels()
+ * does. The order, repeats and an address's notation do not matter. Pure.
  *
  * @param array $rules the rule confs pf should hold (wgct_rules_looked_for())
- * @return string md5 of the sorted distinct labels of $rules, one per line
+ * @return string md5 of the sorted distinct lines, `label` for a rule without endpoints, else `label endpoint` for each
  */
 function wgct_labels_hash(array $rules): string {
-    $labels = array_values(array_unique(array_column($rules, 'label')));
-    sort($labels, SORT_STRING);
-    return md5(implode("\n", $labels));
+    $lines = [];
+    foreach ($rules as $rule) {
+        $endpoints = wgct_rule_endpoints($rule);
+        $lines = array_merge($lines, $endpoints === [] ? [$rule['label']]
+            : array_map(fn (string $ip): string => $rule['label'] . ' ' . $ip, $endpoints));
+    }
+    $lines = array_values(array_unique($lines));
+    sort($lines, SORT_STRING);
+    return md5(implode("\n", $lines));
 }
 
 /**
  * Whether the last listing's result still holds: pf's ruleset and the labels
- * looked for are both the ones the record was made from, and pf held every
- * label. A recorded miss is never reused: it is what freshness acts on, and
+ * and endpoints looked for are both the ones the record was made from, and pf
+ * held every one. A recorded miss is never reused: it is what freshness acts on, and
  * the listing that counted it may have been cut short by a load that kept the
  * checksum, so while it stands every run lists again.
  *
@@ -789,8 +801,8 @@ function wgct_report_freshness_outcome(?string $error): void {
  *      was restored, so the rules may never have reached pf), only when the render holds any: an unrelated ruleset
  *      failure while this plugin renders nothing is not its to fix
  *   5. the render is marked failed, again only when its record holds any rule
- *   6. pf does not hold every label the rendered rules produce ($missing > 0); skipped with $missing null (pf could
- *      not be read)
+ *   6. pf does not hold every label the rendered rules produce, each with its endpoints ($missing > 0); skipped with
+ *      $missing null (pf could not be read)
  * Otherwise there is nothing to do, reason "current": the record matches what is wanted and, when $missing is known,
  * pf holds what the record says.
  *
@@ -1044,7 +1056,7 @@ function wgct_render_state(bool $enabled, ?array $rendered, ?array $fallback, ?a
 }
 
 /**
- * The rule confs whose labels freshness looks for in pf: every rendered rule's
+ * The rule confs whose labels and endpoints freshness looks for in pf: every rendered rule's
  * while there is a rendered record, the footprint's while the hook enforces it (no record, fallback.json present),
  * else none. Pure.
  *
@@ -1456,14 +1468,10 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] normalize_freshness_state: a window outside the limits is clamped to them\n", $ok ? 'PASS' : 'FAIL');
 
-    /* wgct_missing_labels: pure over pfctl's output lines. The rule lines stand in for `pfctl -sr`, which prints each
-     * rule's label as label "<32 hex>". */
+    /* wgct_missing_labels: pure over pfctl's output lines */
     $rules = wgct_rules($pins, $mss);
-    $ruleLines = ['scrub on em0 all fragment reassemble'];
-    foreach (array_column($rules, 'label') as $label) {
-        $ruleLines[] = 'block drop out log quick on ! em1 inet proto udp from any to 198.51.100.10 label "' . $label . '"';
-    }
-    $ok = count($rules) === 3 && wgct_missing_labels($ruleLines, $rules) === 0
+    $ruleLines = array_merge(['scrub on em0 all fragment reassemble'], wgct_selftest_pf_lines($rules));
+    $ok = count($rules) === 3 && count($ruleLines) === 5 && wgct_missing_labels($ruleLines, $rules) === 0
         && wgct_missing_labels(array_slice($ruleLines, 0, 3), $rules) === 1
         && wgct_missing_labels([], $rules) === 3 && wgct_missing_labels([], []) === 0;
     $fail += $ok ? 0 : 1;
@@ -1622,7 +1630,7 @@ function wgct_render_selftest(): int {
     printf("[%s] enforces: a record that holds only log-only rules still has rules to keep in pf\n", $ok ? 'PASS' : 'FAIL');
 
     /* log to block and back: the record tells one from the other, and so do pf's labels */
-    $pfLines = fn (array $set): array => array_map(fn (array $r): string => $r['type'] . ' out label "' . $r['label'] . '"', wgct_rules($set, []));
+    $pfLines = fn (array $set): array => wgct_selftest_pf_lines(wgct_rules($set, []));
     $wantsBlock = wgct_freshness_plan($wanted, ['pins' => $logPins] + $current, null, null, 1000, 0, true);
     $wantsLog = wgct_freshness_plan(['pins' => $logPins] + $wanted, $current, null, null, 1000, 0, true);
     $ok = [$wantsBlock['reload'], $wantsBlock['reason']] === [true, 'pins changed']
@@ -1633,6 +1641,38 @@ function wgct_render_selftest(): int {
     $fail += $ok ? 0 : 1;
     $total++;
     printf("[%s] freshness: a tunnel going from log to block, or back => pins changed; pf still holding the other form misses its labels\n", $ok ? 'PASS' : 'FAIL');
+
+    /* Two tunnels bound to one WAN share its block rule and label. i-b blocks from the start; the reload that should
+     * bring the wanted set is cut short, so the record is the wanted set and pf still holds the old one. i-a's endpoint
+     * is the first part of i-b's. */
+    $shared = fn (array $endpoints, array $log = []): array => ['wan' => [['wan_if' => 'opt1', 'family' => 'inet',
+        'endpoints' => $endpoints]], 'inner' => [], 'log' => $log];
+    $aLogs = array_replace($logWan, ['endpoints' => ['198.51.100.1']]);
+    $both = $shared(['198.51.100.1', '198.51.100.10']);
+    foreach ([
+        'log to block' => [$shared(['198.51.100.10'], [$aLogs]), $both],
+        'none to block' => [$shared(['198.51.100.10']), $both],
+        'a changed endpoint' => [$both, $shared(['198.51.100.10', '198.51.100.2'])],
+        'a changed endpoint, the new one the first part of the old' => [$shared(['198.51.100.10']), $shared(['198.51.100.1'])],
+    ] as $what => [$old, $new]) {
+        $record = ['pins' => $new, 'mss' => []] + $current;
+        $want = ['enabled' => true, 'pins' => $new, 'mss' => []];
+        $plan = fn (array $held): array => wgct_freshness_plan($want, $record, null, null, 1000,
+            wgct_missing_labels($pfLines($held), wgct_rules($new, [])), true);
+        $cut = $plan($old);
+        /* what the last run recorded while the old set was wanted and loaded: pf's checksum is still that one */
+        $seen = ['checksum' => '0xaa', 'labels_hash' => wgct_labels_hash(wgct_rules($old, [])), 'missing_labels' => 0];
+        $ok = wgct_missing_labels($pfLines($old), wgct_rules($old, [])) === 0
+            && wgct_missing_labels($pfLines($old), wgct_rules($new, [])) === 1
+            && [$cut['reload'], $cut['reason']] === [true, 'rendered rules missing from pf']
+            && wgct_observed_reuse($seen, '0xaa', wgct_labels_hash(wgct_rules($new, []))) === null
+            && wgct_observed_reuse($seen, '0xaa', wgct_labels_hash(wgct_rules($old, []))) === 0
+            && $plan($new) === ['reload' => false, 'reason' => 'current', 'state' => null];
+        $fail += $ok ? 0 : 1;
+        $total++;
+        printf("[%s] freshness: two tunnels on one WAN, %s, the reload cut short => pf is listed again and the reload asked for; once loaded => current\n",
+            $ok ? 'PASS' : 'FAIL', $what);
+    }
 
     /* the wanted render from stored configurations: the glue between the settings, the engine's rows and the pins */
     $uA = '0000000a-0000-4000-8000-00000000000a';
@@ -1745,31 +1785,53 @@ function wgct_render_selftest(): int {
     $pinsA = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     $pinsB = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10', '198.51.100.11']]], 'inner' => ['opt11'], 'log' => []];
     $pinsC = ['wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
-    /* the same labels, built in another order and with repeats: the precondition proves the order differs */
+    /* the same labels and endpoints, built in another order and with repeats: the precondition proves the order differs */
     $pinsD = [
-        'wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
+        'wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10', '198.51.100.11']],
             ['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.20']]],
         'inner' => ['opt11', 'opt12'], 'log' => [],
     ];
     $pinsE = [
         'wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.20']],
-            ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
-            ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]],
+            ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.11']],
+            ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.11', '198.51.100.10']]],
         'inner' => ['opt12', 'opt11', 'opt12'], 'log' => [],
     ];
     $ok = array_values(array_unique(array_column(wgct_pin_rules($pinsD), 'label')))
             !== array_values(array_unique(array_column(wgct_pin_rules($pinsE), 'label')))
         && wgct_labels_hash(wgct_pin_rules($pinsD)) === wgct_labels_hash(wgct_pin_rules($pinsE))
-        && wgct_labels_hash(wgct_pin_rules($pinsA)) === wgct_labels_hash(wgct_pin_rules($pinsB))
         && preg_match('/^[0-9a-f]{32}$/D', wgct_labels_hash(wgct_pin_rules($pinsA))) === 1;
     $fail += $ok ? 0 : 1;
     $total++;
     printf("[%s] labels hash: order and duplicates do not matter\n", $ok ? 'PASS' : 'FAIL');
 
-    $ok = wgct_labels_hash(wgct_pin_rules($pinsA)) !== wgct_labels_hash(wgct_pin_rules($pinsC));
+    $ok = wgct_labels_hash(wgct_pin_rules($pinsA)) !== wgct_labels_hash(wgct_pin_rules($pinsC))
+        && wgct_labels_hash(wgct_pin_rules($pinsA)) !== wgct_labels_hash(wgct_pin_rules(array_replace($pinsA, ['inner' => ['opt12']])));
     $fail += $ok ? 0 : 1;
     $total++;
     printf("[%s] labels hash: another label changes it\n", $ok ? 'PASS' : 'FAIL');
+
+    $ok = wgct_labels_hash(wgct_pin_rules($pinsA)) !== wgct_labels_hash(wgct_pin_rules($pinsB));
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] labels hash: one more endpoint under the same label changes it\n", $ok ? 'PASS' : 'FAIL');
+
+    $v6 = fn (string $endpoint): array => wgct_pin_rules(['wan' => [['wan_if' => 'opt1', 'family' => 'inet6', 'endpoints' => [$endpoint]]],
+        'inner' => [], 'log' => []]);
+    $ok = wgct_labels_hash($v6('2001:DB8:0:0::10')) === wgct_labels_hash($v6('2001:db8::10'));
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] labels hash: an endpoint in another notation does not change it\n", $ok ? 'PASS' : 'FAIL');
+
+    /* 3.15 hashed the labels alone. Its record is read, and asks for one new listing, which writes this release's.
+     * REMOVE WITH 3.15 UPGRADES: this case goes. */
+    $labels315 = array_column(wgct_pin_rules($pinsA), 'label');
+    sort($labels315, SORT_STRING);
+    $seen315 = wgct_normalize_observed(['checksum' => '0xaa', 'labels_hash' => md5(implode("\n", $labels315)), 'missing_labels' => 0]);
+    $ok = $seen315 !== null && wgct_observed_reuse($seen315, '0xaa', wgct_labels_hash(wgct_pin_rules($pinsA))) === null;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] reuse: 3.15's record of the same rules lists again\n", $ok ? 'PASS' : 'FAIL');
 
     $rec = ['checksum' => '0xaa', 'labels_hash' => 'h1', 'missing_labels' => 3];
     $recWhole = ['checksum' => '0xaa', 'labels_hash' => 'h1', 'missing_labels' => 0];
@@ -2269,8 +2331,14 @@ function wgct_footprint_selftest(callable $makeFw): array {
             && wgct_rules_looked_for(null, $fb, null) === []));
     wgct_check($t, 'labels looked for: pf missing one of the footprint\'s three labels counts one missing',
         $safely(function () use ($good): bool {
-            $lines = array_map(fn (array $r): string => 'x label "' . $r['label'] . '"', array_slice($good['rules'], 0, 2));
-            return wgct_missing_labels($lines, $good['rules']) === 1;
+            return wgct_missing_labels(wgct_selftest_pf_lines(array_slice($good['rules'], 0, 2)), $good['rules']) === 1;
+        }));
+    wgct_check($t, 'labels looked for: a footprint\'s WAN pin is in pf only with each of its endpoints, in whatever notation',
+        $safely(function () use ($wanRule): bool {
+            $two = [array_replace($wanRule, ['ipprotocol' => 'inet6', 'to' => '2001:DB8:0:0::10,2001:db8::1'])];
+            $lines = wgct_selftest_pf_lines($two);
+            return count($lines) === 2 && wgct_missing_labels($lines, $two) === 0
+                && wgct_missing_labels([$lines[0]], $two) === 1 && wgct_missing_labels([$lines[1]], $two) === 1;
         }));
     return $t;
 }

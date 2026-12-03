@@ -190,6 +190,37 @@ function wgct_selftest_modes(bool $wanPins, bool $innerSource): array {
 }
 
 /**
+ * What `pfctl -sr` prints for the plugin's rule confs once they are loaded: one line per endpoint of a rule with a
+ * `to`, its address in pf's own notation, and one line per IP version of a rule that has both. Every WAN is igc2 and
+ * every tunnel wg1. Pure.
+ *
+ * @param list<array> $rules rule confs, as wgct_rules() returns them
+ * @return list<string>
+ */
+function wgct_selftest_pf_lines(array $rules): array {
+    $lines = [];
+    foreach ($rules as $r) {
+        $end = ' label "' . $r['label'] . '"';
+        if (isset($r['scrub'])) {
+            $lines[] = "match on wg1 {$r['ipprotocol']} proto tcp all scrub( {$r['scrub']}){$end}";
+            continue;
+        }
+        $start = $r['type'] === 'block' ? 'block drop out log quick' : 'match out log';
+        if (!isset($r['to'])) {
+            foreach ($r['ipprotocol'] === 'inet46' ? ['inet', 'inet6'] : [$r['ipprotocol']] as $family) {
+                $lines[] = "{$start} on wg1 {$family} from ! (wg1) to any{$end}";
+            }
+            continue;
+        }
+        foreach (explode(',', $r['to']) as $endpoint) {
+            $lines[] = $start . (isset($r['interface']) ? ' on ! igc2' : '') . " {$r['ipprotocol']} proto udp from any to "
+                . inet_ntop(inet_pton($endpoint)) . $end;
+        }
+    }
+    return $lines;
+}
+
+/**
  * Run one case with the plugin's nodes in core's loaded configuration replaced: $xml's elements stand in for the
  * settings and the engine node, whatever the box has stored, and a node $xml does not give is absent. Only the
  * configuration in memory changes, nothing saves it, and the box's own nodes are back when this returns or throws.
