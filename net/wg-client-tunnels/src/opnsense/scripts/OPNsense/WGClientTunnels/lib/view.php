@@ -32,7 +32,8 @@
  * plugin does not manage, for Adopt. `pinned` on each tunnel says whether pf holds a plugin
  * pin for it, one that blocks, by the render state (wgct_pins_in_pf()): what the render emits, the footprint's
  * pins while the hook enforces them, none while render-failed shows; a blocking finding's hint
- * then says its pins stay in place (wgct_pin_hint()). A tunnel whose Create or Edit saved but whose apply
+ * then says its pins stay in place (wgct_pin_hint()). A rule that is set to log only gives a finding of its own
+ * (wgct_log_only_findings()), by what is saved, not by the render state. A tunnel whose Create or Edit saved but whose apply
  * has not completed carries the apply-pending finding. `held` names
  * the IPv4 gateways whose hold record the health mirror owns. Reads config; writes nothing. The pure helpers below it
  * turn the view into the API's tunnel records and the Tunnels grid's flat rows.
@@ -54,7 +55,9 @@ function wgct_tunnel_view(): array {
     $derived = wgct_derive($core, $managed);
     $mssClamp = $mdl->mss_clamp->isEqual('1');
     /* the modes the filter hook renders the rules in: none while the plugin is disabled */
-    $modes = wgct_rule_modes(wgct_rule_switches($mdl), wgct_rule_choices(), $managed);
+    $switches = wgct_rule_switches($mdl);
+    $choices = wgct_rule_choices();
+    $modes = wgct_rule_modes($switches, $choices, $managed);
     $pending = wgct_read_apply_pending();
     /* the render state comes first: it decides which pins pf holds, so what `pinned` and the hint may claim */
     $renderState = ['finding' => null, 'pins_from' => 'render', 'rules' => []];
@@ -70,6 +73,7 @@ function wgct_tunnel_view(): array {
         $t['pinned'] = wgct_pins_in_pf($t, $renderState, $modes);
         $t = wgct_pin_hint($t, $t['pinned']);
         $t['clamp'] = wgct_clamp_for($t, $mssClamp);
+        array_push($t['findings'], ...wgct_log_only_findings($t, $switches, $choices));
         if (isset($pending[$t['uuid']])) {
             $record = $pending[$t['uuid']];
             $t['findings'][] = wgct_finding('apply-pending', 'saved at ' . date('Y-m-d H:i', $record['at'])
@@ -114,6 +118,41 @@ function wgct_tunnel_view(): array {
  */
 function wgct_core_contract_findings(array $result): array {
     return array_map(fn (string $line): array => wgct_finding('core-contract', $line), $result['drift']);
+}
+
+/* rule type => [finding code, what its rule does while it only logs] */
+const WGCT_LOG_ONLY_FINDINGS = [
+    'wan_pins' => ['pins-log-only', "the plugin's WAN pin rule logs and does not block"],
+    'inner_source' => ['nat-only-log-only', "the plugin's rule for only NATed traffic logs and does not block"],
+];
+
+/**
+ * A finding for each rule type of a tunnel that is set to log only and has a rule: not blocking, its detail names the
+ * Enabled box that holds it there, or both. A tunnel with no rule of the type (Create off, unbound, disabled) gets
+ * none. Pure.
+ *
+ * @param array $t derived record
+ * @param array<string, array{plugin: bool, option: bool, enabled: bool}> $switches wgct_rule_switches()
+ * @param array<string, array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}> $choices
+ *        wgct_rule_choices()
+ * @return list<array{code: string, blocking: bool, detail: string, fix: string}>
+ */
+function wgct_log_only_findings(array $t, array $switches, array $choices): array {
+    $choice = $choices[$t['uuid']] ?? wgct_rule_default();
+    $modes = wgct_rule_modes($switches, $choices, [$t['uuid']])[$t['uuid']];
+    $findings = [];
+    foreach (WGCT_LOG_ONLY_FINDINGS as $type => [$code, $what]) {
+        if ($modes[$type] !== 'log' || wgct_tunnel_rules($t, $type, 'log') === []) {
+            continue;
+        }
+        $where = match (wgct_rule_held_by($switches[$type]['enabled'], $choice[$type])) {
+            ['tunnel'] => 'for this tunnel',
+            ['settings'] => 'in Settings',
+            default => 'for this tunnel and in Settings',
+        };
+        $findings[] = wgct_finding($code, "{$what}; Enabled is off {$where}");
+    }
+    return $findings;
 }
 
 /**
@@ -385,5 +424,42 @@ function wgct_view_selftest(): int {
         ]
         && wgct_core_contract_findings(['drift' => [], 'fixed' => ['far_gw6: y fixed']]) === []
         && str_contains($contract[0]['fix'], WGCT_LOG_PAGE) && str_contains($contract[0]['fix'], 'install a plugin update that matches this core'));
+
+    /* a rule that only logs is shown in the list */
+    $switch = ['plugin' => true, 'option' => true, 'enabled' => true];
+    $allOn = ['wan_pins' => $switch, 'inner_source' => $switch];
+    $settingsLog = array_fill_keys(WGCT_RULE_TYPES, ['enabled' => false] + $switch);
+    $logPins = ['i-a' => wgct_rule_with(wgct_rule_default(), 'wan_pins', 'log')];
+    $logBoth = ['i-a' => wgct_rule_with($logPins['i-a'], 'inner_source', 'log')];
+    $core = wgct_selftest_core();
+    $found = fn (array $core, array $switches, array $choices): array
+        => wgct_log_only_findings(wgct_derive($core, ['i-a'])['tunnels'][0], $switches, $choices);
+    $details = fn (array $findings): array => array_column($findings, 'detail', 'code');
+    $one = $found($core, $allOn, $logPins);
+    wgct_check($t, 'view: WAN pins at log only => pins-log-only, which blocks nothing and says where to change it',
+        $one === [['code' => 'pins-log-only', 'blocking' => false,
+            'detail' => "the plugin's WAN pin rule logs and does not block; Enabled is off for this tunnel",
+            'fix' => "Firewall rules on the tunnel's row, or Enabled under the option in Settings"]]
+        && !wgct_blocked(['findings' => $one]));
+    wgct_check($t, 'view: the detail names the Enabled box that holds the rule, or both',
+        $details($found($core, $settingsLog, [])) === [
+            'pins-log-only' => "the plugin's WAN pin rule logs and does not block; Enabled is off in Settings",
+            'nat-only-log-only' => "the plugin's rule for only NATed traffic logs and does not block; Enabled is off in Settings"]
+        && $details($found($core, $settingsLog, $logBoth)) === [
+            'pins-log-only' => "the plugin's WAN pin rule logs and does not block; Enabled is off for this tunnel and in Settings",
+            'nat-only-log-only' => "the plugin's rule for only NATed traffic logs and does not block; Enabled is off for this tunnel and in Settings"]);
+    $off = ['i-a' => wgct_rule_with(wgct_rule_with($logBoth['i-a'], 'wan_pins', 'off'), 'inner_source', 'off')];
+    $unbound = $core;
+    $unbound['routes']['r-a']['enabled'] = false;
+    $disabled = $core;
+    $disabled['instances']['i-a']['enabled'] = false;
+    $optionOff = array_fill_keys(WGCT_RULE_TYPES, ['option' => false, 'enabled' => false] + $switch);
+    wgct_check($t, 'view: a rule that blocks, Create off, the option off, or a tunnel that is unbound or disabled gives no finding',
+        $found($core, $allOn, []) === [] && $found($core, $settingsLog, $off) === [] && $found($core, $optionOff, $logBoth) === []
+        && $found($unbound, $allOn, $logBoth) === [] && $found($disabled, $allOn, $logBoth) === []);
+    $unassigned = $core;
+    unset($unassigned['interfaces']['opt11']);
+    wgct_check($t, 'view: a tunnel with no interface has only the WAN pin, so only its finding',
+        array_column($found($unassigned, $allOn, $logBoth), 'code') === ['pins-log-only']);
     return wgct_tally_report('view', $t);
 }

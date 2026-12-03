@@ -646,6 +646,31 @@ function wgct_observe_listing(string $first, callable $checksum, callable $listi
 }
 
 /**
+ * pf's rules now, for a caller that shows what pf holds (wgct_rule_rows()): a whole `pfctl -sr` listing that no ruleset
+ * load ran through, as freshness takes it. With an unreadable checksum a whole listing counts, tried twice. It records
+ * nothing. pfctl needs root.
+ *
+ * @param (callable(list<string>): array{rc: int, lines: list<string>, err: string})|null $pfctl runs pfctl; default wgct_pfctl_run()
+ * @return list<string>|null the lines, null when no usable listing came
+ */
+function wgct_pf_rule_lines(?callable $pfctl = null): ?array {
+    $pfctl ??= wgct_pfctl_run(...);
+    $checksum = function () use ($pfctl): ?string {
+        $run = $pfctl(['-si', '-v']);
+        return $run['rc'] === 0 ? wgct_pf_checksum($run['lines']) : null;
+    };
+    $listing = function () use ($pfctl): ?array {
+        $run = $pfctl(['-sr']);
+        return $run['rc'] === 0 && wgct_pf_listing_usable($run['err']) ? $run['lines'] : null;
+    };
+    $before = $checksum();
+    if ($before === null) {
+        return $listing() ?? $listing();
+    }
+    return wgct_observe_listing($before, $checksum, $listing)['lines'] ?? null;
+}
+
+/**
  * Why no listing could be used, and whether that is a fault. Both listings
  * cut short or straddled by a ruleset load is expected in a reload burst and
  * clears itself (the next run lists again), so it is no failure to report; a
@@ -1927,6 +1952,42 @@ function wgct_render_selftest(): int {
     $fail += $ok ? 0 : 1;
     $total++;
     printf("[%s] listing: two listings cut short give none\n", $ok ? 'PASS' : 'FAIL');
+
+    /* wgct_pf_rule_lines() over a pfctl that answers -si and -sr each from its list, the last answer again and again */
+    $pfctl = function (array $si, array $sr) use (&$listed): callable {
+        $listed = 0;
+        return function (array $args) use (&$si, &$sr, &$listed): array {
+            if ($args === ['-sr']) {
+                $listed++;
+                return count($sr) > 1 ? array_shift($sr) : $sr[0];
+            }
+            return $args === ['-si', '-v'] ? (count($si) > 1 ? array_shift($si) : $si[0]) : ['rc' => 1, 'lines' => [], 'err' => ''];
+        };
+    };
+    $sum = fn (string $digit): array => ['rc' => 0, 'lines' => ['Checksum: 0x' . str_repeat($digit, 32)], 'err' => ''];
+    $rules1 = ['rc' => 0, 'lines' => ['rule one'], 'err' => "No ALTQ support in kernel\n"];
+    $rules2 = ['rc' => 0, 'lines' => ['rule two'], 'err' => ''];
+    $cut = ['rc' => 0, 'lines' => ['ru'], 'err' => "pfctl: DIOCGETRULE: Device busy\n"];
+    $failed = ['rc' => 1, 'lines' => ['x'], 'err' => ''];
+    $ok = wgct_pf_rule_lines($pfctl([$sum('a')], [$rules1])) === ['rule one'] && $listed === 1
+        && wgct_pf_rule_lines($pfctl([$sum('a')], [$cut, $rules2])) === ['rule two']
+        && wgct_pf_rule_lines($pfctl([$sum('a'), $sum('b')], [$rules1, $rules2])) === ['rule two'] && $listed === 2;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] rule lines: the first whole listing no load ran through\n", $ok ? 'PASS' : 'FAIL');
+
+    $ok = wgct_pf_rule_lines($pfctl([$sum('a')], [$cut])) === null && $listed === 2
+        && wgct_pf_rule_lines($pfctl([$sum('a')], [$failed])) === null
+        && wgct_pf_rule_lines($pfctl([$sum('a'), $sum('b'), $sum('c'), $sum('d')], [$rules1])) === null;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] rule lines: every listing cut short, straddled or failed => null, never a part of one\n", $ok ? 'PASS' : 'FAIL');
+
+    $ok = wgct_pf_rule_lines($pfctl([$failed], [$cut, $rules2])) === ['rule two']
+        && wgct_pf_rule_lines($pfctl([$failed], [$cut])) === null && wgct_pf_rule_lines($pfctl([$failed], [$failed])) === null;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] rule lines: no checksum => a whole listing still counts, as it does for freshness\n", $ok ? 'PASS' : 'FAIL');
 
     $altq = "No ALTQ support in kernel\nALTQ related functions disabled\n";
     $ok = wgct_pf_listing_usable('') && wgct_pf_listing_usable($altq)
