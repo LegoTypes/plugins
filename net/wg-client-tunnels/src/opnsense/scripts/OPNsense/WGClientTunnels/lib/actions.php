@@ -498,7 +498,7 @@ function wgct_gw6_start_text(array $holds, string $gw6Name): string {
  * @param string                      $opt    the tunnel's interface key
  * @param list<array<string, string>> $add    the Source NAT rules to add, by the model's field names, without an interface
  * @param list<string>                $delete the uuids of those to delete
- * @return array{on: array{loaded: array{inet: list<string>, inet6: list<string>}, unloaded: array{inet: bool, inet6: bool}, behind: array{inet: list<string>, inet6: list<string>}}, idle: list<string>, unloaded: bool}
+ * @return array{on: array{loaded: array{inet: list<string>, inet6: list<string>}, unloaded: array{inet: bool, inet6: bool}, behind: array{inet: list<array{rule: string, loaded: bool, legacy: bool}>, inet6: list<array{rule: string, loaded: bool, legacy: bool}>}}, idle: list<string>, unloaded: bool}
  *         on: wgct_nat_on(); idle: a warning for each added rule that does nothing for a stored "do not NAT" rule;
  *         unloaded: whether an added rule would translate, and the mode does not load it
  */
@@ -523,8 +523,10 @@ function wgct_nat_after(array $snap, string $opt, array $add, array $delete): ar
         }
         $one = wgct_nat_on([...$noNat, $row], $opt, $groups);
         if ($one['loaded'][$row['ipprotocol']] === [] && !$one['unloaded'][$row['ipprotocol']]) {
-            $after['idle'][] = "WARNING outbound NAT on {$opt} " . ($row['ipprotocol'] === 'inet' ? 'IPv4' : 'IPv6') . " from {$row['source']}:"
-                . " the \"do not NAT\" rule {$one['behind'][$row['ipprotocol']][0]} comes before it, so the added rule does nothing";
+            $first = $one['behind'][$row['ipprotocol']][0];
+            $after['idle'][] = "WARNING outbound NAT on {$opt} " . ($row['ipprotocol'] === 'inet' ? 'IPv4' : 'IPv6') . " from {$row['source']}: "
+                . ($first['loaded'] ? "the \"do not NAT\" rule {$first['rule']} comes before it, so the added rule does nothing"
+                    : wgct_nat_mode_text($core['nat_mode'], 'the added rule') . ", and the \"do not NAT\" rule {$first['rule']} would come before it");
         }
         $after['unloaded'] = $after['unloaded'] || $one['unloaded'][$row['ipprotocol']];
     }
@@ -534,11 +536,12 @@ function wgct_nat_after(array $snap, string $opt, array $add, array $delete): ar
 /**
  * The preview's warning for an IP version without outbound NAT. Pure.
  *
- * @param string       $what   what is missing, e.g. "no IPv4 outbound NAT"
- * @param list<string> $behind that version's wgct_nat_on()['behind']
+ * @param string $what what is missing, e.g. "no IPv4 outbound NAT"
+ * @param list<array{rule: string, loaded: bool, legacy: bool}> $behind that version's wgct_nat_on()['behind']
+ * @param string $mode wgct_nat_mode()
  */
-function wgct_nat_missing_warning(string $what, array $behind): string {
-    return "WARNING nat-missing: {$what}" . ($behind === [] ? '' : ' (' . wgct_nat_behind_text($behind) . ')')
+function wgct_nat_missing_warning(string $what, array $behind, string $mode): string {
+    return "WARNING nat-missing: {$what}" . ($behind === [] ? '' : ' (' . wgct_nat_behind_text($behind, $mode) . ')')
         . '; the inner-source block drops everything a LAN sends into this tunnel';
 }
 
@@ -878,7 +881,7 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
     foreach (['inet' => 'IPv4', 'inet6' => 'IPv6'] as $family => $label) {
         $wanted = $family === 'inet' || $ipv6;
         if ($wanted && $after['on']['loaded'][$family] === [] && !$after['on']['unloaded'][$family]) {
-            $c[] = wgct_nat_missing_warning("no {$label} outbound NAT", $after['on']['behind'][$family]);
+            $c[] = wgct_nat_missing_warning("no {$label} outbound NAT", $after['on']['behind'][$family], $core['nat_mode']);
         }
     }
     if (in_array(true, $after['on']['unloaded'], true)) {
@@ -1608,10 +1611,17 @@ function wgct_actions_selftest(): int {
         && $has($c, 'WARNING nat-missing: no IPv4 outbound NAT (the "do not NAT" rule on wireguard from any comes first);')
         && !$has($c, 'WARNING nat-missing: no IPv6'));
     $c = $grouped([], $noTpl, 'automatic');
-    wgct_check($t, 'create: the same, outbound NAT automatic => Hybrid is asked for the IPv6 rules alone, and IPv4 names the rule',
+    wgct_check($t, 'create: the same, outbound NAT automatic => Hybrid is asked for the IPv6 rules, and IPv4 names the mode, then the rule',
         $count($c, $notLoaded('Automatic')) === 1 && $has($c, 'WARNING nat-missing: no IPv4') && !$has($c, 'WARNING nat-missing: no IPv6'));
-    $c = $grouped([], ['nat' => ['inet' => ['opt3'], 'inet6' => []], 'ipv6' => false] + $noTpl, 'automatic');
-    wgct_check($t, 'create: the same, IPv4 alone => Hybrid would not help and is not asked for', $count($c, 'does not load') === 0);
+    foreach (['automatic' => 'Automatic', 'disabled' => 'Disabled'] as $mode => $label) {
+        $c = $grouped([], ['nat' => ['inet' => ['opt3'], 'inet6' => []], 'ipv6' => false] + $noTpl, $mode);
+        wgct_check($t, "create: the same, IPv4 alone, outbound NAT {$mode} => both lines say the mode first, then the rule that would come first",
+            $count($c, "WARNING outbound NAT on opt4 IPv4 from opt3: outbound NAT is set to {$label}, so core does not load the added rule, and"
+                . ' the "do not NAT" rule on wireguard from any would come before it') === 1
+            && $count($c, "WARNING nat-missing: no IPv4 outbound NAT (outbound NAT is set to {$label}, so core does not load the Source NAT rules, and"
+                . ' the "do not NAT" rule on wireguard from any would come first);') === 1
+            && $count($c, $notLoaded($label)) === 0 && $count($c, 'does nothing') === 0);
+    }
     $c = $grouped(['protocol' => 'TCP'], $noTpl);
     wgct_check($t, 'create: a narrower do-not-NAT rule on the group => nothing said', $count($c, 'do not NAT') === 0 && $count($c, 'WARNING nat-missing') === 0);
     $c = $inMode('hybrid', $req, ['s-a3' => ['nonat' => '1']]);
