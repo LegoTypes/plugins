@@ -378,10 +378,10 @@ function wgct_view_selftest(): int {
         array_filter($hints, fn (string $h): bool => stripos($h, 'system log') !== false || str_contains($h, 'Log Files > General')) === []);
     wgct_check($t, 'view: the render-failed and core-contract hints name the plugin log page',
         str_contains(WGCT_FINDINGS['render-failed'][1], WGCT_LOG_PAGE) && str_contains(WGCT_FINDINGS['core-contract'][1], WGCT_LOG_PAGE));
-    $contract = wgct_core_contract_findings(['drift' => ['route_todo: x changed', 'filter_frame: z changed'], 'fixed' => ['far_gw6: y fixed']]);
+    $contract = wgct_core_contract_findings(['drift' => ['route_todo: x changed', 'clamp_scrub: z changed'], 'fixed' => ['far_gw6: y fixed']]);
     wgct_check($t, 'view: each drift line is a core-contract finding, never blocking, and a core fix is no finding',
         array_map(fn (array $f): array => [$f['code'], $f['blocking'], $f['detail']], $contract) === [
-            ['core-contract', false, 'route_todo: x changed'], ['core-contract', false, 'filter_frame: z changed'],
+            ['core-contract', false, 'route_todo: x changed'], ['core-contract', false, 'clamp_scrub: z changed'],
         ]
         && wgct_core_contract_findings(['drift' => [], 'fixed' => ['far_gw6: y fixed']]) === []
         && str_contains($contract[0]['fix'], WGCT_LOG_PAGE) && str_contains($contract[0]['fix'], 'install a plugin update that matches this core'));

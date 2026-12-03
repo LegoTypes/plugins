@@ -84,16 +84,22 @@ const WGCT_CORE_COPIES = [
           'texts' => ['public static function claim($network)', 'foreach (($fobj->readJson() ?? []) as $record) {',
                       '$planned[$net] = [];']]],
     ]],
-    /* the filter hook tells a filter reload from a rules listing by this frame (wgclienttunnels_in_filter_reload()) */
-    'filter_frame' => ['path' => '/usr/local/etc/inc/filter.inc', 'texts' => ['function filter_configure_sync(']],
+    /*
+     * the MSS clamp is a registered match rule (wgct_clamp_rules()) whose scrub core writes out as given. A core before
+     * 26.7.9 drops it without a word, and the rule then does nothing
+     */
+    'clamp_scrub' => [
+        'path' => '/usr/local/opnsense/mvc/app/library/OPNsense/Firewall/FilterRule.php',
+        'texts' => ["'scrub' => 'parseScrub',", "return empty(\$value) ? '' : \"scrub ( {\$value} ) \";"],
+    ],
     /* the prime and wgct.sh read dpinger's socket, and wgct.sh its pid file, by path */
     'dpinger_socket' => [
         'path' => WGCT_CORE_DPINGER_INC,
         'texts' => ['"/var/run/dpinger_{$name}.sock"', '"/var/run/dpinger_{$name}.pid"'],
     ],
     /*
-     * WGCT_PIN_PRIORITY's band 0 is the Rules page's first "Automatically generated rules" group, and the page files a
-     * row under the band its sort_order's first digit names
+     * Band 0, of both WGCT_CLAMP_PRIORITY and WGCT_PIN_PRIORITY, is the Rules page's first "Automatically generated
+     * rules" group, and the page files a row under the band its sort_order's first digit names
      */
     'rules_band' => [
         'path' => '/usr/local/opnsense/mvc/app/views/OPNsense/Firewall/filter_rule.volt',

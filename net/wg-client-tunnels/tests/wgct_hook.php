@@ -29,9 +29,7 @@
  * Root on the disposable test VM only (vm_selftest.sh), never on a firewall. It loads the working tree's
  * plugins.inc.d/wgclienttunnels.inc beside a stub \OPNsense\Firewall\Plugin that only records what is
  * registered, and calls wgclienttunnels_firewall_at() with a temporary library, footprint and run directory,
- * so no plugin state, pf or config is touched. Calls that stand for a real filter reload run inside a function
- * named filter_configure_sync, the frame the hook looks for; this process loads no core filter code, so the
- * name is free. The hook logs to the WireGuard log, so log counts are of the lines between a marker this test
+ * so no plugin state, pf or config is touched. The hook logs to the WireGuard log, so log counts are of the lines between a marker this test
  * logs before the case and a closing one it logs after it and waits for: the hook logs through logger(1) as
  * well, so every line the case caused is in the log before the closing marker, whatever syslog's latency.
  * The cases for a partly present library copy the working tree's lib files into a temporary directory and run
@@ -78,18 +76,10 @@ namespace {
 
     require_once $argv[1];
 
-    /* stands for core's filter reload: the hook writes state and logs only from inside one */
-    function filter_configure_sync(callable $call): void
-    {
-        $call();
-    }
-
-    /* child mode: one hook call inside a filter reload, printing what it registered */
+    /* child mode: one hook call, printing what it registered */
     if (($argv[2] ?? '') === '--child') {
         $fw = new \OPNsense\Firewall\Plugin();
-        filter_configure_sync(function () use ($argv, $fw): void {
-            wgclienttunnels_firewall_at($argv[3], $argv[4], $argv[5], $fw);
-        });
+        wgclienttunnels_firewall_at($argv[3], $argv[4], $argv[5], $fw);
         echo json_encode(['anchors' => $fw->anchors, 'rules' => $fw->rules]), "\n";
         exit(0);
     }
@@ -119,7 +109,12 @@ namespace {
     $fp = "$T/footprint.json";
     $tag = 'wgct-hooktest-' . getmypid();
 
-    /* a footprint as the render writes it for one tunnel pinned to opt2 with its inner block on opt3 */
+    /* a footprint as the render writes it for one tunnel on opt3, clamped, pinned to opt2 and with its inner block */
+    $clampRule = [
+        'type' => 'match', 'direction' => 'any', 'quick' => false, 'interface' => 'opt3', 'ipprotocol' => 'inet',
+        'protocol' => 'tcp', 'scrub' => 'max-mss 1340', 'label' => md5('wgct-mss-opt3-inet-1340'),
+        'descr' => 'WireGuard Upstream Tunnels: lowers the TCP MSS on this tunnel to 1340; it allows and blocks nothing',
+    ];
     $wanRule = [
         'type' => 'block', 'direction' => 'out', 'quick' => true, 'log' => true, 'interface' => 'opt2',
         'interfacenot' => true, 'ipprotocol' => 'inet', 'protocol' => 'udp', 'to' => '192.0.2.10',
@@ -131,8 +126,10 @@ namespace {
         'ipprotocol' => 'inet46', 'from' => 'opt3ip', 'from_not' => true, 'label' => md5('wgct-pin-inner-opt3-opt3ip'),
         'descr' => "WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it",
     ];
-    $record = ['at' => 1760000000, 'priority' => 99999, 'anchor' => 'wgclienttunnels_mss',
+    $record = ['at' => 1760000000, 'rules' => [$clampRule, $wanRule, $innerRule]];
+    $legacy = ['at' => 1760000000, 'priority' => 99999, 'anchor' => 'wgclienttunnels_mss',
         'rules' => [$wanRule, $innerRule], 'mss' => ['match on wg1 inet proto tcp all scrub (max-mss 1340)']];
+    $expected = [[0, $clampRule], [99999, $wanRule], [99999, $innerRule]];
     $fpAt = date('Y-m-d H:i:s', $record['at']);
 
     $put = function (string $path, string $content): void {
@@ -146,13 +143,10 @@ namespace {
         }
         @rmdir($run);
     };
-    $call = function (string $lib, string $footprint, bool $inReload = true) use ($run): \OPNsense\Firewall\Plugin {
+    $call = function (string $lib, string $footprint) use ($run): \OPNsense\Firewall\Plugin {
         $fw = new \OPNsense\Firewall\Plugin();
-        $hook = function () use ($lib, $footprint, $run, $fw): void {
-            wgclienttunnels_firewall_at($lib, $footprint, $run, $fw);
-        };
         try {
-            $inReload ? filter_configure_sync($hook) : $hook();
+            wgclienttunnels_firewall_at($lib, $footprint, $run, $fw);
         } catch (\Throwable $e) {
             printf("       the hook threw %s: %s\n", get_class($e), $e->getMessage());
         }
@@ -185,17 +179,14 @@ namespace {
     };
     $fallback = fn (): ?array => is_file("$run/fallback.json") ? json_decode((string)file_get_contents("$run/fallback.json"), true) : null;
     $registeredFootprint = fn (\OPNsense\Firewall\Plugin $fw): bool
-        => $fw->anchors === [['wgclienttunnels_mss', 'fw', 0, 'head']]
-        && $fw->rules === [[99999, $wanRule], [99999, $innerRule]];
+        => $fw->anchors === [] && $fw->rules === $expected;
 
     /* a stub library: its wgct_render_firewall() succeeds or fails as $GLOBALS['hooktest_render'] says */
     mkdir("$T/lib");
     file_put_contents("$T/lib/tunnels.php", "<?php\n");
     file_put_contents("$T/lib/render.php", <<<'PHP'
 <?php
-function wgct_render_firewall($fw, ?callable $wanted = null, bool $apply = true, ?array &$rendered = null,
-    ?callable $loader = null, ?callable $writer = null, ?callable $inReload = null): bool {
-    $fw->registerAnchor('wgclienttunnels_mss', 'fw', 0, 'head');
+function wgct_render_firewall($fw, ?callable $wanted = null, ?array &$rendered = null): bool {
     $ok = $GLOBALS['hooktest_render'] === 'ok';
     if ($ok) {
         $fw->registerFilterRule(99999, ['type' => 'block', 'label' => str_repeat('b', 32)]);
@@ -210,14 +201,14 @@ PHP);
     file_put_contents("$T/badlib/tunnels.php", "<?php\n");
     file_put_contents("$T/badlib/render.php", "<?php\nthrow new \\RuntimeException('hooktest load failure');\n");
 
-    /* (k) the library is missing: the anchor and the rules come from the footprint */
+    /* (k) the library is missing: the rules come from the footprint */
     $fresh();
     $put($fp, json_encode($record));
     mkdir($run, 0700);
     $put("$run/rendered.json", '{}');
     $m = $marker();
     $fw = $call($nolib, $fp);
-    hooktest_check($tally, '(k) library missing => the anchor and every footprint rule are registered at the pin priority',
+    hooktest_check($tally, '(k) library missing => every footprint rule is registered, the clamp at priority 0 and the pins at 99999',
         fn (): bool => $registeredFootprint($fw));
     $fb = $fallback();
     hooktest_check($tally, '(k) fallback.json records when, why and which footprint; rendered.json is gone',
@@ -230,24 +221,20 @@ PHP);
         fn (): bool => (fileperms($run) & 0777) === 0700 && (fileperms("$run/fallback.json") & 0777) === 0600
             && (fileperms("$run/fallback.logged") & 0777) === 0600);
 
-    /* (k) a rules-listing call (not inside a filter reload) shows the footprint's rules and changes no state */
+    /* (k) the footprint of 3.14, which an upgrade finds until the first render: its anchor holds the clamp */
     $fresh();
-    mkdir($run, 0700);
-    $put("$run/rendered.json", '{}');
-    $m = $marker();
-    $fw = $call($nolib, $fp, false);
-    hooktest_check($tally, '(k) a rules listing registers the footprint too, but writes, removes and logs nothing',
-        fn (): bool => $registeredFootprint($fw) && !file_exists("$run/fallback.json") && !file_exists("$run/fallback.logged")
-            && file_exists("$run/rendered.json") && $count($m, 'render failed') === 0);
+    $put("$T/legacy.json", json_encode($legacy));
+    $fw = $call($nolib, "$T/legacy.json");
+    hooktest_check($tally, '(k) 3.14\'s footprint => its anchor is called and its two rules are registered at the pin priority',
+        fn (): bool => $fw->anchors === [['wgclienttunnels_mss', 'fw', 0, 'head']]
+            && $fw->rules === [[99999, $wanRule], [99999, $innerRule]] && is_array($fallback()));
 
-    /* (k) the render itself fails (it registered the anchor already): only the footprint's rules are added */
+    /* (k) the render itself fails: the footprint's rules are registered */
     $fresh();
     $GLOBALS['hooktest_render'] = 'fail';
     $fw = $call("$T/lib", $fp);
-    hooktest_check($tally, '(k) a failed render => the footprint\'s rules, and the anchor once (the render registered it)',
-        fn (): bool => $fw->anchors === [['wgclienttunnels_mss', 'fw', 0, 'head']]
-            && $fw->rules === [[99999, $wanRule], [99999, $innerRule]]
-            && ($fallback()['reason'] ?? null) === 'hooktest derivation failure');
+    hooktest_check($tally, '(k) a failed render => the footprint\'s rules, and why',
+        fn (): bool => $registeredFootprint($fw) && ($fallback()['reason'] ?? null) === 'hooktest derivation failure');
 
     /* (k) the library throws while it loads: caught, the footprint is enforced */
     $fresh();
@@ -257,12 +244,11 @@ PHP);
 
     /* (k) the empty footprint a disabled render writes: nothing to hold, which is not "no footprint" */
     $fresh();
-    $put("$T/empty.json", json_encode(['at' => 1760000000, 'priority' => 99999, 'anchor' => 'wgclienttunnels_mss',
-        'rules' => [], 'mss' => []]));
+    $put("$T/empty.json", json_encode(['at' => 1760000000, 'rules' => []]));
     $m = $marker();
     $fw = $call($nolib, "$T/empty.json");
-    hooktest_check($tally, '(k) the empty footprint => the anchor, no rules, and the footprint is what is enforced',
-        fn (): bool => $fw->anchors === [['wgclienttunnels_mss', 'fw', 0, 'head']] && $fw->rules === []
+    hooktest_check($tally, '(k) the empty footprint => no rules, and the footprint is what is enforced',
+        fn (): bool => $fw->anchors === [] && $fw->rules === []
             && is_array($fallback()) && $count($m, 'enforcing the footprint recorded at') === 1);
 
     /* (l) a footprint that is a symlink, not root's, oversized or of the wrong shape: nothing is registered */
@@ -321,7 +307,7 @@ PHP);
     $fw = $call("$T/lib", $fp);
     $call("$T/lib", $fp);
     hooktest_check($tally, '(n) a successful render registers only its own rules',
-        fn (): bool => $fw->anchors === [['wgclienttunnels_mss', 'fw', 0, 'head']] && count($fw->rules) === 1
+        fn (): bool => $fw->anchors === [] && count($fw->rules) === 1
             && $fw->rules[0][1]['label'] === str_repeat('b', 32));
     hooktest_check($tally, '(n) fallback.json and fallback.logged are gone',
         fn (): bool => !file_exists("$run/fallback.json") && !file_exists("$run/fallback.logged"));
@@ -335,9 +321,7 @@ PHP);
     $fw = new \OPNsense\Firewall\Plugin();
     $fw->throws = true;
     try {
-        filter_configure_sync(function () use ($nolib, $fp, $run, $fw): void {
-            wgclienttunnels_firewall_at($nolib, $fp, $run, $fw);
-        });
+        wgclienttunnels_firewall_at($nolib, $fp, $run, $fw);
     } catch (\Throwable $e) {
         $escaped = $e;
     }
@@ -361,9 +345,8 @@ PHP);
         if ($rc !== 0) {
             printf("       the child exited %d: %s\n", $rc, trim(implode(' ', $out)));
         }
-        hooktest_check($tally, "a library without $missing => no fatal; the anchor and the footprint's rules are registered",
-            fn (): bool => $rc === 0 && $got === ['anchors' => [['wgclienttunnels_mss', 'fw', 0, 'head']],
-                'rules' => [[99999, $wanRule], [99999, $innerRule]]]);
+        hooktest_check($tally, "a library without $missing => no fatal; the footprint's rules are registered",
+            fn (): bool => $rc === 0 && $got === ['anchors' => [], 'rules' => $expected]);
         hooktest_check($tally, "a library without $missing => one warning naming the missing file",
             fn (): bool => $count($m, "render failed (hook failed: plugin library file $missing missing); enforcing the footprint") === 1);
         foreach ($files as $f) {
@@ -381,10 +364,8 @@ PHP);
     $m = $marker();
     $withLib = $call("$T/lib", $fp);
     $withoutLib = $call($nolib, $fp);
-    $listing = $call($nolib, $fp, false);
-    hooktest_check($tally, 'removal marker => nothing registered, with the library, without it, or for a rules listing',
-        fn (): bool => [$withLib->anchors, $withLib->rules, $withoutLib->anchors, $withoutLib->rules, $listing->anchors, $listing->rules]
-            === [[], [], [], [], [], []]);
+    hooktest_check($tally, 'removal marker => nothing registered, with the library or without it',
+        fn (): bool => [$withLib->anchors, $withLib->rules, $withoutLib->anchors, $withoutLib->rules] === [[], [], [], []]);
     hooktest_check($tally, 'removal marker => no state written: the run directory holds the marker alone, the footprint is kept',
         fn (): bool => array_map('basename', glob("$run/*") ?: []) === ['removing'] && is_file($fp));
     hooktest_check($tally, 'removal marker => nothing logged',
@@ -392,7 +373,7 @@ PHP);
     @unlink("$run/removing");
 
     $fresh();
-    foreach (['footprint.json', 'link.json', 'nonroot.json', 'big.json', 'shape.json', 'empty.json'] as $f) {
+    foreach (['footprint.json', 'link.json', 'nonroot.json', 'big.json', 'shape.json', 'empty.json', 'legacy.json'] as $f) {
         @unlink("$T/$f");
     }
     foreach (['lib', 'badlib'] as $d) {
