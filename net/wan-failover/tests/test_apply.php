@@ -169,14 +169,20 @@ wf_register_suite('apply', function (): int {
     wf_check($t, 'the package removal never uses the plugin\'s watcher action: the full routing reconfigure, with no line about it',
         in_array('configd interface routes configure', $c, true) && !in_array('configd wanfailover watcher_reload', $c, true)
         && array_filter($c, fn (string $x): bool => str_contains($x, 'watcher')) === []);
-    /* the watcher's record never shows the hold (it stalled, or WAN_B's monitor has no data): looked for every second
-     * for WF_WATCHER_CONFIRM_SECONDS, then the full reconfigure, naming the gateway */
+    /* the watcher's record never shows the hold (it stalled, or WAN_B's monitor went meanwhile): looked for every second
+     * for WF_WATCHER_CONFIRM_SECONDS, then the watcher is restarted, which here does not help either, and the full
+     * reconfigure runs, naming the gateway */
     $f = wf_t_io([], true, true, [], '203.0.113.1@vtnet1', [], ['WAN_B' => 'none', 'WAN_A' => 'none']);
     $r = wf_apply($plan, $state, $snap, $f['io']);
     $c = $f['calls']->getArrayCopy();
-    wf_check($t, 'hold the watcher never shows: the full routing reconfigure under the lock after 15 s of looking, with one line',
+    wf_check($t, 'hold the watcher never shows: after 15 s of looking the watcher is restarted, then the full routing reconfigure, '
+        . 'both under the lock, each with its line',
         WF_WATCHER_CONFIRM_SECONDS === 15
-        && array_slice($c, 0, 8) === ['save', 'lock', 'write {"WAN_B":true} held=WAN_B', 'configd wanfailover watcher_reload',
+        && array_slice($c, 0, 11) === ['save', 'lock', 'write {"WAN_B":true} held=WAN_B', 'configd wanfailover watcher_reload',
+            "log core's gateway watcher still has WAN_B as up: it is restarted, so the gateway groups leave WAN_B",
+            'configd service restart dpinger :watcher:',
+            'log(' . LOG_WARNING . ") core's gateway watcher did not record every gateway within 20 s of its restart: the gateway groups "
+                . 'may keep WAN_B',
             'log the gateway watcher did not show WAN_B as saved within 15 s: full routing reconfigure instead',
             'configd interface routes configure', 'unlock', 'configd wanfailover replay_alarm WAN_B'] && $r['ok'] && $r['resynced']);
     $none = function (string $m, int $prio = LOG_NOTICE): void {
@@ -184,14 +190,14 @@ wf_register_suite('apply', function (): int {
     $resyncIo = function (array $replies, array $watcher, ?ArrayObject $slept = null) use ($none): array {
         return ['configd' => fn (string $a, array $p): string => $replies[$a] ?? '', 'watcher' => function () use (&$watcher): array {
             return count($watcher) > 1 ? array_shift($watcher) : $watcher[0];
-        }, 'sleep' => function (int $s) use ($slept): int {
+        }, 'status' => fn (): array => ['WAN_A' => 'none', 'WAN_B' => 'force_down'], 'sleep' => function (int $s) use ($slept): int {
             if ($slept !== null) {
                 $slept[] = $s;
             }
             return 0;
         }, 'log' => $none];
     };
-    $waitFor = fn (array $changes, array $absent = []): array => ['wait' => $changes, 'absent' => $absent];
+    $waitFor = fn (array $changes, array $absent = []): array => ['wait' => $changes, 'absent' => $absent, 'nodata' => []];
     $slept = new ArrayObject();
     wf_check($t, 'resync: the watcher is waited for a second at a time until its record shows the change; a release is shown once '
         . 'it no longer says force_down',
@@ -202,19 +208,22 @@ wf_register_suite('apply', function (): int {
             [['WAN_B' => 'loss']]), $waitFor(['WAN_B' => false]), [], false, false) === true);
     $slept = new ArrayObject();
     wf_check($t, 'resync: a record that never shows the change is looked for once a second, WF_WATCHER_CONFIRM_SECONDS times, '
-        . 'and with nothing to wait for (a silent monitor) not at all',
+        . 'then for a restarted watcher\'s, and with nothing to wait for (a silent monitor) not at all',
         wf_force_down_resync($resyncIo(['wanfailover watcher_reload' => 'OK'], [['WAN_B' => 'none']], $slept),
             $waitFor(['WAN_B' => true]), [], false, false) === true
-        && $slept->getArrayCopy() === array_fill(0, WF_WATCHER_CONFIRM_SECONDS, 1)
+        && $slept->getArrayCopy() === [...array_fill(0, WF_WATCHER_CONFIRM_SECONDS + WF_WATCHER_RESTART_SECONDS, 1), WF_WATCHER_ALARM_SECONDS]
         && wf_force_down_resync($resyncIo(['wanfailover watcher_reload' => 'OK', 'interface routes configure' => 'failed'],
             [['WAN_B' => 'none']], $slept), $waitFor([]), [], false, false) === true
-        && count($slept) === WF_WATCHER_CONFIRM_SECONDS);
+        && count($slept) === WF_WATCHER_CONFIRM_SECONDS + WF_WATCHER_RESTART_SECONDS + 1);
     wf_check($t, 'watcher plan: a WAN whose monitor has data is waited for; a silent one (core prints "~") is not; one with no '
-        . 'running monitor is absent; a name the snapshot has no reading for is waited for',
+        . 'running monitor is absent; a name the snapshot has no reading for is waited for; nodata names the holds among the '
+        . 'silent and the absent',
         wf_watcher_plan(['WAN_A' => true, 'WAN_B' => false, 'WAN_C' => true, 'WAN_D' => true], [
             'WAN_A' => ['tilde' => false, 'sock_age' => 300], 'WAN_B' => ['tilde' => true, 'sock_age' => 300],
             'WAN_C' => ['tilde' => true, 'sock_age' => null]])
-            === ['wait' => ['WAN_A' => true, 'WAN_D' => true], 'absent' => ['WAN_C']]);
+            === ['wait' => ['WAN_A' => true, 'WAN_D' => true], 'absent' => ['WAN_C'], 'nodata' => ['WAN_C']]
+        && wf_watcher_plan(['WAN_B' => true], ['WAN_B' => ['tilde' => true, 'sock_age' => 300]])
+            === ['wait' => [], 'absent' => [], 'nodata' => ['WAN_B']]);
     wf_check($t, 'resync: a failed full reconfigure is the only not-resynced answer, whatever led to it',
         wf_force_down_resync($resyncIo(['wanfailover watcher_reload' => 'Error (1)', 'interface routes configure' => 'failed'],
             [['WAN_B' => 'force_down']]), $waitFor(['WAN_B' => true]), [], false, false) === false
@@ -224,11 +233,11 @@ wf_register_suite('apply', function (): int {
             $waitFor(['WAN_B' => true]), [], false, false) === true
         && wf_force_down_resync($resyncIo(['interface routes configure' => 'failed'], [['WAN_B' => 'force_down']]),
             $waitFor(['WAN_B' => true]), [], true, false) === false);
-    /* a link that is down: WAN_B's monitor is silent, so the watcher has nothing to show and is not waited for, though its
-     * record never shows the hold; with no running monitor at all, the full reconfigure at once */
+    /* a link that is down: WAN_B's monitor is silent, so the watcher has nothing to show and is not waited for; with no
+     * running monitor at all, the full reconfigure at once. The record says down: the gateway groups leave WAN_B already */
     $silentSnap = $snap;
     $silentSnap['wans']['WAN_B'] += ['tilde' => true, 'sock_age' => 300];
-    $f = wf_t_io([], true, true, [], '203.0.113.1@vtnet1', [], ['WAN_B' => 'none', 'WAN_A' => 'none']);
+    $f = wf_t_io([], true, true, [], '203.0.113.1@vtnet1', [], ['WAN_B' => 'down', 'WAN_A' => 'none']);
     wf_apply($plan, $state, $silentSnap, $f['io']);
     $c = $f['calls']->getArrayCopy();
     $goneSnap = $snap;
@@ -243,6 +252,79 @@ wf_register_suite('apply', function (): int {
         && array_slice($c2, 0, 7) === ['save', 'lock', 'write {"WAN_B":true} held=WAN_B',
             'log WAN_B has no running monitor: full routing reconfigure instead', 'configd interface routes configure', 'unlock',
             'configd wanfailover replay_alarm WAN_B']);
+
+    /* the same two while core's gateway watcher still has WAN_B as up, its monitor gone before it read any loss: core takes
+     * the record over the saved force_down, and the gateway groups would keep WAN_B. Only a restarted watcher drops it.
+     * The records below: before the restart, the old file once more, none yet, the first round ("down" until the second) */
+    $restart = 'configd service restart dpinger :watcher:';
+    $said = "log core's gateway watcher still has WAN_B as up: it is restarted, so the gateway groups leave WAN_B";
+    $up = ['WAN_B' => 'none', 'WAN_A' => 'none'];
+    $fresh = function (array $f, ArrayObject $slept, array $records): array {
+        $f['io']['watcher'] = function () use (&$records): array {
+            return count($records) > 1 ? array_shift($records) : $records[0];
+        };
+        $f['io']['sleep'] = function (int $s) use ($slept, $f): int {
+            $slept[] = $s;
+            $f['calls'][] = "sleep {$s}";
+            return 0;
+        };
+        return $f;
+    };
+    $rounds = [$up, $up, $up, [], ['WAN_A' => 'down'], ['WAN_A' => 'none']];
+    $slept = new ArrayObject();
+    $f = $fresh(wf_t_io(), $slept, $rounds);
+    wf_apply($plan, $state, $silentSnap, $f['io']);
+    $c = $f['calls']->getArrayCopy();
+    wf_check($t, 'hold of a WAN with a silent monitor the watcher has as up: the watcher is restarted under the lock, waited for until '
+        . 'it has read every gateway twice, and the lock is kept 2 s more, so core drops the alarm the restart raises for every gateway',
+        array_slice($c, 0, 12) === ['save', 'lock', 'write {"WAN_B":true} held=WAN_B', 'configd wanfailover watcher_reload', $said, $restart,
+            'sleep 1', 'sleep 1', 'sleep 1', 'sleep 2', 'unlock', 'configd wanfailover replay_alarm WAN_B']);
+    $f = $fresh(wf_t_io(), new ArrayObject(), array_slice($rounds, 1));
+    wf_apply($plan, $state, $goneSnap, $f['io']);
+    $c = $f['calls']->getArrayCopy();
+    wf_check($t, 'hold of a WAN with no running monitor the watcher has as up: the watcher is restarted before the full routing '
+        . 'reconfigure, which restarts every monitor, so the other gateways are in its record by then',
+        array_slice($c, 0, 12) === ['save', 'lock', 'write {"WAN_B":true} held=WAN_B', $said, $restart, 'sleep 1', 'sleep 1', 'sleep 1',
+            'sleep 2', 'log WAN_B has no running monitor: full routing reconfigure instead', 'configd interface routes configure', 'unlock']);
+    $slept = new ArrayObject();
+    $f = $fresh(wf_t_io(), $slept, [$up]);
+    wf_apply($plan, $state, $silentSnap, $f['io']);
+    $c = $f['calls']->getArrayCopy();
+    wf_check($t, 'a watcher that does not come back within 20 s of its restart: one warning, and the hold goes on',
+        WF_WATCHER_RESTART_SECONDS === 20 && array_sum($slept->getArrayCopy()) >= 20
+        && in_array('log(' . LOG_WARNING . ") core's gateway watcher did not record every gateway within 20 s of its restart: the gateway "
+            . 'groups may keep WAN_B', $c, true)
+        && in_array('configd wanfailover replay_alarm WAN_B', $c, true));
+    $f = $fresh(wf_t_io(), new ArrayObject(), [$up]);
+    wf_apply(wf_t_plan(['release' => ['WAN_B'], 'write' => true, 'expected' => ['WAN_B' => true], 'held_now' => ['WAN_B']]), $state,
+        $silentSnap, $f['io']);
+    $f2 = $fresh(wf_t_io(), new ArrayObject(), array_merge(array_fill(0, WF_WATCHER_CONFIRM_SECONDS + 2, $up), [['WAN_A' => 'none']]));
+    wf_apply($plan, $state, $snap, $f2['io']);
+    $c2 = $f2['calls']->getArrayCopy();
+    wf_check($t, 'a release restarts no watcher; a hold the watcher never showed, its monitor gone meanwhile, does, before the full '
+        . 'routing reconfigure',
+        !in_array($restart, $f['calls']->getArrayCopy(), true)
+        && in_array($restart, $c2, true)
+        && array_search($restart, $c2, true) < array_search('configd interface routes configure', $c2, true));
+    foreach (['redo_apply', 'redo_replay'] as $redo) {
+        $f = $fresh(wf_t_io(), new ArrayObject(), $rounds);
+        wf_apply(wf_t_plan([$redo => ['WAN_B'], 'held_now' => ['WAN_B']]), $state, $silentSnap, $f['io']);
+        $c = $f['calls']->getArrayCopy();
+        $f2 = $fresh(wf_t_io([], false), new ArrayObject(), $rounds);
+        wf_apply(wf_t_plan([$redo => ['WAN_B'], 'held_now' => ['WAN_B']]), $state, $silentSnap, $f2['io']);
+        $c2 = $f2['calls']->getArrayCopy();
+        $f3 = $fresh(wf_t_io(), new ArrayObject(), $rounds);
+        wf_apply(wf_t_plan([$redo => ['WAN_B'], 'held_now' => ['WAN_B']]), $state, ['release' => 'removal'] + $silentSnap, $f3['io']);
+        wf_check($t, "a resumed hold ({$redo}) of such a WAN restarts the watcher under the lock before the replay; not while the lock is "
+            . 'busy (one line), and never in a package removal',
+            array_search('lock', $c, true) < array_search($restart, $c, true) && array_search($restart, $c, true) !== false
+            && array_search($restart, $c, true) < array_search('unlock', $c, true)
+            && array_search('unlock', $c, true) < array_search('configd wanfailover replay_alarm WAN_B', $c, true)
+            && !in_array($restart, $c2, true)
+            && in_array("log core's gateway watcher still has WAN_B as up, and the gateway lock is busy: the gateway groups may keep WAN_B",
+                $c2, true)
+            && !in_array($restart, $f3['calls']->getArrayCopy(), true));
+    }
 
     /* an apply resumed after a crash: no write and no re-sync of its own, so the watcher is told again before the replay */
     foreach (['redo_apply', 'redo_replay'] as $redo) {
@@ -540,11 +622,11 @@ wf_register_suite('apply', function (): int {
     wf_check($t, '(d2) any other action is refused with one line and never run',
         $out === 'refused' && count($after) === 1 && str_starts_with($after[0], 'log(' . LOG_WARNING . ') deinstall: configd wanfailover kill_states refused'));
 
-    wf_check($t, '(d8) the removal\'s retry: done once the release landed; another try 5 s on while it still starts within 180 s '
+    wf_check($t, '(d8) the removal\'s retry: done once the release landed; another try 5 s on while it still starts within 210 s '
         . 'of the removal\'s start; then it gives up',
-        wf_deinstall_retry(1000, 1000, true) === 'done' && wf_deinstall_retry(1000, 1181, true) === 'done'
-        && wf_deinstall_retry(1000, 1000, false) === 'retry' && wf_deinstall_retry(1000, 1175, false) === 'retry'
-        && wf_deinstall_retry(1000, 1176, false) === 'give_up' && wf_deinstall_retry(1000, 1181, false) === 'give_up');
+        wf_deinstall_retry(1000, 1000, true) === 'done' && wf_deinstall_retry(1000, 1211, true) === 'done'
+        && wf_deinstall_retry(1000, 1000, false) === 'retry' && wf_deinstall_retry(1000, 1205, false) === 'retry'
+        && wf_deinstall_retry(1000, 1206, false) === 'give_up' && wf_deinstall_retry(1000, 1211, false) === 'give_up');
 
     /* a removal whose first write finds WAN_B's force_down moved: the second try plans from a new snapshot */
     $wan = fn (string $gw, string $if, bool $down): array => ['uuid' => '', 'gateway_ip' => $gw, 'if' => $if,
@@ -593,13 +675,13 @@ wf_register_suite('apply', function (): int {
         && $writes->getArrayCopy() === [[['WAN_A' => false, 'WAN_B' => false], ['WAN_A' => true, 'WAN_B' => true], true],
                                         [['WAN_A' => false], ['WAN_A' => true], true]]
         && $retries === ['deinstall: the release did not land (force_down on WAN_B changed since the snapshot); retrying every 5 s '
-                         . 'for up to 180 s']
+                         . 'for up to 210 s']
         && $last === 'deinstall: released WAN_A');
     if ($last !== 'deinstall: released WAN_A') {
         printf("    reads: %s\n    log: %s\n", json_encode($reads->getArrayCopy()), json_encode($lg));
     }
 
-    $snaps->exchangeArray(array_map(fn (int $n): array => $dsnap($n, true), range(3000, 3200, 5)));
+    $snaps->exchangeArray(array_map(fn (int $n): array => $dsnap($n, true), range(3000, 3230, 5)));
     $reads->exchangeArray([]);
     $clock[0] = 3000;
     $slept->exchangeArray([]);
@@ -610,15 +692,15 @@ wf_register_suite('apply', function (): int {
     $ok = wf_deinstall_run(3000, $read, fn (array $snap): array => $dio, fn (): int => $clock[0], $sleep, $logTo);
     $lg = $logged->getArrayCopy();
     $last = $lg === [] ? '' : $lg[count($lg) - 1];
-    $giveUp = '(' . LOG_ERR . ') deinstall: WAN_A,WAN_B still forced down by the plugin after 180 s (config write failed: the '
+    $giveUp = '(' . LOG_ERR . ') deinstall: WAN_A,WAN_B still forced down by the plugin after 210 s (config write failed: the '
         . 'fake write): untick Force down on each under System: Gateways: Configuration';
     $retried = array_values(array_filter($lg, fn (string $x): bool => str_contains($x, 'retrying')));
-    wf_check($t, '(d9) a release that never lands is tried every 5 s while a try still starts within 180 s, says why once at '
+    wf_check($t, '(d9) a release that never lands is tried every 5 s while a try still starts within 210 s, says why once at '
         . 'the writer\'s priority, then one error names the gateways still forced down by the plugin and the fix',
-        !$ok && count($reads) === 37 && array_sum($slept->getArrayCopy()) === 180
+        !$ok && count($reads) === 43 && array_sum($slept->getArrayCopy()) === 210
         && $retried === ['(' . LOG_ERR . ') deinstall: the release did not land (config write failed: the fake write); retrying '
-                         . 'every 5 s for up to 180 s'] && $last === $giveUp);
-    if ($last !== $giveUp || count($reads) !== 37) {
+                         . 'every 5 s for up to 210 s'] && $last === $giveUp);
+    if ($last !== $giveUp || count($reads) !== 43) {
         printf("    reads: %d, slept: %d s, last line: %s\n", count($reads), array_sum($slept->getArrayCopy()), $last);
     }
 
