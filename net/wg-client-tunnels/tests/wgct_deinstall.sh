@@ -59,6 +59,7 @@
 #      which the case loads first, are gone; with the marker wgct.sh reconcile and request_reconcile rebuild nothing
 #      and a filter reload leaves no label of the plugin in pf; +POST_DEINSTALL.post then
 #      removes both state directories and the self-tests' directory.
+#      REMOVE WITH 3.14 UPGRADES: c's and e's anchor checks go, with ANCHOR.
 #   e. +POST_INSTALL.pre deletes a removal marker, and marks the anchor of 3.14 for freshness.php when it holds a rule.
 # At exit, even on failure: configd running, the removal marker gone, config.xml put back as it was at the start
 # through core's Config::restoreBackup(), routing re-synced, the state rebuilt (wgct.sh reconcile, a filter reload,

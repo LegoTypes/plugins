@@ -6,6 +6,7 @@ rm -f /var/run/wgclienttunnels/removing
 rm -f /var/run/wgclienttunnels/monitor_repair.json /var/run/wgclienttunnels/monitor_repair.lock
 # Up to 3.14 the MSS clamp was a pf anchor. The ruleset that calls it stays loaded until the next filter reload, so
 # its rules go only once pf holds the new clamp rules: freshness.php flushes them when it finds this marker.
+# REMOVE WITH 3.14 UPGRADES: this step goes.
 if [ -d /var/run/wgclienttunnels ] && [ -n "$(/sbin/pfctl -a wgclienttunnels_mss -sr 2> /dev/null)" ]; then
     touch /var/run/wgclienttunnels/old_anchor
 fi
