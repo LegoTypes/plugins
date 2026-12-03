@@ -26,7 +26,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * What the library gets from core's own classes, run against the core that is there: the models it reads instead of
- * the raw configuration, and the pf lines core makes of a clamp and of the log-only rules. Reads only; it needs core's
+ * the raw configuration, and the pf lines core makes of a clamp and of the log-only rules; and, where there is a pf,
+ * that freshness finds every rule in the form pfctl prints it (pfctl -n: nothing is loaded). Reads only; it needs core's
  * tree and its configuration (the disposable test VM, or a container with both staged), so it is no part of `tunnel.php --selftest`.
  *
  * Usage: php wgct_core.php /path/to/scripts
@@ -99,6 +100,34 @@ $conditions = fn (array $text): array => array_map(
 [$logInner, $logWan, $logAnywhere] = $conditions($lines($log));
 wgct_check($t, 'core: a log-only rule\'s line matches what its block rule\'s line does',
     $conditions($lines($blocks)) === [$logWan, $logAnywhere, $logInner]);
+
+/* a rule freshness never finds would be asked for again and again: several endpoints of each IP version, in other
+ * notations than pf's, in both forms, with the rules that have none */
+if (is_executable('/sbin/pfctl')) {
+    $wan = ['inet' => array_map(fn (int $i): string => "198.51.100.{$i}", range(1, 12)),
+        'inet6' => ['2001:db8:0:0::10', '2001:DB8:0:0:0:0:0:AB', '2001:0db8:0000::00cd', '2001:db8:0:1:1:1:1:1']];
+    $set = ['wan' => [], 'inner' => ['opt11'], 'log' => [['type' => 'inner_source', 'interface' => 'opt11', 'family' => 'inet46',
+        'endpoints' => []] + $entry]];
+    foreach ($wan as $family => $endpoints) {
+        $set['wan'][] = ['wan_if' => 'opt1', 'family' => $family, 'endpoints' => $endpoints];
+        $set['wan'][] = ['wan_if' => '', 'family' => $family, 'endpoints' => $endpoints];
+        $set['log'][] = ['family' => $family, 'endpoints' => $endpoints] + $entry;
+    }
+    $rules = wgct_rules($set, [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336]]);
+    $file = (string)tempnam('/tmp', 'wgct-core.');
+    file_put_contents($file, implode('', $lines($rules)));
+    $run = wgct_pfctl_run(['-n', '-v', '-f', $file]);
+    unlink($file);
+    $one = fn (string $line): bool => wgct_missing_labels(array_diff($run['lines'], [$line]), $rules) === 1;
+    $pinLines = array_filter($run['lines'], fn (string $line): bool => str_contains($line, ' proto udp '));
+    $ok = $run['rc'] === 0 && count($pinLines) === 3 * (12 + 4) && wgct_missing_labels($run['lines'], $rules) === 0
+        && array_filter($pinLines, fn (string $line): bool => !$one($line)) === [];
+    wgct_check($t, 'core: freshness finds every rule as pf prints it, and misses one when any endpoint\'s line is gone', $ok);
+    if (!$ok) {
+        echo "      | pfctl exit {$run['rc']}, missing " . wgct_missing_labels($run['lines'], $rules) . ' of ' . count($rules) . "\n      | "
+            . implode("\n      | ", array_merge($run['lines'], explode("\n", trim($run['err'])))) . "\n";
+    }
+}
 
 printf("core: %d/%d passed\n", $t['total'] - $t['fail'], $t['total']);
 exit($t['fail'] === 0 ? 0 : 1);
