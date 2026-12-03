@@ -820,11 +820,16 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
             ($r['destination_not'] ?? '0') === '1' ? '!' : '', $r['destination_net'] ?? 'any'
         );
     }
+    $nat = wgct_nat_on(wgct_source_nat_rows($core['nat_mode'],
+        array_map(fn (array $r): array => ['interface' => $opt] + $r, $plan['nat'])), $opt);
     foreach (['inet' => 'IPv4', 'inet6' => 'IPv6'] as $family => $label) {
         $wanted = $family === 'inet' || $ipv6;
-        if ($wanted && array_filter($plan['nat'], fn (array $r): bool => ($r['ipprotocol'] ?? 'inet') === $family) === []) {
+        if ($wanted && $nat['loaded'][$family] === [] && !$nat['unloaded'][$family]) {
             $c[] = "WARNING nat-missing: no {$label} outbound NAT; the inner-source block drops everything a LAN sends into this tunnel";
         }
+    }
+    if (in_array(true, $nat['unloaded'], true)) {
+        $c[] = 'WARNING ' . wgct_nat_unloaded_text($core['nat_mode']);
     }
     if (!$snap['wireguard_enabled']) {
         $c[] = 'WARNING WireGuard is disabled (VPN > WireGuard > Settings); the tunnel starts once it is enabled';
@@ -1186,6 +1191,7 @@ function wgct_actions_fixture(): array {
             'NO_DEFAULT4' => $gw('g-n4', 'opt10', 'inet', ''),
             'NO_DEFAULT6' => $gw('g-n6', 'opt10', 'inet6', ''),
         ],
+        'nat_mode' => 'hybrid',
         'snat' => [],
         'groups' => ['grp_a' => ['tun_a', 'tun_b']],
         'dns_servers' => ['203.0.113.53'],
@@ -1195,7 +1201,8 @@ function wgct_actions_fixture(): array {
     $core['interface_keys'] = array_map('strval', array_keys($core['interfaces']));
     foreach ($snat as $r) {
         if ($r['enabled'] === '1') {
-            $core['snat'][] = ['interface' => $r['interface'], 'ipprotocol' => $r['ipprotocol'], 'source' => $r['fields']['source_net']];
+            $core['snat'][] = ['interface' => $r['interface'], 'ipprotocol' => $r['ipprotocol'], 'source' => $r['fields']['source_net'],
+                'loaded' => true, 'origin' => 'source_nat'];
         }
     }
     return [
@@ -1504,6 +1511,36 @@ function wgct_actions_selftest(): int {
     $p = wgct_plan_create($snap, ['nat' => ['inet' => [], 'inet6' => []]] + $noTpl, $conf);
     wgct_check($t, 'create: no template, no NAT sources => allowed, with nat-missing warnings for both families',
         $p['errors'] === [] && $has($p['changes'], 'WARNING nat-missing: no IPv4') && $has($p['changes'], 'WARNING nat-missing: no IPv6'));
+    /* outbound NAT the mode does not load, and rules that say "do not NAT" */
+    $notLoaded = fn (string $mode): string => "WARNING Source NAT rules exist for this tunnel, but outbound NAT is set to {$mode}, so core does"
+        . ' not load them. Set it to Hybrid on Firewall: NAT: Source NAT.';
+    $count = fn (array $lines, string $needle): int => count(array_filter($lines, fn (string $l): bool => str_contains($l, $needle)));
+    $inMode = function (string $mode, array $request, array $template = []) use ($snap, $conf): array {
+        $s = $snap;
+        $s['core']['nat_mode'] = $mode;
+        foreach ($template as $rule => $fields) {
+            $s['snat_rules'][$rule]['fields'] = $fields + $s['snat_rules'][$rule]['fields'];
+        }
+        return wgct_plan_create($s, $request, $conf)['changes'];
+    };
+    foreach (['automatic' => 'Automatic', 'disabled' => 'Disabled'] as $mode => $label) {
+        foreach (['NAT sources' => $noTpl, 'a template' => $req] as $from => $request) {
+            $c = $inMode($mode, $request);
+            wgct_check($t, "create: {$from}, outbound NAT {$mode} => the rules are written, and one line says core does not load them",
+                $count($c, $notLoaded($label)) === 1 && $count($c, 'WARNING nat-missing') === 0 && $has($c, 'outbound NAT on opt4 inet from opt3'));
+        }
+    }
+    wgct_check($t, 'create: outbound NAT hybrid or advanced => no such line',
+        $count($inMode('hybrid', $noTpl), 'does not load') === 0 && $count($inMode('advanced', $noTpl), 'does not load') === 0);
+    $c = $inMode('automatic', ['nat' => ['inet' => [], 'inet6' => []]] + $noTpl);
+    wgct_check($t, 'create: no NAT sources, outbound NAT automatic => no rule to load, so the nat-missing warnings of both families',
+        $count($c, 'does not load') === 0 && $count($c, 'WARNING nat-missing') === 2);
+    $c = $inMode('automatic', ['nat' => ['inet' => ['opt3'], 'inet6' => []]] + $noTpl);
+    wgct_check($t, 'create: an IPv4 source alone, outbound NAT automatic => not loaded for IPv4, missing for IPv6',
+        $count($c, $notLoaded('Automatic')) === 1 && $has($c, 'WARNING nat-missing: no IPv6') && $count($c, 'WARNING nat-missing') === 1);
+    $c = $inMode('hybrid', $req, ['s-a3' => ['nonat' => '1']]);
+    wgct_check($t, 'create: a template whose only IPv6 rule says do not NAT => copied, and IPv6 has no outbound NAT',
+        $has($c, 'WARNING nat-missing: no IPv6') && $count($c, 'WARNING nat-missing') === 1);
     wgct_check($t, 'create: an unknown NAT source => nat4 refused',
         $err(wgct_plan_create($snap, ['nat' => ['inet' => ['bogus'], 'inet6' => []]] + $noTpl, $conf), 'nat4'));
     wgct_check($t, 'create: a virtual interface key (wireguard group) is not a NAT source => nat4 refused',
@@ -1601,6 +1638,17 @@ function wgct_actions_selftest(): int {
     wgct_check($t, 'adopt: an unmanaged instance joins the managed list; its findings are previewed',
         $p['errors'] === [] && $p['managed'] === ['i-a', 'i-b', 'i-d', 'i-x'] && $p['changes'][0] === 'manage site_x (wg7)'
         && $has($p['changes'], 'findings once managed'));
+    $s = $snap;
+    $s['core']['gateways']['site_x'] = $gwRow('203.0.113.201');
+    $s['core']['gateways']['site_x']['interface'] = 'opt17';
+    $s['core']['interfaces']['opt17'] = $s['core']['interfaces']['opt14'];
+    $s['core']['interfaces']['opt17']['if'] = 'wg7';
+    $s['core']['nat_mode'] = 'automatic';
+    $missing = fn (array $s): bool => $has(wgct_plan_adopt($s, 'i-x')['changes'], 'nat-missing');
+    $covered = $s;
+    $covered['core']['snat'][] = ['interface' => 'opt17', 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic'];
+    wgct_check($t, 'adopt: a tunnel without outbound NAT will have nat-missing; one core\'s automatic rules cover will not',
+        $missing($s) && !$missing($covered));
     wgct_check($t, 'adopt: already managed => refused', wgct_plan_adopt($snap, 'i-a')['errors'] !== []);
     wgct_check($t, 'adopt: no such instance => refused', wgct_plan_adopt($snap, 'i-nope')['errors'] !== []);
 

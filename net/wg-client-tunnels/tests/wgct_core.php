@@ -26,8 +26,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * What the library gets from core's own classes, run against the core that is there: the models it reads instead of
- * the raw configuration, and the pf lines core makes of a clamp and of the log-only rules; and, where there is a pf,
- * that freshness finds every rule in the form pfctl prints it (pfctl -n: nothing is loaded). Reads only; it needs core's
+ * the raw configuration, and the pf lines core makes of a clamp, of the log-only rules and of outbound NAT rules; and,
+ * where there is a pf, that freshness finds every rule in the form pfctl prints it (pfctl -n: nothing is loaded). Reads only; it needs core's
  * tree and its configuration (the disposable test VM, or a container with both staged), so it is no part of `tunnel.php --selftest`.
  *
  * Usage: php wgct_core.php /path/to/scripts
@@ -100,6 +100,47 @@ $conditions = fn (array $text): array => array_map(
 [$logInner, $logWan, $logAnywhere] = $conditions($lines($log));
 wgct_check($t, 'core: a log-only rule\'s line matches what its block rule\'s line does',
     $conditions($lines($blocks)) === [$logWan, $logAnywhere, $logInner]);
+
+/* outbound NAT through core's own rule class and model, as a filter reload builds it: a rule has a row exactly when core
+ * makes a nat line of it, on the same device and IP version */
+$natXml = new \SimpleXMLElement('<opnsense><nat><outbound><mode>hybrid</mode></outbound></nat></opnsense>');
+$lineOf = fn (array $conf): string => trim((string)new \OPNsense\Firewall\SNatRule($map, $conf));
+$agree = fn (string $line, array $rows, string $family): bool => $rows === []
+    ? preg_match('/^(#|no nat )/m', $line) === 1
+    : count($rows) === 1 && $rows[0]['loaded']
+        && str_starts_with($line, 'nat on wg1 ' . ($family === '' ? '' : "{$family} ") . 'from any ');
+$wrong = [];
+foreach (['' => [1, ''], '<ipprotocol>inet</ipprotocol>' => [1, 'inet'], '<ipprotocol>inet6</ipprotocol>' => [1, 'inet6'],
+    '<disabled>1</disabled>' => [0, ''], '<disabled/>' => [1, ''], '<disabled>0</disabled>' => [1, ''], '<nonat>1</nonat>' => [0, ''],
+    '<nonat/>' => [1, ''], '<nonat>0</nonat>' => [1, '']] as $more => [$want, $family]) {
+    $root = new \SimpleXMLElement('<opnsense><nat><outbound><mode>hybrid</mode><rule><interface>opt11</interface>'
+        . "<source><any>1</any></source><destination><any>1</any></destination>{$more}</rule></outbound></nat></opnsense>");
+    $line = $lineOf(\OPNsense\Core\Config::getInstance()->toArray(null, $root->nat->outbound->rule));
+    $rows = wgct_nat_rows($root, [], null)['rows'];
+    if (count($rows) !== $want || !$agree($line, $rows, $family)) {
+        $wrong[] = "{$more}: {$line}";
+    }
+}
+wgct_check($t, 'core: a legacy Outbound rule has a row exactly when core loads it as a nat line', $wrong === []);
+$stored = [];
+foreach ([[1, 'inet', []], [1, 'inet6', ['ipprotocol' => 'inet6']], [0, '', ['enabled' => '0']],
+    [0, '', ['nonat' => '1']]] as [$want, $family, $fields]) {
+    $node = (new \OPNsense\Firewall\Filter())->snatrules->rule->Add();
+    $node->setNodes($fields + ['interface' => 'opt11', 'source_net' => 'any']);
+    $line = $lineOf($node->serialize());
+    $stringFields = [];
+    foreach (['interface', 'ipprotocol', 'enabled', 'nonat', 'source_net'] as $field) {
+        $stringFields[$field] = $node->$field->getValue();
+    }
+    $rows = wgct_nat_rows($natXml, [$stringFields], null)['rows'];
+    if (count($rows) !== $want || !$agree($line, $rows, $family)) {
+        $stored[] = json_encode($fields) . ": {$line}";
+    }
+}
+wgct_check($t, 'core: a Source NAT rule has a row exactly when core loads it as a nat line', $stored === []);
+foreach (array_merge($wrong, $stored) as $line) {
+    echo "      | {$line}\n";
+}
 
 /* a rule freshness never finds would be asked for again and again: several endpoints of each IP version, in other
  * notations than pf's, in both forms, with the rules that have none */

@@ -101,7 +101,7 @@ class TunnelsController extends ApiControllerBase
         if (!wgct_valid_uuid($uuid)) {
             return ['status' => 'failed', 'errors' => ['not a tunnel uuid']];
         }
-        $prefill = wgct_edit_prefill(wgct_action_snapshot(), $uuid);
+        $prefill = wgct_edit_prefill(wgct_action_snapshot(wgct_automatic_nat_read()), $uuid);
         if ($prefill['errors'] !== []) {
             return ['status' => 'failed', 'errors' => $prefill['errors']];
         }

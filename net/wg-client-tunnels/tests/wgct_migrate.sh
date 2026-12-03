@@ -265,8 +265,9 @@ switch ($argv[1]) {
 PHPEOF
 
 # lists.php BEFORE AFTER: "same" when both lists match once `held` and the per-tunnel fields added since (`pins` and
-# `pinned` by 3.8, `interface_enabled` by 3.15) are set aside, and from BEFORE, which 3.7_1's own code lists, its
-# render-failed finding: it cannot read the render record 3.15 writes. Then each `held`
+# `pinned` by 3.8, `interface_enabled` by 3.15, `nat_unloaded` by 3.16) are set aside, with `nat` and the nat-missing
+# findings, which follow what core loads since 3.16 and not the stored rules alone, and from BEFORE, which 3.7_1's own
+# code lists, its render-failed finding: it cannot read the render record 3.15 writes. Then each `held`
 cat > "$T/lists.php" <<'PHPEOF'
 <?php
 $a = json_decode((string)file_get_contents($argv[1]), true);
@@ -280,7 +281,10 @@ $hb = $b['held'] ?? null;
 unset($a['held'], $b['held']);
 $strip = function (array $list): array {
     foreach (array_keys($list['tunnels'] ?? []) as $i) {
-        unset($list['tunnels'][$i]['pins'], $list['tunnels'][$i]['pinned'], $list['tunnels'][$i]['interface_enabled']);
+        unset($list['tunnels'][$i]['pins'], $list['tunnels'][$i]['pinned'], $list['tunnels'][$i]['interface_enabled'],
+            $list['tunnels'][$i]['nat'], $list['tunnels'][$i]['nat_unloaded']);
+        $list['tunnels'][$i]['findings'] = array_values(array_filter($list['tunnels'][$i]['findings'] ?? [],
+            fn (array $f): bool => ($f['code'] ?? '') !== 'nat-missing'));
     }
     return $list;
 };

@@ -1064,7 +1064,7 @@
     <input type="file" id="wgct-edit-file" accept=".conf,text/plain" style="display: none;"/>
 </span>
 <div id="wgct-edit-kept-wrap" style="display: none; margin-top: 0.5em;">
-    <small class="text-muted">{{ lang._('Other outbound NAT rules on this interface, kept exactly as they are (edit them on Firewall: NAT: Source NAT):') }}</small>
+    <small class="text-muted">{{ lang._('Other outbound NAT rules on this interface, kept exactly as they are (Source NAT rules are edited on Firewall: NAT: Source NAT):') }}</small>
     <div id="wgct-edit-kept" class="text-muted small"></div>
 </div>
 

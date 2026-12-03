@@ -158,6 +158,16 @@ const WGCT_CORE_COPIES = [
         'texts' => ["\$dns = \$syscfg['dnsserver'][\$dnscounter - 1] ?? null;", '$gwkey = "dns{$dnscounter}gw";'],
     ],
     /*
+     * wgct_nat_mode() reads the outbound NAT mode raw, as core's filter reload does, and WGCT_NAT_RULE_MODES are the modes
+     * it loads the rules in. Once core keeps the mode elsewhere every tunnel would read as one whose rules are not loaded
+     */
+    'nat_mode' => [
+        'path' => '/usr/local/etc/inc/plugins.inc.d/pf.inc',
+        'texts' => [
+            "!empty(\$config['nat']['outbound']['mode']) &&\n        in_array(\$config['nat']['outbound']['mode'], ['advanced', 'hybrid'])",
+        ],
+    ],
+    /*
      * wgct_peer_label_error() judges a peer label by core's peer-name mask. One text holds the name field's tag, its
      * Required line and the mask together, since Server.xml carries the same mask for the server's name
      */
@@ -539,6 +549,27 @@ function wgct_failure_footer(string $cmd, string $uuid): string {
             . 'and its apply may be incomplete: check `tunnel.php status` and `tunnel.php list` for what is left.',
         default => '',
     };
+}
+
+/* the longest the read of core's automatic outbound NAT rules may take, and wait for configd's socket, in seconds */
+const WGCT_AUTOMATIC_NAT_SECONDS = 5;
+const WGCT_AUTOMATIC_NAT_CONNECT_SECONDS = 2;
+
+/**
+ * Core's automatic outbound NAT rules, for wgct_core_snapshot(): configd's `filter list automatic_source_nat`, which
+ * prints what core recorded at the last filter reload. Not asked for in a mode without automatic rules. Only for what
+ * shows outbound NAT or its findings, and only where no lock is held: never inside Config::lock() (a writer reads it
+ * before and hands it in), never from the mirror, the prime, reconcile or the filter hook (tests/wgct_reads.php holds
+ * the callers).
+ *
+ * @return mixed a JSON boundary, for wgct_nat_rows() to check; null when there is nothing to ask or no usable answer
+ */
+function wgct_automatic_nat_read(): mixed {
+    if (!in_array(wgct_nat_mode(Config::getInstance()->object()), WGCT_NAT_AUTOMATIC_MODES, true)) {
+        return null;
+    }
+    return json_decode((string)(new Backend())->configdRun('filter list automatic_source_nat', false,
+        WGCT_AUTOMATIC_NAT_SECONDS, WGCT_AUTOMATIC_NAT_CONNECT_SECONDS), true);
 }
 
 /**

@@ -50,7 +50,7 @@ require_once __DIR__ . '/mirror.php';
 function wgct_tunnel_view(): array {
     $mdl = new \OPNsense\WGClientTunnels\WGClientTunnels();
     $engine = new \OPNsense\WGClientTunnels\Engine();
-    $core = wgct_core_snapshot();
+    $core = wgct_core_snapshot(wgct_automatic_nat_read());
     $managed = wgct_managed();
     $derived = wgct_derive($core, $managed);
     $mssClamp = $mdl->mss_clamp->isEqual('1');
@@ -375,6 +375,10 @@ function wgct_view_selftest(): int {
     wgct_check($t, 'view: the IPv4 gateway uuid on the held list marks the tunnel held', $rows[0]['held'] === true);
     wgct_check($t, 'view: NAT sources show the interface description, an alias or bare key as itself',
         $rows[0]['nat_display'] === ['inet' => ['LAN', 'hosts_alias'], 'inet6' => ['LAN']]);
+
+    $auto = wgct_tunnel_rows(['tunnels' => [$tunnel(['nat' => ['inet' => ['lan', 'automatic'], 'inet6' => []]])]] + $view, $maps)[0];
+    wgct_check($t, 'view: core\'s automatic rules show as automatic beside the other sources',
+        $auto['nat_display'] === ['inet' => ['LAN', 'automatic'], 'inet6' => []] && wgct_grid_row($auto)['nat_text'] === 'v4: LAN, automatic');
 
     $a = wgct_grid_row($rows[0]);
     $b = wgct_grid_row($rows[1]);
