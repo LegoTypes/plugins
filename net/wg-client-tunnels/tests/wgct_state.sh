@@ -215,13 +215,16 @@ check "that dry Create reports no error" "$(grep -c '"ok":true.*"errors":\[\]' "
 FRESH="$(dirname "$SRC")/freshness.php"
 [ -f /tmp/rules.debug.error ] && mv /tmp/rules.debug.error "$T/rules.debug.error.orig"
 $PHP -d log_errors=0 "$FRESH" --dry > "$T/f4b0.out" 2>&1
-printf 'pfctl: planted\n' > /tmp/rules.debug.error
+printf '/tmp/rules.debug:172: syntax error\npfctl: Syntax error in config file: pf rules not loaded\n' > /tmp/rules.debug.error
+touch -t 203012312359 /tmp/rules.debug.error
+$PHP -d log_errors=0 "$FRESH" --dry > "$T/f4b1.out" 2>&1
 chown nobody /tmp/rules.debug.error
 touch -t 203012312359 /tmp/rules.debug.error
 $PHP -d log_errors=0 "$FRESH" --dry > "$T/f4b.out" 2>&1
 /bin/rm -f /tmp/rules.debug.error
 [ -f "$T/rules.debug.error.orig" ] && mv "$T/rules.debug.error.orig" /tmp/rules.debug.error
 check "freshness --dry is at 'current' before the planted error file" "$(grep -c 'reason: current' "$T/f4b0.out")" 1
+check "what pfctl prints for a ruleset it cannot parse, in root's rules.debug.error, is a failed load" "$(grep -c 'reason: main ruleset load failed since the last render' "$T/f4b1.out")" 1
 check "a nobody-owned rules.debug.error with a future mtime leaves freshness at 'current'" "$(grep -c 'reason: current' "$T/f4b.out")" 1
 
 # A symlink at the hand-off path is never written through (a core with StaticRoute::claim(), 27.1, gets no file there
@@ -229,6 +232,7 @@ check "a nobody-owned rules.debug.error with a future mtime leaves freshness at 
 # happens before the hand-off, so the error is reported with the new monitor already stored, and a second edit puts the
 # old one back. The symlink itself may be gone by then (the failed edit still runs the routes step, which consumes
 # hand-off files), so only its target is checked.
+# REMOVE WITH 26.7: the symlink goes with the files; the edit that hands the route to core's claim stays.
 UUID=$($PHP -d log_errors=0 "$TUNNEL" --json list | $PHP -d log_errors=0 -r '$d = json_decode(stream_get_contents(STDIN), true); foreach ($d["tunnels"] as $t) { if ($t["name"] === "rehearse") { echo $t["uuid"]; } }')
 OLDMON=$($PHP -d log_errors=0 "$TUNNEL" --json list | $PHP -d log_errors=0 -r '$d = json_decode(stream_get_contents(STDIN), true); foreach ($d["tunnels"] as $t) { if ($t["name"] === "rehearse") { echo $t["monitor"]; } }')
 GWUUID=$($PHP -d log_errors=0 -r '$x = simplexml_load_file("/conf/config.xml"); foreach ($x->OPNsense->Gateways->gateway_item as $g) { if ((string)$g->name === "rehearse") { echo $g["uuid"]; } }')

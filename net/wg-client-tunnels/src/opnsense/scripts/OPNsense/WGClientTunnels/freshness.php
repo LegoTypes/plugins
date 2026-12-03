@@ -91,8 +91,8 @@ try {
     $rendered = wgct_read_rendered();
 
     /* Only counts as evidence of a failed main ruleset load when it is a
-     * root-owned regular file of the shape filter.inc leaves (non-empty,
-     * at most 64 KiB, `pfctl` on the first line: wgct_read_state_file(),
+     * root-owned regular file of the shape filter.inc leaves (at most
+     * 64 KiB, a line of pfctl's own: wgct_read_state_file(),
      * wgct_rules_error_shape()), and at least as new as the render it would
      * invalidate (wgct_error_file_stale: same-second counts as stale --
      * the hook stamps 'at' from inside the same filter_configure_sync that
@@ -246,7 +246,8 @@ try {
     wgct_write_freshness_state($newReloadState);
 
     /* The rules of 3.14's anchor, once nothing calls them any more: gone with one notice. A flush that fails keeps the
-     * marker, is tried again on the next run and is reported below. */
+     * marker, is tried again on the next run and is reported below.
+     * REMOVE WITH 3.14 UPGRADES: this step goes, with $flushError. */
     $flushError = null;
     if (wgct_old_anchor_due(is_file(WGCT_OLD_ANCHOR_FILE), $plan, $missing)) {
         $flush = wgct_pfctl_run(['-a', WGCT_OLD_ANCHOR, '-F', 'rules']);

@@ -357,6 +357,7 @@ if (!empty($plan['changes'])) {
         wgct_watcher_reload_drift(),
         wgct_watcher_plan($plan['changes'], $commit['config']['gateways'], $monitors),
         'wgct_watcher_cache',
+        'wgct_gateway_status',
         function (): void {
             usleep(WGCT_WATCHER_POLL_MS * 1000);
         },

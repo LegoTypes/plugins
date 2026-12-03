@@ -221,7 +221,8 @@ PHP);
         fn (): bool => (fileperms($run) & 0777) === 0700 && (fileperms("$run/fallback.json") & 0777) === 0600
             && (fileperms("$run/fallback.logged") & 0777) === 0600);
 
-    /* (k) the footprint of 3.14, which an upgrade finds until the first render: its anchor holds the clamp */
+    /* (k) the footprint of 3.14, which an upgrade finds until the first render: its anchor holds the clamp.
+     * REMOVE WITH 3.14 UPGRADES: (k) goes, with $legacy. */
     $fresh();
     $put("$T/legacy.json", json_encode($legacy));
     $fw = $call($nolib, "$T/legacy.json");

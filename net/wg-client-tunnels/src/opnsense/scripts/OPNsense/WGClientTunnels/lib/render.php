@@ -104,7 +104,8 @@ const WGCT_FRESHNESS_LOCK_POLL_MS = 200;
 const WGCT_FRESHNESS_ERROR_FILE = WGCT_RUN_DIR . '/freshness.err';
 
 /* Up to 3.14 the MSS clamp was this pf anchor, which the plugin loaded itself. An upgrade that finds rules in it leaves
- * the marker (+POST_INSTALL.pre), and freshness.php flushes the anchor once pf holds the rules that replace it. */
+ * the marker (+POST_INSTALL.pre), and freshness.php flushes the anchor once pf holds the rules that replace it.
+ * REMOVE WITH 3.14 UPGRADES (once no box can still come from 3.14 or older): both constants go, with every place marked so. */
 const WGCT_OLD_ANCHOR = 'wgclienttunnels_mss';
 const WGCT_OLD_ANCHOR_FILE = WGCT_RUN_DIR . '/old_anchor';
 
@@ -169,6 +170,7 @@ function wgct_has_exact_keys(array $a, array $keys): bool {
  *
  * One older shape is read too: up to 3.14 'mss' held the lines of the clamp's anchor. That record still says
  * which pins pf holds, and that no rule of the ruleset is a clamp, so it reads as its pins with an empty 'mss'.
+ * REMOVE WITH 3.14 UPGRADES: this shape goes (the wgct_is_string_list() test of 'mss'); the exact shape stays.
  *
  * @param mixed $data whatever json_decode(..., true) returned for
  *                     rendered.json: arbitrary decoded JSON at the file
@@ -363,20 +365,19 @@ function wgct_error_file_stale(int $mtime, int $renderedAt): bool {
     return $mtime >= $renderedAt;
 }
 
-/* the most /tmp/rules.debug.error may hold to count as evidence (filter.inc writes one pfctl message) */
+/* the most /tmp/rules.debug.error may hold to count as evidence (filter.inc writes what one pfctl run printed) */
 const WGCT_RULES_ERROR_MAX_BYTES = 65536;
 
 /**
- * Whether the text of /tmp/rules.debug.error has the shape filter.inc leaves there: not empty, and
- * its first line names pfctl. The caller has already read it through wgct_read_state_file(), so it is a
+ * Whether the text of /tmp/rules.debug.error is what a failed `pfctl -f` prints: a line starts with "pfctl: ". For a
+ * ruleset pfctl cannot parse the parser's lines ("/tmp/rules.debug:172: syntax error") come before it. The caller has already read it through wgct_read_state_file(), so it is a
  * root-owned regular file of at most WGCT_RULES_ERROR_MAX_BYTES. Pure.
  *
  * @param string $content
  * @return bool
  */
 function wgct_rules_error_shape(string $content): bool {
-    $first = strstr($content, "\n", true);
-    return $content !== '' && str_contains($first === false ? $content : $first, 'pfctl');
+    return preg_match('/^pfctl: /m', $content) === 1;
 }
 
 /**
@@ -847,6 +848,7 @@ function wgct_freshness_plan(array $wanted, ?array $rendered, ?int $errorMtime, 
  * Whether the rules of 3.14's MSS anchor can go: an upgrade left the marker, the render is what is wanted, and pf was
  * read and holds every rule of it. Until then the loaded ruleset may be 3.14's, or the one core restored after a
  * failed load, and it clamps through the anchor. Pure.
+ * REMOVE WITH 3.14 UPGRADES: this function goes.
  *
  * @param bool     $marker  WGCT_OLD_ANCHOR_FILE exists
  * @param array    $plan    wgct_freshness_plan()
@@ -1271,14 +1273,16 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] error_file_stale: one second later => stale\n", $ok ? 'PASS' : 'FAIL');
 
-    $ok = wgct_rules_error_shape("pfctl: Syntax error in config file\n/tmp/rules.debug:12: x\n") === true
+    /* as pfctl leaves it for a ruleset it cannot parse: the parser's lines first, its own last */
+    $ok = wgct_rules_error_shape("/tmp/rules.debug:172: syntax error\npfctl: Syntax error in config file: pf rules not loaded\n") === true
+        && wgct_rules_error_shape("pfctl: DIOCXCOMMIT: Device busy\n") === true
         && wgct_rules_error_shape('pfctl: no newline') === true
         && wgct_rules_error_shape('') === false
-        && wgct_rules_error_shape("some other text\npfctl: second line\n") === false
-        && wgct_rules_error_shape("\npfctl: after an empty first line") === false;
+        && wgct_rules_error_shape("/tmp/rules.debug:172: syntax error\n") === false
+        && wgct_rules_error_shape("some text that names pfctl: in passing\n") === false;
     $fail += $ok ? 0 : 1;
     $total++;
-    printf("[%s] rules_error_shape: non-empty with pfctl on the first line only\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] rules_error_shape: a line of pfctl's own, after the parser's lines or alone\n", $ok ? 'PASS' : 'FAIL');
 
     $p = wgct_freshness_plan($wanted, $current, 1000, null, 1000, null, true);
     $ok = $p['reload'] === true;

@@ -79,7 +79,8 @@ Plugin Changelog
 
 3.15
 
-* Needs OPNsense 26.7.10 or later, and is ready for 27.1
+* Needs OPNsense 26.7.10 or later, and follows what its development
+  version for 27.1 changes
 * The MSS clamp is now a match rule per tunnel and address family in the
   main ruleset, where it was a pf anchor the plugin loaded itself. The
   rules allow and block nothing, and are listed on Firewall: Rules under
@@ -90,6 +91,11 @@ Plugin Changelog
 * On 27.1 a deleted endpoint or monitor route leaves the routing table
   through core's new route code, and holding or releasing a gateway still
   restarts no gateway monitor
+* A ruleset pf refuses to parse is noticed, also when the mistake is in a
+  rule that is not the plugin's: the plugin then asks for another filter
+  reload, where it took its own rules for loaded
+* A gateway held while its monitor has no reading leaves its gateway groups.
+  Core kept it in them when it had read no loss before the monitor stopped
 * Create refuses a tunnel whose interface description is one of core's
   built-in interface groups (openvpn, enc0, wireguard)
 * The check of the core parts the plugin relies on also watches where core

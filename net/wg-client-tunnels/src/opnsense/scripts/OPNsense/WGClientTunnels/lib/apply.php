@@ -75,7 +75,8 @@ const WGCT_CORE_COPIES = [
     /*
      * The plugin's kernel route deletes are core's own hand-off (wgct_write_route_todos()): on 26.7 a
      * /tmp/delete_route_<key>.todo file holding the network, on 27.1 a network claimed, which syncRoutes() deletes
-     * when no configured route has it
+     * when no configured route has it.
+     * REMOVE WITH 26.7: the first alternative goes; the StaticRoute.php one stays, as a plain item (a 'path' and its 'texts').
      */
     'route_todo' => ['any' => [
         [['path' => WGCT_CORE_ROUTING_SCRIPT,
@@ -139,7 +140,9 @@ const WGCT_CORE_COPIES = [
     'watcher_signal' => [
         'path' => WGCT_CORE_DPINGER_INC, 'texts' => ["killbypid('/var/run/gateway_watcher.pid', 'HUP');"],
     ],
-    /* the status read itself, which 27.1 moved out of dpinger.inc: there both the delegation and the line count */
+    /* the status read itself, which 27.1 moved out of dpinger.inc: there both the delegation and the line count.
+     * REMOVE WITH 26.7: the first alternative goes; the second stays, as two plain items. With route_todo's gone too, so does
+     * 'any' in wgct_core_copy_drift(). */
     'watcher_status' => ['any' => [
         [['path' => WGCT_CORE_DPINGER_INC, 'texts' => [WGCT_CORE_STATUS_LINE]]],
         [['path' => WGCT_CORE_DPINGER_INC, 'texts' => ['return (new OPNsense\System\StaticRoute())->getMonitorStatus();']],
@@ -197,6 +200,10 @@ const WGCT_CORE_FIXES = [
 const WGCT_WATCHER_CACHE_FILE = '/tmp/gateways.status';
 const WGCT_WATCHER_CONFIRM_MS = 15000;
 const WGCT_WATCHER_POLL_MS = 250;
+/* a restarted watcher reads nothing for 10 s, then needs two rounds a second apart before its record is whole; then the
+ * gateway lock is kept a moment more, so core drops the alarm the second round raises for every gateway */
+const WGCT_WATCHER_RESTART_MS = 20000;
+const WGCT_WATCHER_ALARM_MS = 2000;
 /* ModelRelationField's private option caches, which wgct_reset_field_caches() clears by reflection */
 const WGCT_RELATION_STATICS = ['internalCacheModelStruct', 'internalCacheOptionList'];
 /* as long as the replay action's `flock -w 120` waits */
@@ -821,6 +828,8 @@ function wgct_route_todo_key(string $gatewayUuid, string $ip): string {
 }
 
 /**
+ * REMOVE WITH 26.7: this function goes, and wgct_write_route_todos() calls StaticRoute::claim() itself.
+ *
  * @return ?callable core's StaticRoute::claim(string $network), null on a core without it (26.7)
  */
 function wgct_core_route_claim(): ?callable {
@@ -833,6 +842,9 @@ function wgct_core_route_claim(): ?callable {
  * `interface routes configure` consumes: the network claimed where core has claim() (27.1), else a
  * /tmp/delete_route_<uuid>.todo file. Core finds a claimed network among the installed routes by its text, which
  * always has a prefix length, so one without it is refused rather than silently kept.
+ *
+ * REMOVE WITH 26.7: the files go, from the first return on, with wgct_route_todo_key(); the check of the prefix length and the
+ * claims stay.
  *
  * @param array<string, string> $todos route uuid => network
  * @param callable|null         $claim (string $network): void; null for this core's, wgct_core_route_claim()
@@ -1291,19 +1303,25 @@ function wgct_watcher_cache(string $path = WGCT_WATCHER_CACHE_FILE): array {
  *    the change once it has re-read the configuration.
  *  - absent: the monitored gateways no dpinger answers for: nothing can show the change, and only core's full
  *    routing reconfigure starts their monitor again.
- * A gateway whose monitoring is off, or whose monitor is silent (just started, or its sends fail, as on a link
- * that is down), is in neither: the watcher records no status for it, and core reads its flag from the
- * configuration.
+ *  - nodata: the gateways forced down that have no reading: no dpinger answers, it is silent (just started, or its
+ *    sends fail, as on a link that is down), or monitoring is off. The watcher skips these and keeps what it last
+ *    recorded, and core takes that record over the saved flag (wgct_watcher_forget()).
+ * A gateway whose monitoring is off, or whose monitor is silent, is in neither wait nor absent: the watcher has
+ * nothing to show for it.
  *
  * @param array<string, bool>   $changes  gateway name => the force_down saved
  * @param array<string, array>  $gateways wgct_collect_config()'s gateway rows
  * @param array<string, string> $states   gateway name => wgct_monitor_state(), of the changed gateways
- * @return array{wait: array<string, bool>, absent: list<string>}
+ * @return array{wait: array<string, bool>, absent: list<string>, nodata: list<string>}
  */
 function wgct_watcher_plan(array $changes, array $gateways, array $states): array {
     $wait = [];
     $absent = [];
+    $nodata = [];
     foreach ($changes as $name => $down) {
+        if ($down && ($states[$name] ?? 'absent') !== 'data') {
+            $nodata[] = (string)$name;
+        }
         if (!empty($gateways[$name]['monitor_disable'])) {
             continue;
         }
@@ -1314,7 +1332,66 @@ function wgct_watcher_plan(array $changes, array $gateways, array $states): arra
             $absent[] = (string)$name;
         }
     }
-    return ['wait' => $wait, 'absent' => $absent];
+    return ['wait' => $wait, 'absent' => $absent, 'nodata' => $nodata];
+}
+
+/**
+ * The gateways of $held the watcher still has as up. Pure.
+ *
+ * @param list<string>          $held gateways forced down
+ * @param array<string, string> $seen wgct_watcher_cache()
+ * @return list<string>
+ */
+function wgct_watcher_up(array $held, array $seen): array {
+    return array_values(array_filter($held, fn (string $n): bool => isset($seen[$n]) && !str_contains($seen[$n], 'down')));
+}
+
+/**
+ * Make core's gateway watcher forget what it last recorded for a gateway forced down that has no reading. For such a
+ * gateway return_gateways_status() answers the watcher's record, not the saved flag, so one whose monitor went before it
+ * read any loss stays up to the gateway groups, and their rules keep sending new connections to it. Nothing but a
+ * restart clears a record, so the watcher, and no monitor, is restarted through core's own service action; without a
+ * record core reads the flag.
+ *
+ * The caller holds the gateway lock, and it is kept until the new record is whole: the restarted watcher takes every
+ * gateway for down, then finds it up and raises one alarm for all of them, which must be dropped, as core's alarm hook
+ * may kill states of gateways that never changed. The caller's replay then applies what did.
+ *
+ * @param callable(string): string $configd runs a configd action and returns its reply
+ * @param callable(string, int): void $log a line and its syslog priority
+ * @param callable(): array<string, string> $cache wgct_watcher_cache()
+ * @param callable(): ?array<string, string> $status wgct_gateway_status()
+ * @param callable(): void $pause waits WGCT_WATCHER_POLL_MS
+ * @param list<string> $held the gateways that may have such a record; nothing is done when none has
+ */
+function wgct_watcher_forget(callable $configd, callable $log, callable $cache, callable $status, callable $pause, array $held): void {
+    $up = $held === [] ? [] : wgct_watcher_up($held, $cache());
+    if ($up === []) {
+        return;
+    }
+    $names = implode(',', $up);
+    $log("core's gateway watcher still has {$names} as up: it is restarted, so the gateway groups leave {$names}", LOG_NOTICE);
+    $configd('service restart dpinger :watcher:');
+    for ($i = 0; ; $i++) {
+        $seen = $cache();
+        if ($seen !== [] && wgct_watcher_up($up, $seen) === []) {
+            /* its first round has every gateway it can read as down, whatever core reads */
+            $first = array_filter($status() ?? [], fn (string $st, string $n): bool
+                => ($seen[$n] ?? '') === 'down' && !str_contains($st, 'down'), ARRAY_FILTER_USE_BOTH);
+            if ($first === []) {
+                break;
+            }
+        }
+        if ($i >= intdiv(WGCT_WATCHER_RESTART_MS, WGCT_WATCHER_POLL_MS)) {
+            $log("core's gateway watcher did not record every gateway within " . intdiv(WGCT_WATCHER_RESTART_MS, 1000)
+                . " s of its restart: the gateway groups may keep {$names}", LOG_WARNING);
+            break;
+        }
+        $pause();
+    }
+    for ($i = 0; $i < intdiv(WGCT_WATCHER_ALARM_MS, WGCT_WATCHER_POLL_MS); $i++) {
+        $pause();
+    }
 }
 
 /**
@@ -1343,21 +1420,26 @@ function wgct_watcher_pending(array $changes, array $seen): array {
  * the filter once the lock is released. Core's full "interface routes configure", which restarts every monitor
  * and starts the watcher, runs instead, with one line at notice saying why, when the watcher cannot be told (it is
  * not running, or core's code is no longer what the plugin pins), when it does not show the change in time, or when
- * a changed gateway has no running monitor ($plan's absent). A full reconfigure that does not answer OK is logged as
+ * a changed gateway has no running monitor ($plan's absent). Before either ends, a gateway forced down that the
+ * watcher cannot show is cleared from its record (wgct_watcher_forget()): before the full reconfigure, because that
+ * restarts every monitor, and a watcher started after it would have no record for any of them. A full reconfigure that does not answer OK is logged as
  * a warning naming its reply and the changed gateways; nothing repeats it, and the alarm replay that follows applies
  * routing and the filter from the saved flag.
  *
  * @param callable(string): string $configd runs a configd action and returns its reply
  * @param callable(string, int): void $log a line and its syslog priority
  * @param ?string $drift wgct_watcher_reload_drift()
- * @param array{wait: array<string, bool>, absent: list<string>} $plan wgct_watcher_plan()
+ * @param array{wait: array<string, bool>, absent: list<string>, nodata: list<string>} $plan wgct_watcher_plan()
  * @param callable(): array<string, string> $cache wgct_watcher_cache()
+ * @param callable(): ?array<string, string> $status wgct_gateway_status()
  * @param callable(): void $pause waits WGCT_WATCHER_POLL_MS
  * @param list<string> $changed every gateway whose force_down the save changed
  * @return string 'watcher' or 'configure', the step that ran; 'failed' when the full reconfigure did not answer OK
  */
 function wgct_force_down_resync(callable $configd, callable $log, ?string $drift, array $plan, callable $cache,
-    callable $pause, array $changed): string {
+    callable $status, callable $pause, array $changed): string {
+    $why = null;
+    $unshown = $plan['nodata'];
     if ($drift !== null) {
         $why = "core changed what the watcher reload relies on ({$drift})";
     } elseif ($plan['absent'] !== []) {
@@ -1368,19 +1450,23 @@ function wgct_force_down_resync(callable $configd, callable $log, ?string $drift
             $tries = intdiv(WGCT_WATCHER_CONFIRM_MS, WGCT_WATCHER_POLL_MS);
             for ($i = 0; ; $i++) {
                 $pending = wgct_watcher_pending($plan['wait'], $cache());
-                if ($pending === []) {
-                    return 'watcher';
-                }
-                if ($i >= $tries) {
+                if ($pending === [] || $i >= $tries) {
                     break;
                 }
                 $pause();
             }
-            $why = 'the gateway watcher did not show ' . implode(',', $pending) . ' as saved within '
-                . intdiv(WGCT_WATCHER_CONFIRM_MS, 1000) . ' s';
+            if ($pending !== []) {
+                $why = 'the gateway watcher did not show ' . implode(',', $pending) . ' as saved within '
+                    . intdiv(WGCT_WATCHER_CONFIRM_MS, 1000) . ' s';
+                $unshown = array_merge($unshown, array_filter($pending, fn (string $n): bool => $plan['wait'][$n]));
+            }
         } else {
             $why = 'gateway watcher not reloaded (' . ($reply === '' ? 'no reply' : $reply) . ')';
         }
+    }
+    wgct_watcher_forget($configd, $log, $cache, $status, $pause, $unshown);
+    if ($why === null) {
+        return 'watcher';
     }
     $log("{$why}: full routing reconfigure instead", LOG_NOTICE);
     $reply = trim($configd('interface routes configure'));
@@ -1822,7 +1908,7 @@ function wgct_apply_selftest(): int {
      * cannot be told or does not show the change */
     /* $resync(...): the step, the configd actions run, the lines logged as [priority, line] and the number of waits.
      * A line logged without a priority is recorded with -1, which no expected line carries. */
-    $resync = function (array $replies, ?string $pinDrift, array $changes, array $caches, array $absent = []): array {
+    $resync = function (array $replies, ?string $pinDrift, array $changes, array $caches, array $absent = [], array $nodata = []): array {
         $ran = [];
         $lines = [];
         $pauses = 0;
@@ -1832,11 +1918,11 @@ function wgct_apply_selftest(): int {
             return $replies[$action] ?? '';
         }, function (string $line, int $priority = -1) use (&$lines): void {
             $lines[] = [$priority, $line];
-        }, $pinDrift, ['wait' => $changes, 'absent' => $absent], function () use (&$reads, $caches): array {
+        }, $pinDrift, ['wait' => $changes, 'absent' => $absent, 'nodata' => $nodata], function () use (&$reads, $caches): array {
             $seen = $caches[min($reads, count($caches) - 1)];
             $reads++;
             return $seen;
-        }, function () use (&$pauses): void {
+        }, fn (): array => ['WAN_A' => 'none', 'tun_a' => 'force_down'], function () use (&$pauses): void {
             $pauses++;
         }, array_merge(array_map('strval', array_keys($changes)), $absent));
         return [$step, $ran, $lines, $pauses];
@@ -1859,8 +1945,9 @@ function wgct_apply_selftest(): int {
         . 'monitor (its sends fail, as on a link that is down) is not; one no dpinger answers for is absent',
         wgct_watcher_plan(['tun_a' => true, 'tun_a-ipv6' => true, 'tun_b' => false, 'tun_c' => true, 'gone' => false], $rows,
             ['tun_a' => 'data', 'tun_a-ipv6' => 'absent', 'tun_b' => 'silent', 'tun_c' => 'absent'])
-            === ['wait' => ['tun_a' => true], 'absent' => ['tun_c', 'gone']]
-        && wgct_watcher_plan(['tun_a' => true], $rows, []) === ['wait' => [], 'absent' => ['tun_a']]
+            === ['wait' => ['tun_a' => true], 'absent' => ['tun_c', 'gone'], 'nodata' => ['tun_a-ipv6', 'tun_c']]
+        && wgct_watcher_plan(['tun_a' => true], $rows, []) === ['wait' => [], 'absent' => ['tun_a'], 'nodata' => ['tun_a']]
+        && wgct_watcher_plan(['tun_a' => true], $rows, ['tun_a' => 'silent']) === ['wait' => [], 'absent' => [], 'nodata' => ['tun_a']]
         && wgct_monitor_state("tun_a 21345 1022 0\n") === 'data' && wgct_monitor_state("tun_a 0 0 100\n") === 'data'
         && wgct_monitor_state("tun_a 0 0 0\n") === 'silent' && wgct_monitor_state(null) === 'absent');
     wgct_check($t, 'force_down resync: with nothing to wait for (a silent monitor, monitoring off) the save is in step as soon '
@@ -1870,7 +1957,36 @@ function wgct_apply_selftest(): int {
         . 'notice, the watcher never signalled or waited for',
         $resync($okReply, null, $hold, [$shown], ['tun_c', 'tun_d']) === ['configure', ['interface routes configure'],
             [[LOG_NOTICE, 'tun_c,tun_d has no running monitor: full routing reconfigure instead']], 0]);
+    /* the record still has the held gateway as up, its monitor gone before it read any loss: core takes the record over the
+     * saved flag, so the gateway groups would keep the gateway until the watcher is restarted. The records: before the
+     * restart (the wait's, the look at it), the old file once more, none yet, the first round ("down"), the second */
+    $up = ['WAN_A' => 'none', 'tun_a' => 'none'];
+    $rounds = [$up, $up, $up, [], ['WAN_A' => 'down'], ['WAN_A' => 'none']];
+    $restart = 'service restart dpinger :watcher:';
+    $restarted = [LOG_NOTICE, "core's gateway watcher still has tun_a as up: it is restarted, so the gateway groups leave tun_a"];
+    $kept = intdiv(WGCT_WATCHER_ALARM_MS, WGCT_WATCHER_POLL_MS);
+    wgct_check($t, 'force_down resync: a hold of a gateway with a silent monitor that the watcher has as up: the watcher is restarted '
+        . 'and waited for until it has read every gateway twice, and a moment more, so core drops the alarm the restart raises',
+        WGCT_WATCHER_ALARM_MS === 2000
+        && $resync($okReply, null, [], $rounds, [], ['tun_a']) === ['watcher', ['wgclienttunnels watcher_reload', $restart], [$restarted], 3 + $kept]
+        && $resync($okReply, null, [], [$stale], [], ['tun_a']) === ['watcher', ['wgclienttunnels watcher_reload'], [], 0]);
+    wgct_check($t, 'force_down resync: one no dpinger answers for: the watcher is restarted before the full reconfigure, which restarts '
+        . 'every monitor, so the other gateways are in its record by then',
+        $resync($okReply, null, [], array_slice($rounds, 1), ['tun_a'], ['tun_a']) === ['configure', [$restart, 'interface routes configure'],
+            [$restarted, [LOG_NOTICE, 'tun_a has no running monitor: full routing reconfigure instead']], 3 + $kept]);
+    $slow = intdiv(WGCT_WATCHER_RESTART_MS, WGCT_WATCHER_POLL_MS);
+    wgct_check($t, 'force_down resync: a watcher that does not come back within 20 s of its restart is one warning, and the hold goes on',
+        WGCT_WATCHER_RESTART_MS === 20000
+        && $resync($okReply, null, [], [$up], [], ['tun_a']) === ['watcher', ['wgclienttunnels watcher_reload', $restart], [$restarted,
+            [LOG_WARNING, "core's gateway watcher did not record every gateway within 20 s of its restart: the gateway groups may keep tun_a"]],
+            $slow + $kept]);
     $tries = intdiv(WGCT_WATCHER_CONFIRM_MS, WGCT_WATCHER_POLL_MS);
+    wgct_check($t, 'force_down resync: a hold the watcher never showed, its monitor gone meanwhile: the same, before the full '
+        . 'reconfigure; a release never',
+        $resync($okReply, null, $hold, array_merge(array_fill(0, $tries + 2, $up), [['WAN_A' => 'none']]))[1]
+            === ['wgclienttunnels watcher_reload', $restart, 'interface routes configure']
+        && $resync($okReply, null, ['tun_a' => false], [['tun_a' => 'force_down']])[1]
+            === ['wgclienttunnels watcher_reload', 'interface routes configure']);
     wgct_check($t, 'force_down resync: a record that never shows the change (a stalled watcher, a gateway with no monitor data): '
         . 'the full reconfigure after 15 s of looking, naming the gateway at notice',
         WGCT_WATCHER_CONFIRM_MS === 15000 && WGCT_WATCHER_POLL_MS === 250
@@ -1937,6 +2053,7 @@ function wgct_apply_selftest(): int {
         unset($files);
         return wgct_watcher_reload_drift(['watcher_status' => $entry] + WGCT_CORE_COPIES);
     };
+    /* REMOVE WITH 26.7: the case of the core that reads the flag in dpinger.inc goes */
     $reads = "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,\n";
     $delegates = "return (new OPNsense\\System\\StaticRoute())->getMonitorStatus();\n";
     wgct_check($t, 'force_down resync: a core that reads the flag in dpinger.inc (26.7), or delegates to a StaticRoute.php that does (27.1), has no watcher drift',

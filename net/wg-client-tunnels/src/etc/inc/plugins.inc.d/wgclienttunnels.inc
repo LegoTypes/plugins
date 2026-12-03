@@ -199,6 +199,8 @@ function wgclienttunnels_register($fw, array $rules): void
  * Register what a footprint holds. One from 3.14 or older names the anchor that
  * holds its MSS clamp: pf keeps a named anchor's rules across a load of the main
  * ruleset, so they are in force as long as the ruleset calls them.
+ * REMOVE WITH 3.14 UPGRADES: the anchor goes, and so does this function:
+ * its caller registers the footprint's rules.
  *
  * @param \OPNsense\Firewall\Plugin $fw
  * @param array                     $record wgclienttunnels_read_footprint()
@@ -338,6 +340,7 @@ function wgclienttunnels_footprint_rule(mixed $rule, bool $clamp): bool
  * matching ^[a-z_]+$, 'mss' a list of strings, and block rules only. A footprint
  * of any other shape is never registered in part. The single reader: render.php
  * and freshness.php call it too.
+ * REMOVE WITH 3.14 UPGRADES: the older shape goes ($legacy).
  *
  * @param string $path
  * @return array|null
