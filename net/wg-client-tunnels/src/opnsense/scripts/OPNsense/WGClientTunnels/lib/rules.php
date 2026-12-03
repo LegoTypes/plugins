@@ -45,6 +45,12 @@ const WGCT_RULE_TYPES = ['wan_pins', 'inner_source'];
 /* the words a page or the CLI sets a type to */
 const WGCT_RULE_WORDS = ['block', 'log', 'off'];
 
+/* a request's word for a type that stays as it is stored; it is no word of a choice (wgct_rule_with()) */
+const WGCT_RULE_KEEP = 'keep';
+
+/* the rule types as the settings page labels their options */
+const WGCT_RULE_LABELS = ['wan_pins' => 'WAN pins', 'inner_source' => 'Only NATed traffic into tunnels'];
+
 /**
  * The choice of a tunnel nothing was set for: every rule on. Pure.
  *
@@ -75,6 +81,63 @@ function wgct_rule_with(array $choice, string $type, string $word): array {
         default => throw new \InvalidArgumentException("unknown rule word {$word}"),
     };
     return $choice;
+}
+
+/**
+ * A choice with the words of a request: keep, and a type without a word, leave the type as it is. Pure.
+ *
+ * @param array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}} $choice
+ * @param array<string, string> $words rule type => one of WGCT_RULE_WORDS or WGCT_RULE_KEEP
+ * @return array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}
+ * @throws \InvalidArgumentException for a type or word that is not one
+ */
+function wgct_rule_with_words(array $choice, array $words): array {
+    foreach ($words as $type => $word) {
+        if ($word !== WGCT_RULE_KEEP) {
+            $choice = wgct_rule_with($choice, (string)$type, $word);
+        }
+    }
+    return $choice;
+}
+
+/**
+ * The words of the API's rules[wan_pins] and rules[inner_source] fields, both always, so that no parameter of the configd
+ * action is left out. Pure.
+ *
+ * @param mixed  $raw    the posted field -- a form boundary, hence mixed; null when absent
+ * @param string $absent the word for a type that is not posted: WGCT_RULE_KEEP or one of WGCT_RULE_WORDS
+ * @return array{words: array<string, string>, error: ?string} words by rule type, in WGCT_RULE_TYPES order, none with an
+ *         error
+ */
+function wgct_rule_request(mixed $raw, string $absent): array {
+    $words = array_fill_keys(WGCT_RULE_TYPES, $absent);
+    $valid = $raw === null || is_array($raw);
+    foreach (is_array($raw) ? $raw : [] as $type => $word) {
+        if (isset($words[$type]) && in_array($word, WGCT_RULE_WORDS, true)) {
+            $words[$type] = $word;
+        } else {
+            $valid = false;
+        }
+    }
+    return $valid ? ['words' => $words, 'error' => null]
+        : ['words' => [], 'error' => 'rules takes wan_pins and inner_source, each ' . wgct_rule_word_list(WGCT_RULE_WORDS)];
+}
+
+/**
+ * @param list<string> $words at least two
+ * @return string the words as a sentence lists them, "block, log or off". Pure.
+ */
+function wgct_rule_word_list(array $words): string {
+    return implode(', ', array_slice($words, 0, -1)) . ' or ' . $words[count($words) - 1];
+}
+
+/**
+ * A type's two boxes as a change list says them. Enabled decides nothing while Create is off, but it is kept. Pure.
+ *
+ * @param array{create: bool, enabled: bool} $typeChoice the tunnel's choice for the type
+ */
+function wgct_rule_boxes_text(array $typeChoice): string {
+    return 'Create ' . ($typeChoice['create'] ? 'on' : 'off') . ', Enabled ' . ($typeChoice['enabled'] ? 'on' : 'off');
 }
 
 /**
@@ -416,6 +479,32 @@ function wgct_rules_selftest(): int {
     $c = wgct_rule_with(wgct_rule_with(wgct_rule_default(), 'wan_pins', 'log'), 'wan_pins', 'off');
     wgct_check($t, 'rules: off keeps Enabled as it was', $c['wan_pins'] === ['create' => false, 'enabled' => false]
         && $c['inner_source'] === $on);
+    $logPins = wgct_rule_with(wgct_rule_default(), 'wan_pins', 'log');
+    wgct_check($t, 'rules: words set both types at once; keep, or a type that is not named, leaves the choice as it was',
+        wgct_rule_with_words($logPins, ['wan_pins' => 'keep', 'inner_source' => 'off']) === ['wan_pins' => $log, 'inner_source' => $off]
+        && wgct_rule_with_words($logPins, ['wan_pins' => 'block', 'inner_source' => 'log']) === ['wan_pins' => $on, 'inner_source' => $log]
+        && wgct_rule_with_words($logPins, []) === $logPins);
+    $refused = function (callable $case): bool {
+        try {
+            $case();
+            return false;
+        } catch (\InvalidArgumentException $e) {
+            return true;
+        }
+    };
+    wgct_check($t, 'rules: keep is no word of a choice, and an unknown word is refused',
+        !in_array('keep', WGCT_RULE_WORDS, true) && $refused(fn (): array => wgct_rule_with($logPins, 'wan_pins', 'keep'))
+        && $refused(fn (): array => wgct_rule_with_words($logPins, ['wan_pins' => 'maybe'])));
+    /* the words of the API's rules[...] field */
+    $req = fn (mixed $raw, string $absent): array => wgct_rule_request($raw, $absent);
+    wgct_check($t, 'rules request: a type that is not posted gets the word for an absent one, so both words always go on',
+        $req(['wan_pins' => 'log'], 'keep') === ['words' => ['wan_pins' => 'log', 'inner_source' => 'keep'], 'error' => null]
+        && $req(['inner_source' => 'off'], 'block') === ['words' => ['wan_pins' => 'block', 'inner_source' => 'off'], 'error' => null]
+        && $req(null, 'block')['words'] === ['wan_pins' => 'block', 'inner_source' => 'block']);
+    wgct_check($t, 'rules request: a word outside the three (keep too), a value that is no word, an unknown type and a field that is no form => refused',
+        array_filter([['wan_pins' => 'maybe'], ['wan_pins' => 'keep'], ['wan_pins' => ''], ['wan_pins' => '--dry'], ['wan_pins' => "log\n"],
+            ['inner_source' => ['log']], ['inner_source' => true], ['inner_source' => null], ['mss_clamp' => 'log'], ['log'], 'log', 1, true, ''],
+            fn (mixed $raw): bool => $req($raw, 'keep')['error'] === null || $req($raw, 'keep')['words'] !== []) === []);
     wgct_check($t, 'rules: a tunnel without a stored choice blocks',
         wgct_rule_modes(['wan_pins' => $sw = ['option' => true, 'enabled' => true], 'inner_source' => $sw], [], ['i-a'])
         === ['i-a' => ['wan_pins' => 'block', 'inner_source' => 'block']]);

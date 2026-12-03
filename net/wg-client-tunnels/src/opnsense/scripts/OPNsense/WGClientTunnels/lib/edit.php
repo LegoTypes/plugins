@@ -901,7 +901,8 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap, ?str
         if ($after['on']['unloaded'][$family]) {
             $unloaded = true;
         } else {
-            $c[] = wgct_nat_missing_warning("no {$familyLabel} outbound NAT is left on {$opt}", $after['on']['behind'][$family], $core['nat_mode']);
+            $c[] = wgct_nat_missing_warning("no {$familyLabel} outbound NAT is left on {$opt}", $after['on']['behind'][$family], $core['nat_mode'],
+                wgct_snapshot_modes($snap, $uuid)['inner_source'] === 'block');
         }
     }
     if ($unloaded) {
@@ -1102,6 +1103,15 @@ function wgct_edit_selftest(): int {
     $p = $plan(['nat' => ['inet' => [], 'inet6' => ['opt3']]] + $keepA);
     wgct_check($t, 'edit: the last IPv4 source unticked => both rules deleted, with a nat-missing warning',
         $p['nat']['delete'] === ['s-a1', 's-a2'] && $has($p['changes'], 'WARNING nat-missing: no IPv4'));
+    $drops = '; the inner-source block drops everything a LAN sends into this tunnel';
+    $logs = $snap;
+    $logs['rule_choices']['i-a'] = wgct_rule_with_words(wgct_rule_default(), ['inner_source' => 'log']);
+    $off = $snap;
+    $off['rule_switches']['inner_source']['option'] = false;
+    $last = ['nat' => ['inet' => [], 'inet6' => ['opt3']]] + $keepA;
+    wgct_check($t, 'edit: the nat-missing warning says that the NAT-only rule drops the traffic only where the rule blocks',
+        $has($p['changes'], $drops) && array_filter([$plan($last, null, $logs), $plan($last, null, $off)],
+            fn (array $q): bool => !$has($q['changes'], 'WARNING nat-missing: no IPv4') || $has($q['changes'], $drops)) === []);
     $p = $plan(['nat' => ['inet' => [], 'inet6' => []]] + $keepA, null, $other);
     wgct_check($t, 'edit: every source unticked => the plain Source NAT rules go, no legacy or automatic one, and those still cover both families',
         $p['errors'] === [] && $p['nat'] === ['add' => [], 'delete' => ['s-a1', 's-a2', 's-a3']] && !$has($p['changes'], 'WARNING'));

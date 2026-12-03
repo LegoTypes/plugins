@@ -37,7 +37,7 @@
  *
  * It also guards who may ask configd: nothing in the filter hook's and freshness's library chain runs a configd action,
  * and core's automatic outbound NAT rules are asked for only by the functions of READS_AUTOMATIC_NAT, in a writer before
- * its commit takes the config lock. So neither the health mirror nor the prime asks for them.
+ * its commit takes the config lock or its action the gateway lock. So neither the health mirror nor the prime asks for them.
  *
  * Known limits: a foreach whose header is split across lines binds no variable, and the brace counter does not skip
  * braces inside strings or comments.
@@ -63,6 +63,8 @@ const READS_AUTOMATIC_NAT = [
     ['scripts', 'lib/view.php', 'wgct_tunnel_view'],
     ['scripts', 'lib/writer.php', 'wgct_edit_prepare'],
     ['scripts', 'lib/writer.php', 'wgct_adopt_commit'],
+    ['scripts', 'lib/writer.php', 'wgct_rules_commit'],
+    ['scripts', 'lib/writer.php', 'wgct_rebind_action'],
     ['mvc', 'app/controllers/OPNsense/WGClientTunnels/Api/TunnelsController.php', 'editFormAction'],
 ];
 
@@ -185,8 +187,9 @@ $late = [];
 foreach (READS_AUTOMATIC_NAT as [$dir, $rel, $name]) {
     $body = reads_body(reads_code("{$dirs[$dir]}/$rel"), $name)[1] ?? '';
     $at = preg_match($call, $body, $m, PREG_OFFSET_CAPTURE) === 1 ? $m[0][1] : null;
-    $commit = strpos($body, 'wgct_action_commit(');
-    if ($at === null || ($commit !== false && $commit < $at)) {
+    /* wgct_action_commit() takes the config lock, wgct_routing_action() the gateway lock */
+    $locks = array_filter([strpos($body, 'wgct_action_commit('), strpos($body, 'wgct_routing_action(')], 'is_int');
+    if ($at === null || ($locks !== [] && min($locks) < $at)) {
         $late[] = $name;
     }
     $allowed += (int)preg_match_all($call, $body);

@@ -583,6 +583,75 @@ function wgct_settle_after_apply(array $result, ?string $outcome, ?array $seen, 
 }
 
 /**
+ * The end of a saved action's apply: its failed steps are named, with the advice, and what it completed is settled. Nothing
+ * here throws once the steps have run, so the result that names them is never lost.
+ *
+ * @param array                                        $result wgct_result() of a saved action, with its steps run
+ * @param array{at: int, mode: string, mark: int}|null $seen   the pending record just before the apply's first step
+ * @param string                                       $advice what to do after a failed step
+ * @param (callable(string, string, ?array): void)|null $settle default wgct_settle_apply_pending()
+ * @return array $result, with errors['apply'] for a failed step and errors['pending'] for a failed settle
+ */
+function wgct_apply_result(array $result, ?array $seen, string $advice, ?callable $settle = null): array {
+    $settle ??= wgct_settle_apply_pending(...);
+    $failed = wgct_failed_steps($result['apply']);
+    if ($failed !== []) {
+        $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed) . "; {$advice}";
+    }
+    $outcome = wgct_pending_outcome($result['steps'], $failed, $result['uuid']);
+    return wgct_settle_after_apply($result, $outcome, $seen, fn () => $settle($result['uuid'], (string)$outcome, $seen));
+}
+
+/**
+ * A result with the tunnel's rule rows. Once something is saved, a failure to read them is noted in errors['rules'], so it
+ * takes neither the result with it nor reads as a failed save. A refused action gets none.
+ *
+ * @param array                   $result wgct_result()
+ * @param callable(): list<array> $rows   the rows (wgct_rule_rows())
+ * @return array $result with its rules
+ * @throws \Throwable what $rows throws, when nothing is saved
+ */
+function wgct_with_rule_rows(array $result, callable $rows): array {
+    if (!$result['ok']) {
+        return $result;
+    }
+    try {
+        $result['rules'] = $rows();
+    } catch (\Throwable $e) {
+        if (!$result['saved']) {
+            throw $e;
+        }
+        $result['errors']['rules'] = 'saved, but the state of its firewall rules could not be read (' . $e->getMessage() . ')';
+    }
+    return $result;
+}
+
+/**
+ * What a save of rule choices says when pf does not hold what it asked for after the filter reload. Only the types the save
+ * changed count: another one may have been waiting before. Freshness asks for the next reload, but not for a leftover rule
+ * while the plugin has no rule of its own (wgct_freshness_plan()), and no reload loads a rule while packet filtering is
+ * off. Pure.
+ *
+ * @param list<array{type: string, state: string}> $rows wgct_rule_rows(), read after the reload
+ * @param list<string>      $types    the rule types the save changed
+ * @param list<string>|null $pfLines  the pf listing the rows were made from (wgct_pf_rule_lines())
+ * @param bool              $repaired the plugin wants at least one rule in pf (wgct_enforces()), so freshness asks for a
+ *                                    reload until pf holds what it should
+ * @return ?string null when pf holds it
+ */
+function wgct_rules_unloaded(array $rows, array $types, ?array $pfLines, bool $repaired): ?string {
+    $pending = array_filter($rows, fn (array $row): bool => $row['state'] === 'pending' && in_array($row['type'], $types, true));
+    return match (true) {
+        $pending === [] => null,
+        $pfLines === null => 'saved, but pf could not be read, so it is not known whether the new rules are loaded; show the rules again to see',
+        $pfLines === [] => 'saved, but packet filtering is turned off (Firewall: Settings: Advanced), so no rule is loaded until it is on',
+        $repaired => 'saved, but pf does not hold the new rules yet; the plugin asks for another reload by itself',
+        default => 'saved, but pf still holds a rule that should be gone; use Apply on Firewall: Rules, as the plugin has no rule'
+            . ' left for which it would ask for a reload',
+    };
+}
+
+/**
  * The advice appended to a failure that may have happened after a save
  * (lib/cli.php and the API's Create). Only Create and Apply leave a tunnel
  * whose apply `tunnel.php apply` completes; for the other writers the list
@@ -602,7 +671,7 @@ function wgct_failure_footer(string $cmd, string $uuid): string {
         'apply' => "The tunnel's apply is incomplete: run {$apply} again and check `tunnel.php status`.",
         'edit' => 'If this happened after the save, the change is in config and its apply may be incomplete: '
             . "run {$apply}{$which} (it runs the apply the change still needs) and check `tunnel.php status`.",
-        'remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel' => 'If this happened after the save, the change is in config '
+        'remove', 'rebind', 'adopt', 'rules', 'stop-managing', 'ensure-sentinel' => 'If this happened after the save, the change is in config '
             . 'and its apply may be incomplete: check `tunnel.php status` and `tunnel.php list` for what is left.',
         default => '',
     };
@@ -1145,12 +1214,7 @@ function wgct_routing_action(callable $commit, bool $dry, string $advice = WGCT_
     if (!$result['ok'] || !$result['saved']) {
         return $result;
     }
-    $failed = wgct_failed_steps($result['apply']);
-    if ($failed !== []) {
-        $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed) . "; {$advice}";
-    }
-    $outcome = wgct_pending_outcome($result['steps'], $failed, $result['uuid']);
-    return wgct_settle_after_apply($result, $outcome, $seen, fn () => wgct_settle_apply_pending($result['uuid'], (string)$outcome, $seen));
+    return wgct_apply_result($result, $seen, $advice);
 }
 
 /**
@@ -1170,7 +1234,7 @@ function wgct_config_action(callable $commit, bool $dry): array {
 }
 
 /**
- * A write whose apply is a filter reload alone (an Edit of the NAT sources):
+ * A write whose apply is a filter reload alone (an Edit of the NAT sources, the rule choices):
  * no gateway lock, then the reconcile. Anything but a filter
  * reload in its steps is a bug upstream: it is not run, and the change stays
  * apply-pending.
@@ -1191,16 +1255,7 @@ function wgct_filter_action(callable $commit): array {
     $seen = $result['uuid'] !== '' ? wgct_apply_pending_record($result['uuid']) : null;
     $result['apply'] = wgct_run_steps($result['steps']);
     $result['after'] = wgct_after_apply([], null);
-    $failed = wgct_failed_steps($result['apply']);
-    if ($failed !== []) {
-        $result['errors']['apply'] = 'saved, but these apply steps failed: ' . implode(', ', $failed)
-            . '; the reconcile repairs what it can and the findings show the rest';
-    }
-    $outcome = wgct_pending_outcome($result['steps'], $failed, $result['uuid']);
-    if ($result['uuid'] !== '' && $outcome !== null) {
-        wgct_settle_apply_pending($result['uuid'], $outcome, $seen);
-    }
-    return $result;
+    return wgct_apply_result($result, $seen, WGCT_APPLY_ADVICE);
 }
 
 /**
@@ -1856,6 +1911,49 @@ function wgct_apply_selftest(): int {
         $unsettled['saved'] === true && $unsettled['ok'] === true && str_contains($unsettled['errors']['pending'] ?? '', 'not created')
         && str_contains($unsettled['errors']['pending'] ?? '', 'Apply on its row')
         && str_contains(wgct_settle_after_apply($saved, 'forget', null, $throws)['errors']['pending'] ?? '', 'not created'));
+    $filtered = ['steps' => [['filter reload', []]], 'apply' => [['action' => 'filter reload', 'result' => 'OK']]] + $saved;
+    $ended = wgct_apply_result($filtered, $seenRec, WGCT_APPLY_ADVICE, $throws);
+    wgct_check($t, 'apply: the end of every saved action: a settle that fails is noted beside the steps it ran, never thrown',
+        $ended['apply'] === $filtered['apply'] && $ended['saved'] === true && str_contains($ended['errors']['pending'] ?? '', 'not created')
+        && !isset($ended['errors']['apply']));
+    $settledWith = [];
+    $recorder = function (string $uuid, string $outcome, ?array $seen) use (&$settledWith): void { $settledWith[] = [$uuid, $outcome, $seen]; };
+    $failedStep = wgct_apply_result(['apply' => [['action' => 'filter reload', 'result' => 'Execute error']]] + $filtered, $seenRec, WGCT_APPLY_ADVICE, $recorder);
+    wgct_check($t, 'apply: a failed step is named with the advice and settles nothing; a complete apply settles its mode against the record it began with',
+        ($failedStep['errors']['apply'] ?? '') === 'saved, but these apply steps failed: filter reload; ' . WGCT_APPLY_ADVICE && $settledWith === []
+        && wgct_apply_result($filtered, $seenRec, WGCT_APPLY_ADVICE, $recorder) === $filtered && $settledWith === [[$u1, 'filter', $seenRec]]);
+
+    /* what a save of the rule boxes says once the filter has been reloaded */
+    $inState = fn (string $pins, string $inner): array => [['type' => 'wan_pins', 'state' => $pins], ['type' => 'inner_source', 'state' => $inner]];
+    $says = fn (array $rows, array $types, ?array $pf, bool $repaired = true): ?string => wgct_rules_unloaded($rows, $types, $pf, $repaired);
+    $lines = ['block drop all'];
+    wgct_check($t, 'rules: a saved type pf does not hold after the reload => said, with the plugin\'s own next reload',
+        $says($inState('pending', 'log'), ['wan_pins'], $lines)
+            === 'saved, but pf does not hold the new rules yet; the plugin asks for another reload by itself');
+    wgct_check($t, 'rules: every saved type is as it should be => nothing said, also when the type the save did not touch is pending',
+        $says($inState('blocking', 'none'), ['wan_pins', 'inner_source'], $lines) === null && $says($inState('blocking', 'pending'), ['wan_pins'], $lines) === null
+        && $says($inState('pending', 'pending'), [], $lines) === null);
+    $left = $says($inState('pending', 'none'), ['wan_pins'], $lines, false);
+    wgct_check($t, 'rules: a rule that should be gone while the plugin has none of its own to ask a reload for => what to do, and no promise',
+        $left !== null && str_contains($left, 'Firewall: Rules') && !str_contains($left, 'by itself'));
+    $off = $says($inState('pending', 'pending'), ['wan_pins'], []);
+    wgct_check($t, 'rules: packet filtering turned off => said, as no reload can load a rule then', $off !== null && str_contains($off, 'packet filtering is turned off')
+        && !str_contains($off, 'by itself') && $says($inState('none', 'none'), ['wan_pins'], []) === null);
+    $unread = $says($inState('pending', 'pending'), ['inner_source'], null);
+    wgct_check($t, 'rules: pf could not be read => not known whether the rules are loaded, and no claim that they are not',
+        $unread !== null && str_contains($unread, 'could not be read') && !str_contains($unread, 'does not hold'));
+    wgct_check($t, 'rules: the rows join a result; a failure to read them after a save is noted and the result stays, before a save it fails the command',
+        wgct_with_rule_rows($saved, fn (): array => $inState('log', 'log'))['rules'] === $inState('log', 'log')
+        && wgct_with_rule_rows(['ok' => false] + $saved, $throws)['rules'] === []
+        && str_contains(wgct_with_rule_rows($saved, $throws)['errors']['rules'] ?? '', 'not created')
+        && (function () use ($saved, $throws): bool {
+            try {
+                wgct_with_rule_rows(['saved' => false] + $saved, $throws);
+                return false;
+            } catch (\RuntimeException $e) {
+                return true;
+            }
+        })());
     wgct_check($t, 'apply: what a failed drop or mark already said of the record is kept when the settle fails too',
         wgct_settle_after_apply($failedForget, 'filter', $seenRec, $throws)['errors'] === $failedForget['errors']);
     $noop = wgct_settle_after_apply($saved, null, $seenRec, $throws) === $saved && wgct_settle_after_apply($saved, 'filter', null, $throws) === $saved
