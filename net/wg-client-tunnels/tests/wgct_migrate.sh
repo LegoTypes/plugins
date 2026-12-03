@@ -263,8 +263,8 @@ switch ($argv[1]) {
 }
 PHPEOF
 
-# lists.php BEFORE AFTER: "same" when both lists match once `held` and the per-tunnel fields 3.8 adds (`pins`,
-# `pinned`) are set aside, then each `held`
+# lists.php BEFORE AFTER: "same" when both lists match once `held` and the per-tunnel fields added since (`pins` and
+# `pinned` by 3.8, `interface_enabled` by 3.15) are set aside, then each `held`
 cat > "$T/lists.php" <<'PHPEOF'
 <?php
 $a = json_decode((string)file_get_contents($argv[1]), true);
@@ -278,7 +278,7 @@ $hb = $b['held'] ?? null;
 unset($a['held'], $b['held']);
 $strip = function (array $list): array {
     foreach (array_keys($list['tunnels'] ?? []) as $i) {
-        unset($list['tunnels'][$i]['pins'], $list['tunnels'][$i]['pinned']);
+        unset($list['tunnels'][$i]['pins'], $list['tunnels'][$i]['pinned'], $list['tunnels'][$i]['interface_enabled']);
     }
     return $list;
 };
