@@ -54,6 +54,9 @@ const WGCT_CORE_ACTIONS_INTERFACE = '/usr/local/opnsense/service/conf/actions.d/
 const WGCT_CORE_ROUTING_SCRIPT = '/usr/local/etc/rc.routing_configure';
 /* 27.1's static route code; 26.7 has no such file */
 const WGCT_CORE_STATIC_ROUTE = '/usr/local/opnsense/mvc/app/library/OPNsense/System/StaticRoute.php';
+const WGCT_CORE_DPINGER_INC = '/usr/local/etc/inc/plugins.inc.d/dpinger.inc';
+/* the line by which core reads a gateway's force_down with its status, whichever file holds it */
+const WGCT_CORE_STATUS_LINE = "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,";
 const WGCT_CORE_PEER_MODEL = '/usr/local/opnsense/mvc/app/models/OPNsense/Wireguard/Client.xml';
 /*
  * Every core internal the plugin copies, with the texts in core's file that show core still does what the copy
@@ -85,7 +88,7 @@ const WGCT_CORE_COPIES = [
     'filter_frame' => ['path' => '/usr/local/etc/inc/filter.inc', 'texts' => ['function filter_configure_sync(']],
     /* the prime and wgct.sh read dpinger's socket, and wgct.sh its pid file, by path */
     'dpinger_socket' => [
-        'path' => '/usr/local/etc/inc/plugins.inc.d/dpinger.inc',
+        'path' => WGCT_CORE_DPINGER_INC,
         'texts' => ['"/var/run/dpinger_{$name}.sock"', '"/var/run/dpinger_{$name}.pid"'],
     ],
     /*
@@ -128,11 +131,22 @@ const WGCT_CORE_COPIES = [
         ],
     ],
     'watcher_signal' => [
-        'path' => '/usr/local/etc/inc/plugins.inc.d/dpinger.inc',
-        'texts' => [
-            "killbypid('/var/run/gateway_watcher.pid', 'HUP');",
-            "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,",
-        ],
+        'path' => WGCT_CORE_DPINGER_INC, 'texts' => ["killbypid('/var/run/gateway_watcher.pid', 'HUP');"],
+    ],
+    /* the status read itself, which 27.1 moved out of dpinger.inc: there both the delegation and the line count */
+    'watcher_status' => ['any' => [
+        [['path' => WGCT_CORE_DPINGER_INC, 'texts' => [WGCT_CORE_STATUS_LINE]]],
+        [['path' => WGCT_CORE_DPINGER_INC, 'texts' => ['return (new OPNsense\System\StaticRoute())->getMonitorStatus();']],
+         ['path' => WGCT_CORE_STATIC_ROUTE, 'texts' => [WGCT_CORE_STATUS_LINE]]],
+    ]],
+    /*
+     * The DNS servers are read raw from the system section, as core reads them here: a monitor address that is one
+     * (wgct_core_read_context()) and a gateway one leaves by (wgct_refs_from_tree()). Once core keeps them in a model
+     * (opnsense/core#11246) both checks would find nothing, without an error
+     */
+    'dns_servers' => [
+        'path' => '/usr/local/etc/inc/system.inc',
+        'texts' => ["\$dns = \$syscfg['dnsserver'][\$dnscounter - 1] ?? null;", '$gwkey = "dns{$dnscounter}gw";'],
     ],
     /*
      * wgct_peer_label_error() judges a peer label by core's peer-name mask. One text holds the name field's tag, its
@@ -1223,13 +1237,13 @@ function wgct_relation_cache_refusal(string $relationClass = \OPNsense\Base\Fiel
 }
 
 /**
- * The drift of the core code wgct_force_down_resync() relies on (the watcher_reload and watcher_signal items), null
- * when core matches.
+ * The drift of the core code wgct_force_down_resync() relies on (the watcher_reload, watcher_signal and
+ * watcher_status items), null when core matches.
  *
  * @param array<string, array> $copies WGCT_CORE_COPIES
  */
 function wgct_watcher_reload_drift(array $copies = WGCT_CORE_COPIES): ?string {
-    foreach (['watcher_reload', 'watcher_signal'] as $item) {
+    foreach (['watcher_reload', 'watcher_signal', 'watcher_status'] as $item) {
         $problem = wgct_core_copy_drift($copies[$item]);
         if ($problem !== null) {
             return "{$item}: {$problem}";
@@ -1742,7 +1756,7 @@ function wgct_apply_selftest(): int {
         wgct_core_copy_drift($either('three')) === null
         && wgct_core_copy_drift($either('four'))
             === "{$dir}/old cannot be read; nor the other form: {$dir}/new.b no longer holds \"four\"");
-    wgct_check($t, 'contract: core as of 26.7.7 has no drift', (wgct_core_contract()['drift'] ?? null) === []);
+    wgct_check($t, 'contract: this core has no drift', (wgct_core_contract()['drift'] ?? null) === []);
     /* $copy(path, search, replace): a copy of core's file at path with search replaced, by its path */
     $copies = 0;
     $copy = function (string $path, string $search, string $replace) use ($dir, &$copies): string {
@@ -1894,12 +1908,38 @@ function wgct_apply_selftest(): int {
         $read === ['WAN_A' => 'none', 'tun_a' => 'force_down', '7' => 'loss'] && $object === []
         && wgct_watcher_cache($cacheFile) === [] && wgct_watcher_cache("{$dir}/absent.status") === []
         && WGCT_WATCHER_CACHE_FILE === '/tmp/gateways.status');
-    $watcher = WGCT_CORE_COPIES['watcher_signal'];
-    $noHup = ['watcher_signal' => ['path' => $copy($watcher['path'], "'HUP'", "'TERM'")] + $watcher] + WGCT_CORE_COPIES;
+    $noHup = ['watcher_signal' => $with('watcher_signal', 0, $copy(WGCT_CORE_DPINGER_INC, "'HUP'", "'TERM'"))] + WGCT_CORE_COPIES;
     wgct_check($t, 'force_down resync: this core has no watcher drift; a core that signals its watcher otherwise has',
         wgct_watcher_reload_drift() === null
         && str_starts_with((string)wgct_watcher_reload_drift($noHup), 'watcher_signal: ')
         && str_ends_with((string)wgct_watcher_reload_drift($noHup), " no longer holds \"killbypid('/var/run/gateway_watcher.pid', 'HUP');\""));
+    /* $statusDrift(dpinger.inc's text, StaticRoute.php's or null when there is no such file): watcher drift of that core */
+    $statusDrift = function (string $inc, ?string $static) use ($dir, &$copies): ?string {
+        $copies++;
+        $paths = [WGCT_CORE_DPINGER_INC => "{$dir}/status.{$copies}.inc", WGCT_CORE_STATIC_ROUTE => "{$dir}/status.{$copies}.php"];
+        file_put_contents($paths[WGCT_CORE_DPINGER_INC], $inc);
+        if ($static !== null) {
+            file_put_contents($paths[WGCT_CORE_STATIC_ROUTE], $static);
+        }
+        $entry = WGCT_CORE_COPIES['watcher_status'];
+        foreach ($entry['any'] as &$files) {
+            foreach ($files as &$file) {
+                $file['path'] = $paths[$file['path']];
+            }
+            unset($file);
+        }
+        unset($files);
+        return wgct_watcher_reload_drift(['watcher_status' => $entry] + WGCT_CORE_COPIES);
+    };
+    $reads = "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,\n";
+    $delegates = "return (new OPNsense\\System\\StaticRoute())->getMonitorStatus();\n";
+    wgct_check($t, 'force_down resync: a core that reads the flag in dpinger.inc (26.7), or delegates to a StaticRoute.php that does (27.1), has no watcher drift',
+        $statusDrift($reads, null) === null && $statusDrift($delegates, $reads) === null);
+    wgct_check($t, 'force_down resync: a core whose StaticRoute.php no longer reads the flag, or is gone, has watcher drift, though dpinger.inc still delegates to it',
+        str_starts_with((string)$statusDrift($delegates, "'status' => \$gwstatus,\n"), 'watcher_status: ')
+        && str_starts_with((string)$statusDrift($delegates, null), 'watcher_status: '));
+    wgct_check($t, 'force_down resync: a core whose dpinger.inc neither reads the flag nor delegates has watcher drift',
+        str_starts_with((string)$statusDrift("\n", $reads), 'watcher_status: '));
     $actionsFile = (string)file_get_contents('/usr/local/opnsense/service/conf/actions.d/actions_wgclienttunnels.conf');
     $entry = (string)file_get_contents(dirname(__DIR__) . '/wgct.sh');
     wgct_check($t, 'force_down resync: the watcher_reload action is a script action of wgct.sh, which signals by pid file and command line together',
@@ -1920,6 +1960,7 @@ function wgct_apply_selftest(): int {
             : ['public static function claim($network)', 'public static function claims($network)'],
         'dpinger_socket' => ['"/var/run/dpinger_{$name}.sock"', '"/var/run/dpinger/{$name}.sock"'],
         'reply_escape' => ['htmlspecialchars($result, ENT_NOQUOTES)', 'htmlspecialchars($result, ENT_QUOTES)'],
+        'dns_servers' => ['$dns = $syscfg[\'dnsserver\'][$dnscounter - 1] ?? null;', '$dns = $servers[\'dnsserver\'][$dnscounter - 1] ?? null;'],
     ];
     foreach ($moved as $item => [$from, $to]) {
         $path = $copy($held($item)[1][0]['path'], $from, $to);
@@ -1964,8 +2005,10 @@ function wgct_apply_selftest(): int {
         && $relation('OPNsense\\Base\\FieldTypes\\NoSuchRelationField') === ['relation_cache: OPNsense\\Base\\FieldTypes\\NoSuchRelationField is missing']);
     $notes = fn (array $fixes): ?array => wgct_core_contract([], $fixes)['fixed'] ?? null;
     $farGw6 = WGCT_CORE_FIXES['far_gw6'];
-    wgct_check($t, 'contract: far_gw6 has no note on 26.7.7, nor when its file is absent',
-        $notes(['far_gw6' => $farGw6]) === [] && $notes(['far_gw6' => ['path' => "{$dir}/absent"] + $farGw6]) === []);
+    $systemInc = (string)file_get_contents($farGw6['path']);
+    $unfixed = str_contains($systemInc, $farGw6['unfixed'][0]) || str_contains($systemInc, $farGw6['unfixed'][1]);
+    wgct_check($t, 'contract: far_gw6 has a note exactly when this core holds neither unfixed line, and none when its file is absent',
+        $notes(['far_gw6' => $farGw6]) === ($unfixed ? [] : ['far_gw6: ' . $farGw6['note']]) && $notes(['far_gw6' => ['path' => "{$dir}/absent"] + $farGw6]) === []);
     /* the two edits of the proposed fix's diff (opnsense/core 060af78d31) */
     $fixedV6 = $copy($farGw6['path'], "\n    if (!is_ipaddrv4(\$gateway)) {",
         "\n    if (is_ipaddrv6(\$gateway)) {\n        \$family = 'inet6';\n    } elseif (!is_ipaddrv4(\$gateway)) {");
