@@ -19,6 +19,13 @@ the default route actually changed, or came back after there was none.
 Plugin Changelog
 ================
 
+1.8_3
+
+* The Restart Tailscale help and this description say that Tailscale is
+  also restarted when the IPv4 default route comes back after there was
+  none, even by the same gateway, as the plugin already did. Text only:
+  nothing the plugin does changes.
+
 1.8_2
 
 * Rebuilt in OPNsense's current plugin framework: the version file also
