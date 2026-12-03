@@ -668,7 +668,7 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
 
     /*
      * The template's NAT rules to copy: enabled, IPv6 ones only with IPv6 on,
-     * in sequence order. One whose source, destination or target names the
+     * in the order core loads them. One whose source, destination or target names the
      * template's own interface (optT, or its address optTip) would, copied,
      * still name the template's interface: refused, nothing written.
      */
@@ -676,7 +676,7 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
     if ($tpl !== null) {
         $tplRules = array_filter($snap['snat_rules'], fn (array $r): bool => $r['interface'] === $tpl['interface'] && $r['enabled'] === '1'
             && ($r['ipprotocol'] === 'inet' || ($ipv6 && $r['ipprotocol'] === 'inet6')));
-        uasort($tplRules, fn (array $a, array $b): int => (int)$a['sequence'] <=> (int)$b['sequence']);
+        $tplRules = wgct_source_nat_order($tplRules);
         $ownNames = [$tpl['interface'], $tpl['interface'] . 'ip'];
         $selfRefs = [];
         foreach ($tplRules as $ruleUuid => $r) {
@@ -1199,12 +1199,8 @@ function wgct_actions_fixture(): array {
     ];
     /* every interface key as read (wgct_core_read()): here each interface passed validation */
     $core['interface_keys'] = array_map('strval', array_keys($core['interfaces']));
-    foreach ($snat as $r) {
-        if ($r['enabled'] === '1') {
-            $core['snat'][] = ['interface' => $r['interface'], 'ipprotocol' => $r['ipprotocol'], 'source' => $r['fields']['source_net'],
-                'loaded' => true, 'origin' => 'source_nat'];
-        }
-    }
+    $core['snat'] = wgct_source_nat_rows('hybrid', array_map(
+        fn (array $r): array => ['interface' => $r['interface'], 'sequence' => $r['sequence']] + $r['fields'], $snat));
     return [
         'core' => $core,
         'managed' => ['i-a', 'i-b', 'i-d'],
@@ -1538,6 +1534,13 @@ function wgct_actions_selftest(): int {
     $c = $inMode('automatic', ['nat' => ['inet' => ['opt3'], 'inet6' => []]] + $noTpl);
     wgct_check($t, 'create: an IPv4 source alone, outbound NAT automatic => not loaded for IPv4, missing for IPv6',
         $count($c, $notLoaded('Automatic')) === 1 && $has($c, 'WARNING nat-missing: no IPv6') && $count($c, 'WARNING nat-missing') === 1);
+    $s = $snap;
+    $s['snat_rules'] = ['10-a' => $snap['snat_rules']['s-a1'], '9-b' => ['sequence' => '20'] + $snap['snat_rules']['s-a2']];
+    $s['snat_rules']['9-b']['fields'] = ['nonat' => '1', 'source_net' => 'any', 'destination_net' => 'any', 'destination_not' => '0']
+        + $s['snat_rules']['9-b']['fields'];
+    $p = wgct_plan_create($s, $req, $conf);
+    wgct_check($t, 'create: template rules of one sequence are copied in core\'s order, so a do-not-NAT rule that decides there decides in the copy',
+        array_column($p['nat'], 'nonat') === ['1', '0'] && $has($p['changes'], 'WARNING nat-missing: no IPv4'));
     $c = $inMode('hybrid', $req, ['s-a3' => ['nonat' => '1']]);
     wgct_check($t, 'create: a template whose only IPv6 rule says do not NAT => copied, and IPv6 has no outbound NAT',
         $has($c, 'WARNING nat-missing: no IPv6') && $count($c, 'WARNING nat-missing') === 1);
@@ -1646,7 +1649,8 @@ function wgct_actions_selftest(): int {
     $s['core']['nat_mode'] = 'automatic';
     $missing = fn (array $s): bool => $has(wgct_plan_adopt($s, 'i-x')['changes'], 'nat-missing');
     $covered = $s;
-    $covered['core']['snat'][] = ['interface' => 'opt17', 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic'];
+    $covered['core']['snat'][] = ['interface' => 'opt17', 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic',
+        'nonat' => false, 'narrow' => false, 'from' => ['lan']];
     wgct_check($t, 'adopt: a tunnel without outbound NAT will have nat-missing; one core\'s automatic rules cover will not',
         $missing($s) && !$missing($covered));
     wgct_check($t, 'adopt: already managed => refused', wgct_plan_adopt($snap, 'i-a')['errors'] !== []);
