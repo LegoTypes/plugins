@@ -80,7 +80,7 @@ const WGCT_CLI_NOTICE_WORDS = ['block' => 'BLOCKED', 'warn' => 'WARNING', 'info'
 
 /* what a rule row says of its state and of the reason beside it (wgct_rule_rows()) */
 const WGCT_CLI_RULE_STATES = ['blocking' => 'blocking', 'partial' => 'blocking, but not for every peer', 'log' => 'log only',
-    'pending' => 'not loaded yet', 'none' => 'no rule'];
+    'pending' => 'not loaded yet', 'unknown' => 'not known: pf could not be read, show the rules again', 'none' => 'no rule'];
 const WGCT_CLI_RULE_REASONS = [
     'shared-endpoint' => 'another tunnel with the same endpoint blocks', 'plugin-off' => 'the plugin is disabled', 'option-off' => 'off in Settings',
     'left-to-you' => 'left to you', 'tunnel-off' => 'the tunnel is disabled', 'unbound' => 'not bound to a WAN, use rebind',
@@ -382,14 +382,16 @@ function wgct_cli_uuid(string $value): string {
  */
 function wgct_cli_rule_line(array $row): string {
     $line = WGCT_RULE_LABELS[$row['type']] . ': ' . wgct_rule_boxes_text($row) . '; ' . WGCT_CLI_RULE_STATES[$row['state']];
-    if ($row['reason'] !== '') {
+    /* a reason says why there should be no rule, which tells nothing of what pf holds while it could not be read */
+    $unread = $row['state'] === 'unknown';
+    if ($row['reason'] !== '' && !$unread) {
         $line .= ': ' . WGCT_CLI_RULE_REASONS[$row['reason']];
     }
     if ($row['held_by'] !== []) {
         $line .= ' (held by ' . implode(' and ', array_map(fn (string $by): string => WGCT_CLI_RULE_HOLDERS[$by], $row['held_by'])) . ')';
     }
     foreach ($row['ids'] as $id) {
-        $line .= "; rule {$id['id']}" . ($id['loaded'] ? '' : ' (not loaded)');
+        $line .= "; rule {$id['id']}" . ($id['loaded'] || $unread ? '' : ' (not loaded)');
     }
     return $line;
 }
@@ -433,8 +435,8 @@ function wgct_cli_emit(array $r, bool $json, bool $shows = false): int {
         printf("  reconcile: %s\n", $r['after']['reconcile']);
     }
     if ($r['ok'] && $r['saved']) {
-        /* with an error after the save, or a rule pf does not hold yet, the apply is not complete */
-        echo $r['errors'] === [] && !in_array('pending', array_column($r['rules'], 'state'), true) ? "APPLIED\n" : "SAVED\n";
+        /* with an error after the save, or a rule pf is not known to hold, the apply is not known to be complete */
+        echo $r['errors'] === [] && array_intersect(array_column($r['rules'], 'state'), WGCT_RULE_WAITING_STATES) === [] ? "APPLIED\n" : "SAVED\n";
     }
     return $r['errors'] === [] ? 0 : 1;
 }
@@ -843,8 +845,14 @@ function wgct_cli_own_selftest(): int {
         $emit(['ok' => true, 'rules' => [$row(['create' => false, 'mode' => 'none', 'state' => 'none', 'reason' => 'left-to-you'])]], true)
             === "  WAN pins: Create off, Enabled on; no rule: left to you\n"
         && $emit(['ok' => true, 'rules' => [$row(['state' => 'pending'])]], true) === "  WAN pins: Create on, Enabled on; not loaded yet\n");
+    $unread = ['state' => 'unknown', 'ids' => [['id' => $id, 'loaded' => false, 'shared' => true]]];
+    wgct_check($t, 'cli: with pf not read a rule type says that, and neither that its rule is not loaded nor why it should have none',
+        $emit(['ok' => true, 'rules' => [$row($unread)]], true)
+            === "  WAN pins: Create on, Enabled on; not known: pf could not be read, show the rules again; rule {$id}\n"
+        && $emit(['ok' => true, 'rules' => [$row(['create' => false, 'mode' => 'none', 'state' => 'unknown', 'reason' => 'left-to-you'])]], true)
+            === "  WAN pins: Create off, Enabled on; not known: pf could not be read, show the rules again\n");
     wgct_check($t, 'cli: every state and every reason a row can have has its text',
-        array_diff(['blocking', 'partial', 'log', 'pending', 'none'], array_keys(WGCT_CLI_RULE_STATES)) === []
+        array_diff(['blocking', 'partial', 'log', 'pending', 'unknown', 'none'], array_keys(WGCT_CLI_RULE_STATES)) === []
         && array_diff(['shared-endpoint', 'plugin-off', 'option-off', 'left-to-you', 'tunnel-off', 'unbound', 'endpoint-unsupported', 'not-single-peer',
             'not-assigned', 'interface-off'], array_keys(WGCT_CLI_RULE_REASONS)) === []);
     wgct_check($t, 'cli: a saved or dry-run change of the rules shows the rows after the changes',
@@ -856,8 +864,8 @@ function wgct_cli_own_selftest(): int {
         str_ends_with($emit($saved), "\nAPPLIED\n") && str_ends_with($emit(['rules' => $shown] + $saved), "\nAPPLIED\n"));
     $waits = [$row(), $row(['type' => 'inner_source', 'state' => 'pending'])];
     $unfinished = [['errors' => ['apply' => 'saved, but pf does not hold the new rules yet'], 'rules' => $waits], ['errors' => ['apply' => 'a step failed']],
-        ['errors' => ['pending' => 'the record could not be cleared']], ['rules' => $waits]];
-    wgct_check($t, 'cli: a save with a failed step, a record that could not be cleared or a rule pf does not hold yet ends with SAVED, never APPLIED',
+        ['errors' => ['pending' => 'the record could not be cleared']], ['rules' => $waits], ['rules' => [$row(), $row($unread)]]];
+    wgct_check($t, 'cli: a save with a failed step, a record that could not be cleared, a rule pf does not hold yet or pf not read ends with SAVED, never APPLIED',
         array_filter($unfinished, fn (array $over): bool => !str_ends_with($emit($over + $saved), "\nSAVED\n")
             || str_contains($emit($over + $saved), 'APPLIED')) === []);
     $status = function (array $over): int {
@@ -867,7 +875,7 @@ function wgct_cli_own_selftest(): int {
         return $code;
     };
     wgct_check($t, 'cli: the exit status of a save is 1 with an error and 0 without, a rule that waits included',
-        array_map(fn (array $over): int => $status($over + $saved), $unfinished) === [1, 1, 1, 0] && $status($saved) === 0);
+        array_map(fn (array $over): int => $status($over + $saved), $unfinished) === [1, 1, 1, 0, 0] && $status($saved) === 0);
     wgct_check($t, 'cli: words that change nothing say so',
         str_ends_with($emit(['ok' => true, 'rules' => $shown]), "nothing to change\n"));
     wgct_check($t, 'cli: --dry is taken by create, edit, remove, rebind, adopt, rules, stop-managing and ensure-sentinel',
