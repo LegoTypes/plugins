@@ -24,7 +24,8 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 #
-# VM test of the settings model's 3.0.0 -> 3.1.0 migration: the
+# VM test of the settings model's 3.0.0 -> 3.1.0 migration (the models are at 3.2.0 and 1.2.0, which core brings the
+# nodes to after it): the
 # managed list and the mirror's holds move from the settings model into the engine model. Root on the disposable
 # test VM only, never on a firewall, after vm_overlay.sh has put the 3.8 tree onto the installed package.
 #
@@ -45,10 +46,10 @@
 #   A: run_migrations.php OPNsense/WGClientTunnels, as the package's +POST_INSTALL runs it (both models);
 #   B: run_migrations.php OPNsense/WGClientTunnels/WGClientTunnels, the settings model alone: its migration first
 #      brings the engine model to its own version, so the order core runs the two in does not matter;
-#   C: as A, with an empty 3.8 engine node at 1.0.0, which its own migration (ENG1_1_0) brings to 1.1.0 first;
+#   C: as A, with an empty 3.8 engine node at 1.0.0, which its own migration (ENG1_1_0) brings to 1.1.0 (then 1.2.0) first;
 #   D: as A, with the health mirror off: the 3.7_1 mirror never ran, so the forced IPv6 gateway is not
 #      the plugin's.
-# Each scenario then asserts: the settings node is at 3.1.0 with neither field; the engine node is at 1.1.0 with
+# Each scenario then asserts: the settings node is at 3.2.0 with neither managed nor held; the engine node is at 1.2.0 with
 # the managed list as its `tunnels` rows, in order and upper case kept, and its holds rows, each with the live
 # kern.boot_id and taken during the run: rehearse's gateway on WAN_B, and (A to C) rehearse-ipv6 following rehearse;
 # in D one line names rehearse-ipv6 as left forced down as manual; force_down is as it was; one "not held by this
@@ -498,8 +499,8 @@ scenario() {
     settle 30 || { FAIL=$((FAIL + 1)); echo "[FAIL] $name: a run was still in flight 30 s after the migration"; }
     $PHP "$TUNNEL" --json list > "$T/after.json"
 
-    check "$name: the settings node is at 3.1.0 with neither managed nor held" "$($PHP "$T/fact.php" settings)" "3.1.0 managed:no held:no"
-    check "$name: the engine node is at 1.1.0" "$($PHP "$T/fact.php" engine_version)" 1.1.0
+    check "$name: the settings node is at 3.2.0 with neither managed nor held" "$($PHP "$T/fact.php" settings)" "3.2.0 managed:no held:no"
+    check "$name: the engine node is at 1.2.0" "$($PHP "$T/fact.php" engine_version)" 1.2.0
     check "$name: the engine holds the managed list as its rows (m1: order and upper case kept)" \
         "$($PHP "$T/fact.php" engine_managed)" "$inst,$UPPER"
     check "$name: exactly $rows holds rows" "$($PHP "$T/fact.php" rows)" "$rows"
