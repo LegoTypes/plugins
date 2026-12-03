@@ -1399,7 +1399,7 @@ function wgct_engine_selftest(): int {
             $engine->setManaged([$iUpper, $iA]);
             return $added && $removed && $engine->ruleChoices() === [$iUpper => $offInner, $iA => $logPins];
         }));
-    wgct_check($t, 'engine: the Create and Adopt commits store the choice on the new row and leave the others\' alone',
+    wgct_check($t, 'engine: wgct_engine_add() adds the instance with its choice on the new row and leaves the others\' alone',
         $onModel(function ($engine) use ($iA, $iUpper, $iD, $iX, $default, $logPins, $offInner): bool {
             $engine->setManaged([$iA, $iUpper]);
             $engine->setRuleChoice($iA, $logPins);

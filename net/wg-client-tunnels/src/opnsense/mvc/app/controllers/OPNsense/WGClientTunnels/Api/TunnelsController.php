@@ -345,6 +345,10 @@ class TunnelsController extends ApiControllerBase
         return wgct_configd_json('wgclienttunnels apply', [$uuid], 300);
     }
 
+    /**
+     * Rebind: {rebind: {wan: NAME, stale: UUID}, dry: 1}, stale being a route to delete, or '', and dry a preview: the same
+     * changes and notices, with nothing written or restarted.
+     */
     public function rebindAction(string $uuid = ''): array
     {
         if (!$this->request->isPost()) {
@@ -358,6 +362,13 @@ class TunnelsController extends ApiControllerBase
         $stale = is_array($form) && is_string($form['stale'] ?? null) ? $form['stale'] : '';
         if (!wgct_valid_uuid($uuid) || !wgct_request_gateway_name($wan) || ($stale !== '' && !wgct_valid_uuid($stale))) {
             return ['status' => 'failed', 'ok' => false, 'errors' => ['choose a WAN (and, optionally, a stale route to delete)']];
+        }
+        $dry = wgct_dry_flag($this->request->getPost('dry'));
+        if ($dry === null) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => ['dry must be 1 (preview) or omitted/0 (run for real)']];
+        }
+        if ($dry) {
+            return wgct_configd_json('wgclienttunnels rebind_dry', [$uuid, $wan, $stale], 120);
         }
         return wgct_configd_json('wgclienttunnels rebind', [$uuid, $wan, $stale], 300);
     }

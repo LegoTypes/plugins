@@ -37,9 +37,9 @@
 # Case 1: the read-only user's measure_mtu POST is refused. core's throwReadOnly() raises a UserException, which
 #         core's API front controller answers as HTTP 500 with the message "User NAME denied for write access
 #         (user-config-readonly set)" (UserBaseException::getHttpCode() is 500), so "refused" means that pair.
-# Case 2: its dry=1 POSTs to edit, remove, adopt, set_rules, stop_managing and the sentinel are refused, and configd's log
-#         shows no plugin action in that window. The control user's dry sentinel preview answers 200 and does appear in the log, so
-#         the check can see what it looks for.
+# Case 2: its dry=1 POSTs to edit, remove, rebind, adopt, set_rules, stop_managing and the sentinel are refused, and
+#         configd's log shows no plugin action in that window. The control user's dry sentinel preview answers 200 and
+#         does appear in the log, so the check can see what it looks for.
 # Case 2a: the service controller guards all four stock actions as it guards its own sentinel action: the
 #         read-only user's POSTs to service/stop, start, restart and reconfigure are refused the same way, configd's
 #         log shows no plugin action in that window, and the plugin's status is as before. The control user's Apply
@@ -48,8 +48,8 @@
 #         create form, edit and stop_managing with a value that is not a uuid, both with dry=yes, remove with a value
 #         that is not a uuid, measure_mtu without a WAN and the sentinel with dry=yes. So do a GET to set_rules, set_rules
 #         with a value that is not a uuid, with dry=yes, with a word that is none of block, log and off, with `keep`, which
-#         the controller passes on itself, and with rules that are no list, and adopt with such a word. configd's log
-#         shows no plugin action in that window.
+#         the controller passes on itself, and with rules that are no list, adopt with such a word, and rebind with
+#         dry=yes. configd's log shows no plugin action in that window.
 # Case 2c: a value that reaches a command line is never read as an option. The control user's measure_mtu with the
 #         WAN `--selftest`, and with a WAN followed by a line break, and its rebind to the WAN `--selftest` are
 #         refused by the controller, and configd logs neither a measurement nor a rebind. The request
@@ -77,6 +77,8 @@
 # Case 4d: tunnels/rules answers a GET with rehearse's two rule rows, and one for a value that is not a uuid is refused. A
 #         set_rules preview that names one rule type passes `keep` for the other: configd's log shows both words in their
 #         places, the reply's row has that type's Enabled off and the other as before, and neither config node changes.
+# Case 4e: a rebind preview of rehearse, which is bound, is refused by the plan: configd's log shows the preview with the
+#         uuid and the WAN in their places and no rebind, and config.xml stays as it is.
 #
 # Case 5: an unmanaged WireGuard instance: apply refuses it and does nothing. The instance
 #         is created through core's Server model with a synthetic key, a documentation-range address and
@@ -249,7 +251,7 @@ refused() {
 
 # plugin actions configd logged after MARK (wgct_marks.sh): the lines that name one of the actions with a side
 # effect or a preview
-ACTIONS='previewing the (removal|adoption|end of management|no-default)|ending the management|ensuring the no-default|removing WireGuard upstream|(setting|previewing) the firewall rules of|adopting WireGuard instance|measuring the tunnel MTU|applying WireGuard upstream tunnel [0-9a-f]|rebinding WireGuard|(reconfiguring|reloading|starting|stopping) WireGuard upstream tunnel IPv6 routes'
+ACTIONS='previewing the (removal|rebinding|adoption|end of management|no-default)|ending the management|ensuring the no-default|removing WireGuard upstream|(setting|previewing) the firewall rules of|adopting WireGuard instance|measuring the tunnel MTU|applying WireGuard upstream tunnel [0-9a-f]|rebinding WireGuard|(reconfiguring|reloading|starting|stopping) WireGuard upstream tunnel IPv6 routes'
 actions() {
     lcount configd "$1" -E -e "$ACTIONS"
 }
@@ -266,7 +268,7 @@ check "read-only user: measure_mtu POST is refused" \
 
 # case 2
 mark=$(lmark configd)
-for what in "tunnels/edit/$UUID" "tunnels/remove/$UUID" "tunnels/adopt/$UUID" "tunnels/set_rules/$UUID" "tunnels/stop_managing/$UUID" service/sentinel; do
+for what in "tunnels/edit/$UUID" "tunnels/remove/$UUID" "tunnels/rebind/$UUID" "tunnels/adopt/$UUID" "tunnels/set_rules/$UUID" "tunnels/stop_managing/$UUID" service/sentinel; do
     check "read-only user: dry=1 POST to $(echo "$what" | sed "s/$UUID/<uuid>/") is refused" \
         "$(refused "$RO_CRED" "$what" -d dry=1)" refused
 done
@@ -320,8 +322,10 @@ call "$CTL_CRED" "tunnels/set_rules/$UUID" -d 'rules=log' -d dry=1 > /dev/null
 statuses="$statuses set-rules-no-list=$(status_of)"
 call "$CTL_CRED" "tunnels/adopt/$UUID" -d 'rules[inner_source]=on' -d dry=1 > /dev/null
 statuses="$statuses adopt-word=$(status_of)"
+call "$CTL_CRED" "tunnels/rebind/$UUID" -d "rebind[wan]=$WAN" -d dry=yes > /dev/null
+statuses="$statuses rebind-dry-yes=$(status_of)"
 check "api: every refused request answers status failed" "$statuses" \
-    "get-create=failed get-stop=failed empty-create=failed edit-not-a-uuid=failed edit-dry-yes=failed remove-not-a-uuid=failed stop-not-a-uuid=failed stop-dry-yes=failed measure-no-wan=failed sentinel-dry-yes=failed get-set-rules=failed set-rules-not-a-uuid=failed set-rules-dry-yes=failed set-rules-word=failed set-rules-keep=failed set-rules-no-list=failed adopt-word=failed"
+    "get-create=failed get-stop=failed empty-create=failed edit-not-a-uuid=failed edit-dry-yes=failed remove-not-a-uuid=failed stop-not-a-uuid=failed stop-dry-yes=failed measure-no-wan=failed sentinel-dry-yes=failed get-set-rules=failed set-rules-not-a-uuid=failed set-rules-dry-yes=failed set-rules-word=failed set-rules-keep=failed set-rules-no-list=failed adopt-word=failed rebind-dry-yes=failed"
 check "api: none of those refused requests reached configd" "$(actions "$mark")" 0
 
 # case 2c: the controller's own refusal, by its message, of the body the last request left
@@ -425,6 +429,21 @@ nodes > "$T/nodes.after"
 check "control user: a set_rules preview of WAN pins alone answers 200 with Enabled off for it and the other type as before, passes (log, keep) to configd and changes no config" \
     "$code $(rule_rows) $(lcount configd "$mark" -F -e "previewing the firewall rules of WireGuard upstream tunnel $UUID (log, keep)") $(cmp -s "$T/nodes.before" "$T/nodes.after" && echo unchanged || echo changed)" \
     "200 ok wan_pins=1/0 $inner 1 unchanged"
+
+# case 4e
+nodes > "$T/nodes.before"
+routes() {
+    $PHP -r 'echo simplexml_load_file("/conf/config.xml")->staticroutes->asXML();'
+}
+routes > "$T/routes.before"
+mark=$(lmark configd)
+call "$CTL_CRED" "tunnels/rebind/$UUID" -d "rebind[wan]=$WAN" -d dry=1 > /dev/null
+bound=$(refusal_of "is not unbound")
+nodes > "$T/nodes.after"
+routes > "$T/routes.after"
+check "control user: a rebind preview of the bound rehearse is refused by the plan, runs as a preview with the uuid and the WAN, and no rebind, and changes neither the static routes nor the plugin's config" \
+    "$bound; $(lcount configd "$mark" -F -e "previewing the rebinding of WireGuard upstream tunnel $UUID to $WAN") $(lcount configd "$mark" -F -e 'rebinding WireGuard'); $(cmp -s "$T/nodes.before" "$T/nodes.after" && cmp -s "$T/routes.before" "$T/routes.after" && echo unchanged || echo changed)" \
+    "failed 1; 1 0; unchanged"
 
 # case 4c: the reply's result and its apply steps as ACTION=RESULT, of the body the last request left
 edit_reply() {

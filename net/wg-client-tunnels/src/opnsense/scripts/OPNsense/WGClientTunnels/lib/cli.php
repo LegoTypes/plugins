@@ -313,24 +313,30 @@ function wgct_cli_main(array $args): int {
     } catch (\Throwable $e) {
         $msg = wgct_redact(get_class($e) . ': ' . $e->getMessage(), $secrets);
         wgct_log(LOG_ERR, '[' . WGCT_ACTION_LOG_TAG . "] {$cmd} failed: {$msg}");
-        /*
-         * Only a check of what was asked for throws InvalidArgumentException:
-         * wgct_cli_uuid(), wgct_apply_mode_steps() (an unknown apply mode) and
-         * the rule words and rows, all of them before any save or step
-         * (wgct_with_rule_rows() catches what comes after one). That failure
-         * can never follow a save, so any "after the save" footer would be
-         * misleading there. Everything else reaches
-         * here from inside or after an action function, which may have
-         * already saved. A dry run saves nothing either.
-         */
-        $canFollowSave = !($e instanceof \InvalidArgumentException) && !$dry;
+        $canFollowSave = wgct_cli_can_follow_save($cmd, $arguments, $dry, $e);
         return wgct_cli_emit(wgct_result(['dry' => $dry, 'errors' => ['general' => wgct_cli_failure_message($cmd, $msg, $canFollowSave, $uuid)]]), $json);
     }
 }
 
 /**
+ * Whether a caught failure may have come after a save, so that the advice of one belongs to it. Only a check of what was asked
+ * for throws InvalidArgumentException: wgct_cli_uuid(), wgct_apply_mode_steps() (an unknown apply mode) and the rule words and
+ * rows, all of them before any save or step (wgct_with_rule_rows() catches what comes after one). A dry run saves nothing, nor
+ * does `rules UUID`, which only shows. Everything else is thrown from inside or after an action function, which may have
+ * already saved. Pure.
+ *
+ * @param string       $cmd       the command that failed
+ * @param list<string> $arguments its arguments
+ * @param bool         $dry       whether it was a dry run
+ * @param \Throwable   $e         what it threw
+ */
+function wgct_cli_can_follow_save(string $cmd, array $arguments, bool $dry, \Throwable $e): bool {
+    return !($e instanceof \InvalidArgumentException) && !$dry && !($cmd === 'rules' && count($arguments) < 2);
+}
+
+/**
  * The text for a caught command failure. A pre-write input error (an
- * invalid uuid) or a dry run ($canFollowSave false) can never have saved
+ * invalid uuid), a dry run or a show ($canFollowSave false) can never have saved
  * anything, so it gets no footer; anything that may have run after an action
  * function started -- and so may have saved before failing -- gets its
  * command's footer (wgct_failure_footer(): `tunnel.php apply` only for
@@ -427,7 +433,8 @@ function wgct_cli_emit(array $r, bool $json, bool $shows = false): int {
         printf("  reconcile: %s\n", $r['after']['reconcile']);
     }
     if ($r['ok'] && $r['saved']) {
-        echo "APPLIED\n";
+        /* with an error after the save, or a rule pf does not hold yet, the apply is not complete */
+        echo $r['errors'] === [] && !in_array('pending', array_column($r['rules'], 'state'), true) ? "APPLIED\n" : "SAVED\n";
     }
     return $r['errors'] === [] ? 0 : 1;
 }
@@ -844,6 +851,23 @@ function wgct_cli_own_selftest(): int {
         str_starts_with($emit(['ok' => true, 'dry' => true, 'changes' => ['a change'], 'rules' => $shown]), "  a change\n  WAN pins: ")
         && str_ends_with($emit(['ok' => true, 'dry' => true, 'changes' => ['a change'], 'rules' => $shown]), "DRY RUN - validated, nothing written\n")
         && str_ends_with($emit(['ok' => true, 'saved' => true, 'changes' => ['a change'], 'rules' => $shown]), "APPLIED\n"));
+    $saved = ['ok' => true, 'saved' => true, 'changes' => ['a change']];
+    wgct_check($t, 'cli: a save without an error and without a rule that waits ends with APPLIED, with or without rows',
+        str_ends_with($emit($saved), "\nAPPLIED\n") && str_ends_with($emit(['rules' => $shown] + $saved), "\nAPPLIED\n"));
+    $waits = [$row(), $row(['type' => 'inner_source', 'state' => 'pending'])];
+    $unfinished = [['errors' => ['apply' => 'saved, but pf does not hold the new rules yet'], 'rules' => $waits], ['errors' => ['apply' => 'a step failed']],
+        ['errors' => ['pending' => 'the record could not be cleared']], ['rules' => $waits]];
+    wgct_check($t, 'cli: a save with a failed step, a record that could not be cleared or a rule pf does not hold yet ends with SAVED, never APPLIED',
+        array_filter($unfinished, fn (array $over): bool => !str_ends_with($emit($over + $saved), "\nSAVED\n")
+            || str_contains($emit($over + $saved), 'APPLIED')) === []);
+    $status = function (array $over): int {
+        ob_start();
+        $code = wgct_cli_emit(wgct_result($over), false);
+        ob_end_clean();
+        return $code;
+    };
+    wgct_check($t, 'cli: the exit status of a save is 1 with an error and 0 without, a rule that waits included',
+        array_map(fn (array $over): int => $status($over + $saved), $unfinished) === [1, 1, 1, 0] && $status($saved) === 0);
     wgct_check($t, 'cli: words that change nothing say so',
         str_ends_with($emit(['ok' => true, 'rules' => $shown]), "nothing to change\n"));
     wgct_check($t, 'cli: --dry is taken by create, edit, remove, rebind, adopt, rules, stop-managing and ensure-sentinel',
@@ -851,6 +875,12 @@ function wgct_cli_own_selftest(): int {
     wgct_check($t, 'cli: --dry is refused, not ignored, by apply, reconcile, list, status, measure-mtu and release-holds',
         array_filter(WGCT_CLI_OTHER_COMMANDS, 'wgct_cli_takes_dry') === [] && count(WGCT_CLI_OTHER_COMMANDS) === 6
         && in_array('release-holds', WGCT_CLI_OTHER_COMMANDS, true));
+    $boom = new \RuntimeException('boom');
+    wgct_check($t, 'cli: a failure of rules UUID, which only shows, follows no save; with words it may, but not in a dry run or for a word that is none',
+        !wgct_cli_can_follow_save('rules', [$lower], false, $boom) && wgct_cli_can_follow_save('rules', [$lower, 'log', 'keep'], false, $boom)
+        && !wgct_cli_can_follow_save('rules', [$lower, 'log', 'keep'], true, $boom)
+        && !wgct_cli_can_follow_save('rules', [$lower, 'log', 'keep'], false, new \InvalidArgumentException('x'))
+        && wgct_cli_can_follow_save('adopt', [$lower], false, $boom) && wgct_cli_can_follow_save('remove', [$lower], false, $boom));
     wgct_check($t, 'cli: a list or measure-mtu failure carries no footer',
         wgct_cli_failure_message('list', 'x', true, '') === 'list failed: x.'
         && wgct_cli_failure_message('measure-mtu', 'x', true, '') === 'measure-mtu failed: x.');
@@ -955,14 +985,18 @@ function wgct_cli_own_selftest(): int {
     $actionFile = '/usr/local/opnsense/service/conf/actions.d/actions_wgclienttunnels.conf';
     $conf = is_readable($actionFile) ? (string)file_get_contents($actionFile) : '';
     $actions = wgct_cli_selftest_actions($conf);
-    wgct_check($t, 'parse: the installed action file runs tunnel.php from fifteen actions, each with --json before its command',
-        array_keys($actions) === ['apply', 'apply_mode', 'remove', 'remove_dry', 'rebind', 'adopt', 'adopt_dry', 'rules', 'set_rules',
-            'set_rules_dry', 'stop_managing', 'stop_managing_dry', 'ensure_sentinel', 'ensure_sentinel_dry', 'measure_mtu']
+    wgct_check($t, 'parse: the installed action file runs tunnel.php from sixteen actions, each with --json before its command',
+        array_keys($actions) === ['apply', 'apply_mode', 'remove', 'remove_dry', 'rebind', 'rebind_dry', 'adopt', 'adopt_dry', 'rules',
+            'set_rules', 'set_rules_dry', 'stop_managing', 'stop_managing_dry', 'ensure_sentinel', 'ensure_sentinel_dry', 'measure_mtu']
         && array_filter($actions, fn (array $a): bool => ($a['words'][0] ?? '') !== '--json') === []);
     wgct_check($t, 'parse: the two actions of Stop managing run stop-managing, one of them with --dry, and only wheel and the web server may call them',
         ($actions['stop_managing']['words'] ?? []) === ['--json', 'stop-managing']
         && ($actions['stop_managing_dry']['words'] ?? []) === ['--json', '--dry', 'stop-managing']
         && preg_match_all('/^\[stop_managing(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 2);
+    wgct_check($t, 'parse: the two actions of Rebind take the same three values, one of them with --dry, and only wheel and the web server may call them',
+        ($actions['rebind'] ?? null) === ['words' => ['--json', 'rebind'], 'slots' => 3, 'parameters' => '%s %s %s']
+        && ($actions['rebind_dry'] ?? null) === ['words' => ['--json', '--dry', 'rebind'], 'slots' => 3, 'parameters' => '%s %s %s']
+        && preg_match_all('/^\[rebind(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 2);
     wgct_check($t, 'parse: the actions of the rule boxes: rules shows with the uuid alone, set_rules and adopt take both words, each with a dry run, and only wheel and the web server may call them',
         ($actions['rules'] ?? null) === ['words' => ['--json', 'rules'], 'slots' => 1, 'parameters' => '%s']
         && ($actions['set_rules'] ?? null) === ['words' => ['--json', 'rules'], 'slots' => 3, 'parameters' => '%s %s %s']

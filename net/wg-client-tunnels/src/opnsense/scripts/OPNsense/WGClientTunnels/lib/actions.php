@@ -579,15 +579,15 @@ function wgct_nat_only_notice(array $core, array $t, string $mode): ?array {
     if ($uncovered === []) {
         return null;
     }
-    $what = match (true) {
-        $uncovered === wgct_tunnel_families($core, $t) => 'no outbound NAT',
-        $uncovered === ['inet'] => 'no IPv4 outbound NAT',
-        default => 'no IPv6 outbound NAT',
+    [$what, $traffic] = match (true) {
+        $uncovered === wgct_tunnel_families($core, $t) => ['no outbound NAT', 'everything'],
+        $uncovered === ['inet'] => ['no IPv4 outbound NAT', 'all IPv4 traffic'],
+        default => ['no IPv6 outbound NAT', 'all IPv6 traffic'],
     };
     $unbound = in_array('unbound', array_column($t['findings'], 'code'), true);
-    return wgct_notice('warn', "This tunnel has {$what}, so this rule would block everything sent into it from your networks."
+    return wgct_notice('warn', "This tunnel has {$what}, so this rule would block {$traffic} sent into it from your networks."
         . ' If that traffic is meant to be routed without NAT, turn Create off. To check first, turn Enabled off.'
-        . ($unbound ? ' The rule starts once Rebind has bound the tunnel to a WAN.' : ''), 'nat');
+        . ($unbound ? ' The rule starts once Rebind has bound the tunnel to a WAN and its interface is enabled.' : ''), 'nat');
 }
 
 /**
@@ -1090,7 +1090,10 @@ const WGCT_ADOPT_STEPS = [
 function wgct_adopt_step(array $finding, array $t): array {
     [$page, $text] = WGCT_ADOPT_STEPS[$finding['code']];
     $detail = $finding['detail'];
-    if ($finding['code'] === 'ambiguous-gateway') {
+    if ($finding['code'] === 'mtu-too-small' && in_array('mtu-override', array_column($t['findings'], 'code'), true)) {
+        /* the interface's MTU replaces the instance's, so it is the one that is too small */
+        $page = 'iface';
+    } elseif ($finding['code'] === 'ambiguous-gateway') {
         $detail = (string)preg_replace(['/^inet: /', '/^inet6: /'], ['IPv4: ', 'IPv6: '], $detail);
     } elseif ($finding['code'] === 'nat-missing') {
         /* a detail that is whole sentences names the page itself, and the fix says what it does there */
@@ -2004,7 +2007,8 @@ function wgct_actions_selftest(): int {
     wgct_check($t, 'create: a template whose only IPv6 rule says do not NAT => copied, and IPv6 has no outbound NAT',
         $has($c, 'WARNING nat-missing: no IPv6') && $count($c, 'WARNING nat-missing') === 1);
     /* the NAT-only rule of the tunnel Create adds: one notice says what it would do, and no NAT warning says it too */
-    $natOnly = fn (string $what): array => ['level' => 'warn', 'text' => "This tunnel has {$what}, so this rule would block everything sent into it"
+    $natOnly = fn (string $what): array => ['level' => 'warn', 'text' => "This tunnel has {$what}, so this rule would block "
+        . match ($what) { 'no IPv4 outbound NAT' => 'all IPv4 traffic', 'no IPv6 outbound NAT' => 'all IPv6 traffic', default => 'everything' } . ' sent into it'
         . ' from your networks. If that traffic is meant to be routed without NAT, turn Create off. To check first, turn Enabled off.',
         'page' => 'nat', 'id' => ''];
     $noNat = ['nat' => ['inet' => [], 'inet6' => []]] + $noTpl;
@@ -2226,6 +2230,15 @@ function wgct_actions_selftest(): int {
         }
     }
     wgct_check($t, 'adopt: those cases give every finding a tunnel can have once adopted', array_diff($fixed, array_keys($seen)) === []);
+    $small = function (string $instance, string $interface) use ($site, $adopt): array {
+        $site['core']['instances']['i-x']['mtu'] = $instance;
+        $site['core']['interfaces']['opt17']['mtu'] = $interface;
+        $n = array_values(array_filter($adopt($site)['notices'], fn (array $n): bool => str_starts_with($n['text'], 'The MTU is too small')));
+        return array_map(fn (array $m): array => [$m['page'], $m['id']], $n);
+    };
+    wgct_check($t, 'adopt: an MTU that is too small is linked where it is set: the instance, or the interface when that one replaces it',
+        $small('500', '') === [['instance', '']] && $small('500', '500') === [['instance', '']] && $small('1376', '500') === [['iface', 'opt17']]
+        && $small('500', '1376') === []);
     $bare = $snap;
     $bare['managed'] = [];
     unset($bare['core']['gateways']['NO_DEFAULT6']);
@@ -2250,10 +2263,10 @@ function wgct_actions_selftest(): int {
     /* the NAT-only notice */
     $derive = fn (array $s): array => wgct_derive($s['core'], ['i-x'])['tunnels'][0];
     $notice = fn (array $s, string $mode): ?array => wgct_nat_only_notice($s['core'], $derive($s), $mode);
-    $starts = ' The rule starts once Rebind has bound the tunnel to a WAN.';
+    $starts = ' The rule starts once Rebind has bound the tunnel to a WAN and its interface is enabled.';
     wgct_check($t, 'nat-only: a bound tunnel without outbound NAT => the rule would block everything sent into it, and what to turn off',
         $notice($site, 'block') === $natOnly('no outbound NAT'));
-    wgct_check($t, 'nat-only: not bound to a WAN => the notice adds that the rule starts with Rebind; a hostname endpoint, which Rebind refuses, does not',
+    wgct_check($t, 'nat-only: not bound to a WAN => the notice adds that the rule starts once it is bound and its interface is enabled; a hostname endpoint, which Rebind refuses, does not',
         $notice($snap, 'block') === array_replace($natOnly('no outbound NAT'), ['text' => $natOnly('no outbound NAT')['text'] . $starts])
         && $notice($broken['a hostname'], 'block') === $natOnly('no outbound NAT'));
     wgct_check($t, 'nat-only: mode log or none => no notice', $notice($site, 'log') === null && $notice($site, 'none') === null);
@@ -2265,7 +2278,7 @@ function wgct_actions_selftest(): int {
         $s['core']['snat'] = $rows;
         return $s;
     };
-    wgct_check($t, 'nat-only: one IP version of two without outbound NAT => the notice names it',
+    wgct_check($t, 'nat-only: one IP version of two without outbound NAT => the notice names it, and the traffic of that version alone',
         $notice($with($both, $translates('inet6')), 'block') === $natOnly('no IPv4 outbound NAT')
         && $notice($with($both, $translates('inet')), 'block') === $natOnly('no IPv6 outbound NAT')
         && $notice($both, 'block') === $natOnly('no outbound NAT'));
