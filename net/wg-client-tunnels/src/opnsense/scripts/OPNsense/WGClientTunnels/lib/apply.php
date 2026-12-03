@@ -539,6 +539,24 @@ function wgct_mark_after_save(array $result, callable $mark): array {
 }
 
 /**
+ * Drop the apply-pending record of a tunnel the plugin no longer manages, without letting a failure read as a failed
+ * save or keep the apply from running: it is noted in the result (errors['pending']).
+ *
+ * @param array            $result wgct_result() of a saved action
+ * @param callable(): void $forget the drop
+ * @return array $result, with errors['pending'] when the drop failed
+ */
+function wgct_forget_after_save(array $result, callable $forget): array {
+    try {
+        $forget();
+    } catch (\Throwable $e) {
+        $result['errors']['pending'] = 'saved, but its apply-pending record could not be dropped (' . $e->getMessage()
+            . '); should you adopt the tunnel again and it shows an apply as pending, Apply on its row clears it';
+    }
+    return $result;
+}
+
+/**
  * The advice appended to a failure that may have happened after a save
  * (lib/cli.php and the API's Create). Only Create and Apply leave a tunnel
  * whose apply `tunnel.php apply` completes; for the other writers the list
@@ -558,7 +576,7 @@ function wgct_failure_footer(string $cmd, string $uuid): string {
         'apply' => "The tunnel's apply is incomplete: run {$apply} again and check `tunnel.php status`.",
         'edit' => 'If this happened after the save, the change is in config and its apply may be incomplete: '
             . "run {$apply}{$which} (it runs the apply the change still needs) and check `tunnel.php status`.",
-        'remove', 'rebind', 'adopt', 'ensure-sentinel' => 'If this happened after the save, the change is in config '
+        'remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel' => 'If this happened after the save, the change is in config '
             . 'and its apply may be incomplete: check `tunnel.php status` and `tunnel.php list` for what is left.',
         default => '',
     };
@@ -1797,6 +1815,10 @@ function wgct_apply_selftest(): int {
     wgct_check($t, 'apply: a mark that fails after the save is noted in the result (saved stays true), never thrown',
         $failedMark['saved'] === true && $failedMark['ok'] === true && str_contains($failedMark['errors']['pending'] ?? '', 'disk full')
         && wgct_mark_after_save($saved, function (): void {}) === $saved);
+    $failedForget = wgct_forget_after_save($saved, function (): void { throw new \RuntimeException('still held'); });
+    wgct_check($t, 'apply: a pending record that cannot be dropped after the save is noted in the result, never thrown, so the apply still runs',
+        $failedForget['saved'] === true && $failedForget['ok'] === true && str_contains($failedForget['errors']['pending'] ?? '', 'still held')
+        && wgct_forget_after_save($saved, function (): void {}) === $saved);
     wgct_check($t, 'apply: the Apply button re-runs the recorded mode; Create\'s first apply and no record re-run as the tunnel apply',
         wgct_rerun_mode('filter') === 'filter' && wgct_rerun_mode('routes') === 'routes'
         && wgct_rerun_mode('first') === 'tunnel' && wgct_rerun_mode('tunnel') === 'tunnel' && wgct_rerun_mode(null) === 'tunnel');
@@ -1842,8 +1864,8 @@ function wgct_apply_selftest(): int {
     wgct_check($t, 'apply: edit footer names `tunnel.php apply <uuid>` and status',
         str_contains(wgct_failure_footer('edit', $u1), "`tunnel.php apply {$u1}`")
         && str_contains(wgct_failure_footer('edit', $u1), '`tunnel.php status`'));
-    $others = array_map(fn (string $c): string => wgct_failure_footer($c, $u1), ['remove', 'rebind', 'adopt', 'ensure-sentinel']);
-    wgct_check($t, 'apply: remove, rebind, adopt and ensure-sentinel footers point to status and the list, never to apply',
+    $others = array_map(fn (string $c): string => wgct_failure_footer($c, $u1), ['remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel']);
+    wgct_check($t, 'apply: remove, rebind, adopt, stop-managing and ensure-sentinel footers point to status and the list, never to apply',
         array_filter($others, fn (string $f): bool => str_contains($f, 'tunnel.php apply') || !str_contains($f, '`tunnel.php status`')
             || !str_contains($f, '`tunnel.php list`')) === []);
     wgct_check($t, 'apply: commands that never save get no footer',

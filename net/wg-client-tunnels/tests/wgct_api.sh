@@ -37,16 +37,17 @@
 # Case 1: the read-only user's measure_mtu POST is refused. core's throwReadOnly() raises a UserException, which
 #         core's API front controller answers as HTTP 500 with the message "User NAME denied for write access
 #         (user-config-readonly set)" (UserBaseException::getHttpCode() is 500), so "refused" means that pair.
-# Case 2: its dry=1 POSTs to edit, remove, adopt and the sentinel are refused, and configd's log shows no plugin
+# Case 2: its dry=1 POSTs to edit, remove, adopt, stop_managing and the sentinel are refused, and configd's log shows no plugin
 #         action in that window. The control user's dry sentinel preview answers 200 and does appear in the log, so
 #         the check can see what it looks for.
 # Case 2a: the service controller guards all four stock actions as it guards its own sentinel action: the
 #         read-only user's POSTs to service/stop, start, restart and reconfigure are refused the same way, configd's
 #         log shows no plugin action in that window, and the plugin's status is as before. The control user's Apply
 #         (service/reconfigure) is case 7.
-# Case 2b: every request the plugin refuses answers status failed: a GET to create, an empty create form, edit
-#         with a value that is not a uuid, edit with dry=yes, remove with a value that is not a uuid, measure_mtu
-#         without a WAN and the sentinel with dry=yes.
+# Case 2b: every request the plugin refuses answers status failed: a GET to create and to stop_managing, an empty
+#         create form, edit and stop_managing with a value that is not a uuid, both with dry=yes, remove with a value
+#         that is not a uuid, measure_mtu without a WAN and the sentinel with dry=yes. configd's log shows no plugin
+#         action in that window.
 # Case 2c: a value that reaches a command line is never read as an option. The control user's measure_mtu with the
 #         WAN `--selftest`, and with a WAN followed by a line break, and its rebind to the WAN `--selftest` are
 #         refused by the controller, and configd logs neither a measurement nor a rebind. The request
@@ -243,7 +244,7 @@ refused() {
 
 # plugin actions configd logged after MARK (wgct_marks.sh): the lines that name one of the actions with a side
 # effect or a preview
-ACTIONS='previewing the (removal|adoption|no-default)|ensuring the no-default|removing WireGuard upstream|adopting WireGuard instance|measuring the tunnel MTU|applying WireGuard upstream tunnel [0-9a-f]|rebinding WireGuard|(reconfiguring|reloading|starting|stopping) WireGuard upstream tunnel IPv6 routes'
+ACTIONS='previewing the (removal|adoption|end of management|no-default)|ending the management|ensuring the no-default|removing WireGuard upstream|adopting WireGuard instance|measuring the tunnel MTU|applying WireGuard upstream tunnel [0-9a-f]|rebinding WireGuard|(reconfiguring|reloading|starting|stopping) WireGuard upstream tunnel IPv6 routes'
 actions() {
     lcount configd "$1" -E -e "$ACTIONS"
 }
@@ -260,7 +261,7 @@ check "read-only user: measure_mtu POST is refused" \
 
 # case 2
 mark=$(lmark configd)
-for what in "tunnels/edit/$UUID" "tunnels/remove/$UUID" "tunnels/adopt/$UUID" service/sentinel; do
+for what in "tunnels/edit/$UUID" "tunnels/remove/$UUID" "tunnels/adopt/$UUID" "tunnels/stop_managing/$UUID" service/sentinel; do
     check "read-only user: dry=1 POST to $(echo "$what" | sed "s/$UUID/<uuid>/") is refused" \
         "$(refused "$RO_CRED" "$what" -d dry=1)" refused
 done
@@ -279,8 +280,11 @@ check "read-only user: no plugin action in configd's log after the four service 
 status_of() {
     $PHP -r '$j = json_decode((string)file_get_contents($argv[1]), true); echo is_array($j) ? ($j["status"] ?? "none") : "not-json";' "$T/body"
 }
+mark=$(lmark configd)
 curl -sk -m 150 -o "$T/body" -u "$CTL_CRED" "$API/tunnels/create" > /dev/null
 statuses="get-create=$(status_of)"
+curl -sk -m 150 -o "$T/body" -u "$CTL_CRED" "$API/tunnels/stop_managing/$UUID" > /dev/null
+statuses="$statuses get-stop=$(status_of)"
 call "$CTL_CRED" tunnels/create > /dev/null
 statuses="$statuses empty-create=$(status_of)"
 call "$CTL_CRED" tunnels/edit/not-a-uuid > /dev/null
@@ -289,12 +293,17 @@ call "$CTL_CRED" "tunnels/edit/$UUID" -d dry=yes > /dev/null
 statuses="$statuses edit-dry-yes=$(status_of)"
 call "$CTL_CRED" tunnels/remove/not-a-uuid > /dev/null
 statuses="$statuses remove-not-a-uuid=$(status_of)"
+call "$CTL_CRED" tunnels/stop_managing/not-a-uuid > /dev/null
+statuses="$statuses stop-not-a-uuid=$(status_of)"
+call "$CTL_CRED" "tunnels/stop_managing/$UUID" -d dry=yes > /dev/null
+statuses="$statuses stop-dry-yes=$(status_of)"
 call "$CTL_CRED" tunnels/measure_mtu -d "endpoint=$ENDPOINT" > /dev/null
 statuses="$statuses measure-no-wan=$(status_of)"
 call "$CTL_CRED" service/sentinel -d dry=yes > /dev/null
 statuses="$statuses sentinel-dry-yes=$(status_of)"
 check "api: every refused request answers status failed" "$statuses" \
-    "get-create=failed empty-create=failed edit-not-a-uuid=failed edit-dry-yes=failed remove-not-a-uuid=failed measure-no-wan=failed sentinel-dry-yes=failed"
+    "get-create=failed get-stop=failed empty-create=failed edit-not-a-uuid=failed edit-dry-yes=failed remove-not-a-uuid=failed stop-not-a-uuid=failed stop-dry-yes=failed measure-no-wan=failed sentinel-dry-yes=failed"
+check "api: none of those refused requests reached configd" "$(actions "$mark")" 0
 
 # case 2c: the controller's own refusal, by its message, of the body the last request left
 refusal_of() {

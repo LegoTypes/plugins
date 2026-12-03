@@ -41,7 +41,8 @@ require_once __DIR__ . '/rules.php';
 require_once __DIR__ . '/selftest.php';
 
 const WGCT_CLI_USAGE = <<<'TXT'
-Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit, remove, rebind, adopt, ensure-sentinel)
+Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit, remove, rebind, adopt,
+                                                             stop-managing, ensure-sentinel)
   The options stand before COMMAND. Every word after COMMAND is its argument, whatever it starts with.
   list                                managed tunnels, and WireGuard instances the plugin does not manage
   status                              findings only
@@ -51,6 +52,7 @@ Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit
   remove UUID                         remove a managed tunnel and everything it owns
   rebind UUID WAN [STALE_ROUTE_UUID]  bind an unbound tunnel to WAN, optionally deleting a stale route
   adopt UUID                          manage an existing WireGuard instance
+  stop-managing UUID                  stop managing a tunnel and keep it: the inverse of adopt
   ensure-sentinel                     check the default-route exclusion: create or repair the NO_DEFAULT4/NO_DEFAULT6 gateways
   measure-mtu WAN ENDPOINT            measure the tunnel MTU for WAN -> ENDPOINT
   apply UUID [MODE]                   run a tunnel's apply again; without MODE, the apply its saved change still
@@ -62,13 +64,16 @@ Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit
        tunnel.php --selftest               the self-tests; --selftest takes no other argument
 TXT;
 /* the write actions, whose --dry validates and writes nothing; any other command refuses --dry */
-const WGCT_CLI_DRY_COMMANDS = ['create', 'edit', 'remove', 'rebind', 'adopt', 'ensure-sentinel'];
+const WGCT_CLI_DRY_COMMANDS = ['create', 'edit', 'remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel'];
 const WGCT_CLI_OTHER_COMMANDS = ['list', 'status', 'reconcile', 'measure-mtu', 'apply', 'release-holds'];
 /* every command, and the most arguments it takes after its name */
 const WGCT_CLI_ARGUMENTS = [
     'list' => 0, 'status' => 0, 'reconcile' => 0, 'create' => 0, 'edit' => 0, 'ensure-sentinel' => 0, 'release-holds' => 0,
-    'remove' => 1, 'adopt' => 1, 'measure-mtu' => 2, 'apply' => 2, 'rebind' => 3,
+    'remove' => 1, 'adopt' => 1, 'stop-managing' => 1, 'measure-mtu' => 2, 'apply' => 2, 'rebind' => 3,
 ];
+
+/* the word a notice's line starts with, by its level */
+const WGCT_CLI_NOTICE_WORDS = ['block' => 'BLOCKED', 'warn' => 'WARNING', 'info' => 'NOTE'];
 
 /**
  * tunnel.php's arguments, read by position. Pure.
@@ -238,6 +243,9 @@ function wgct_cli_main(array $args): int {
             case 'adopt':
                 $uuid = wgct_cli_uuid($arguments[0] ?? '');
                 return wgct_cli_emit(wgct_config_action(fn (): array => wgct_adopt_commit($uuid, $dry), $dry), $json);
+            case 'stop-managing':
+                $uuid = wgct_cli_uuid($arguments[0] ?? '');
+                return wgct_cli_emit(wgct_stop_action($uuid, $dry), $json);
             case 'ensure-sentinel':
                 return wgct_cli_emit(wgct_routing_action(fn (): array => wgct_sentinel_commit($dry), $dry), $json);
             case 'measure-mtu':
@@ -322,6 +330,9 @@ function wgct_cli_emit(array $r, bool $json): int {
     }
     foreach ($r['changes'] as $line) {
         echo "  {$line}\n";
+    }
+    foreach ($r['notices'] as $notice) {
+        echo '  ', WGCT_CLI_NOTICE_WORDS[$notice['level']], " {$notice['text']}\n";
     }
     foreach ($r['errors'] as $key => $message) {
         printf("ERROR%s: %s\n", is_string($key) && $key !== 'general' ? " ({$key})" : '', $message);
@@ -721,8 +732,17 @@ function wgct_cli_own_selftest(): int {
         !str_contains(wgct_cli_failure_message('rebind', 'x', true, $lower), 'tunnel.php apply')
         && !str_contains(wgct_cli_failure_message('adopt', 'x', true, $lower), 'tunnel.php apply')
         && !str_contains(wgct_cli_failure_message('ensure-sentinel', 'x', true, ''), 'tunnel.php apply'));
-    wgct_check($t, 'cli: --dry is taken by create, edit, remove, rebind, adopt and ensure-sentinel',
-        array_filter(['create', 'edit', 'remove', 'rebind', 'adopt', 'ensure-sentinel'], fn (string $c): bool => !wgct_cli_takes_dry($c)) === []);
+    wgct_check($t, 'cli: stop-managing is in the usage and takes one argument and --dry; its failure after a save reads as remove\'s',
+        str_contains(WGCT_CLI_USAGE, "\n  stop-managing UUID ") && wgct_cli_parse(['--dry', 'stop-managing', $lower])['error'] === null
+        && wgct_cli_parse(['stop-managing', $lower, 'x'])['error'] === 'stop-managing takes at most 1 argument, 2 given'
+        && wgct_failure_footer('stop-managing', $lower) === wgct_failure_footer('remove', $lower) && wgct_failure_footer('remove', $lower) !== '');
+    $notice = fn (string $level): array => ['level' => $level, 'text' => 'the text', 'page' => 'gateways', 'id' => $lower];
+    ob_start();
+    $code = wgct_cli_emit(wgct_result(['ok' => true, 'dry' => true, 'changes' => ['a change'], 'notices' => [$notice('block'), $notice('warn'), $notice('info')]]), false);
+    wgct_check($t, 'cli: each notice is a line after the changes, with its level',
+        (string)ob_get_clean() === "  a change\n  BLOCKED the text\n  WARNING the text\n  NOTE the text\nDRY RUN - validated, nothing written\n" && $code === 0);
+    wgct_check($t, 'cli: --dry is taken by create, edit, remove, rebind, adopt, stop-managing and ensure-sentinel',
+        array_filter(['create', 'edit', 'remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel'], fn (string $c): bool => !wgct_cli_takes_dry($c)) === []);
     wgct_check($t, 'cli: --dry is refused, not ignored, by apply, reconcile, list, status, measure-mtu and release-holds',
         array_filter(WGCT_CLI_OTHER_COMMANDS, 'wgct_cli_takes_dry') === [] && count(WGCT_CLI_OTHER_COMMANDS) === 6
         && in_array('release-holds', WGCT_CLI_OTHER_COMMANDS, true));
@@ -796,7 +816,7 @@ function wgct_cli_own_selftest(): int {
         && $error(['']) === 'unknown command ' && $error(['-json', 'list']) === 'unknown command -json');
     $dryApply = wgct_cli_parse(['--json', '--dry', 'apply', $lower]);
     wgct_check($t, 'parse: --dry on a command without a dry run is refused, and the refusal says it was a dry run',
-        $dryApply['error'] === '--dry applies to the write actions only (create, edit, remove, rebind, adopt, ensure-sentinel); apply has no dry run'
+        $dryApply['error'] === '--dry applies to the write actions only (create, edit, remove, rebind, adopt, stop-managing, ensure-sentinel); apply has no dry run'
         && $dryApply['dry'] === true && $dryApply['json'] === true
         && array_filter(WGCT_CLI_OTHER_COMMANDS, fn (string $c): bool => $error(['--dry', $c]) === null) === []
         && array_filter(WGCT_CLI_DRY_COMMANDS, fn (string $c): bool => $error(['--dry', $c]) !== null) === []);
@@ -828,11 +848,16 @@ function wgct_cli_own_selftest(): int {
      * its command takes arguments, or a word that is no slot, fails its case here.
      */
     $actionFile = '/usr/local/opnsense/service/conf/actions.d/actions_wgclienttunnels.conf';
-    $actions = wgct_cli_selftest_actions(is_readable($actionFile) ? (string)file_get_contents($actionFile) : '');
-    wgct_check($t, 'parse: the installed action file runs tunnel.php from ten actions, each with --json before its command',
-        array_keys($actions) === ['apply', 'apply_mode', 'remove', 'remove_dry', 'rebind', 'adopt', 'adopt_dry', 'ensure_sentinel',
-            'ensure_sentinel_dry', 'measure_mtu']
+    $conf = is_readable($actionFile) ? (string)file_get_contents($actionFile) : '';
+    $actions = wgct_cli_selftest_actions($conf);
+    wgct_check($t, 'parse: the installed action file runs tunnel.php from twelve actions, each with --json before its command',
+        array_keys($actions) === ['apply', 'apply_mode', 'remove', 'remove_dry', 'rebind', 'adopt', 'adopt_dry', 'stop_managing',
+            'stop_managing_dry', 'ensure_sentinel', 'ensure_sentinel_dry', 'measure_mtu']
         && array_filter($actions, fn (array $a): bool => ($a['words'][0] ?? '') !== '--json') === []);
+    wgct_check($t, 'parse: the two actions of Stop managing run stop-managing, one of them with --dry, and only wheel and the web server may call them',
+        ($actions['stop_managing']['words'] ?? []) === ['--json', 'stop-managing']
+        && ($actions['stop_managing_dry']['words'] ?? []) === ['--json', '--dry', 'stop-managing']
+        && preg_match_all('/^\[stop_managing(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 2);
     foreach ($actions as $action => ['words' => $words, 'slots' => $slots, 'parameters' => $parameters]) {
         $isDry = in_array('--dry', $words, true);
         $command = $words === [] ? '' : $words[count($words) - 1];

@@ -26,7 +26,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * The action planners: Create, Rebind, Adopt,
- * Remove and the default-route sentinel. Each is a pure function from a
+ * Stop managing, Remove and the default-route sentinel. Each is a pure function from a
  * snapshot of core config -- wgct_action_snapshot() in writer.php, or the
  * fixture below -- to the exact objects to write, a change list, and the
  * reasons it cannot proceed. Nothing here reads config or holds a key.
@@ -45,6 +45,7 @@
 require_once __DIR__ . '/tunnels.php';
 require_once __DIR__ . '/refs.php';
 require_once __DIR__ . '/wgconf.php';
+require_once __DIR__ . '/mirror.php';
 require_once __DIR__ . '/selftest.php';
 
 /* the far gateway 10.2.0.(3+N) must stay inside the /24 */
@@ -73,13 +74,15 @@ const WGCT_SENTINEL_GW_DESCR = 'Sentinel: blocks non-native gateways from the de
  * WGCT_EDIT_FIELDS or 'general'); the other actions' are a list. After a
  * save, a failed apply step adds the key 'apply'. apply_mode is the mode an
  * Edit's or an apply's steps came from (wgct_apply_mode_steps()), '' otherwise.
+ * A notice says what a person should know or do beside the changes: page is a key
+ * of the page's links map, or '', and id what it opens there, or ''.
  *
  * @param array $over keys to set
- * @return array{ok: bool, saved: bool, dry: bool, errors: array, changes: list<string>, uuid: string, gateways: list<string>, steps: list<array{0: string, 1: list<string>}>, route_todos: array<string, string>, reset_interface: ?string, apply: list<array{action: string, result: string}>, after: array, apply_mode: string}
+ * @return array{ok: bool, saved: bool, dry: bool, errors: array, changes: list<string>, notices: list<array{level: 'block'|'warn'|'info', text: string, page: string, id: string}>, uuid: string, gateways: list<string>, steps: list<array{0: string, 1: list<string>}>, route_todos: array<string, string>, reset_interface: ?string, apply: list<array{action: string, result: string}>, after: array, apply_mode: string}
  */
 function wgct_result(array $over = []): array {
     return $over + [
-        'ok' => false, 'saved' => false, 'dry' => false, 'errors' => [], 'changes' => [], 'uuid' => '',
+        'ok' => false, 'saved' => false, 'dry' => false, 'errors' => [], 'changes' => [], 'notices' => [], 'uuid' => '',
         'gateways' => [], 'steps' => [], 'route_todos' => [], 'reset_interface' => null, 'apply' => [], 'after' => [],
         'apply_mode' => '',
     ];
@@ -972,6 +975,108 @@ function wgct_plan_adopt(array $snap, string $uuid): array {
 }
 
 /**
+ * Stop managing a tunnel, the inverse of Adopt: its instance leaves the managed list, and every hold record of its
+ * gateways goes. A gateway the plugin holds down is released as a package removal releases it (wgct_release_plan()), but
+ * nothing keeps the record of one that stays marked down, so a warning names each of those. A mark no record explains is
+ * the user's and is never touched. A tunnel whose instance or interface is gone no longer leads to its gateways: its
+ * records are then those of every gateway no WireGuard instance stands behind, which stay marked down, as their path is
+ * dead. Nothing is refused for a reference, as nothing is deleted. Pure.
+ *
+ * @param array  $snap the action snapshot
+ * @param string $uuid the managed instance
+ * @param array{rows: list<array>, live_boot: string, previous_boot: ?string, readings: ?array, pending: bool, clamp: ?array, ipv6_routes: bool} $live
+ *        rows, live_boot and previous_boot as wgct_engine_holds() gives them, the dpinger readings (wgct_collect_dpinger()),
+ *        whether an apply of the tunnel is pending, its clamp as rendered (wgct_clamp_for()), and whether the plugin
+ *        maintains its IPv6 routes
+ * @return array{errors: list<string>, changes: list<string>, notices: list<array{level: 'block'|'warn'|'info', text: string, page: string, id: string}>, managed: list<string>, release: list<string>, records: list<string>, left_down: list<string>}
+ *         release, records and left_down hold gateway uuids, sorted
+ */
+function wgct_plan_stop(array $snap, string $uuid, array $live): array {
+    $core = $snap['core'];
+    $plan = ['errors' => [], 'changes' => [], 'notices' => [], 'managed' => $snap['managed'], 'release' => [], 'records' => [], 'left_down' => []];
+    if (!in_array($uuid, $snap['managed'], true)) {
+        $plan['errors'][] = 'not a managed tunnel';
+        return $plan;
+    }
+    $derived = wgct_derive($core, [$uuid]);
+    $t = $derived['tunnels'][0];
+    $opt = $t['interface'];
+    $wgDevices = wgct_wg_devices($core);
+    $names = [];
+    foreach ($core['gateways'] as $gwName => $g) {
+        if ($opt !== null ? $g['interface'] === $opt : !isset($wgDevices[$core['interfaces'][$g['interface']]['if'] ?? ''])) {
+            $names[$g['uuid']] = (string)$gwName;
+        }
+    }
+    $rows = array_values(array_filter($live['rows'], fn (array $row): bool => isset($names[$row['gateway']])));
+    $records = array_values(array_unique(array_column($rows, 'gateway')));
+    sort($records);
+    if ($records !== [] && $live['live_boot'] === '') {
+        $plan['errors'][] = 'the boot ID (kern.boot_id) cannot be read, so the plugin cannot tell whether it marked '
+            . implode(', ', array_map(fn (string $gw): string => $names[$gw], $records)) . ' down or you did; nothing was changed';
+        return $plan;
+    }
+
+    /* what becomes of each gateway with a record, and why one stays marked down */
+    $ended = wgct_release_plan($rows, $live['live_boot'], $live['previous_boot'], $core['gateways'],
+        wgct_mirror_inputs($derived)['pairs'], $live['readings']);
+    $why = array_fill_keys($ended['keep'], 'its IPv4 tunnel does not read healthy, so its path may be dead');
+    if ($opt === null) {
+        $why = array_fill_keys([...$ended['release'], ...$ended['keep']], 'the WireGuard instance or the interface behind it is gone');
+        $ended['release'] = [];
+    }
+    foreach ($ended['prune'] as $gw) {
+        if ($core['gateways'][$names[$gw]]['force_down']) {
+            $why[$gw] = 'the plugin\'s record of the mark is from another boot or another firewall, so the mark counts as yours';
+        }
+    }
+    ksort($why);
+    $plan['managed'] = array_values(array_diff($snap['managed'], [$uuid]));
+    $plan['release'] = $ended['release'];
+    $plan['records'] = $records;
+    $plan['left_down'] = array_map('strval', array_keys($why));
+
+    $gone = !isset($core['instances'][$uuid]);
+    if ($gone) {
+        $plan['changes'][] = "drop {$uuid} from the managed list (its WireGuard instance is already gone)";
+    } else {
+        $plan['changes'][] = "the plugin stops managing {$t['name']}" . ($t['device'] !== '' ? " ({$t['device']})" : '')
+            . ': its own firewall rules and MSS clamp for the tunnel end, with the choices made for them';
+        $plan['changes'][] = 'the tunnel stays as it is: WireGuard instance and peer, interface, gateways, routes, NAT, your firewall rules and gateway groups';
+    }
+    foreach ($plan['release'] as $gw) {
+        $plan['changes'][] = "gateway {$names[$gw]}: no longer marked down in core";
+    }
+
+    $notice = function (string $level, string $text, string $page = '', string $id = '') use (&$plan): void {
+        $plan['notices'][] = ['level' => $level, 'text' => $text, 'page' => $page, 'id' => $id];
+    };
+    foreach ($why as $gw => $reason) {
+        $notice('warn', "{$names[$gw]} stays marked down in core: {$reason}. The plugin will not clear the mark later;"
+            . ' once its tunnel works, untick Mark Gateway as Down on System: Gateways', 'gateways', (string)$gw);
+    }
+    $mss = $live['clamp']['v4'] ?? null;
+    if ($mss !== null && $t['mss'] === '') {
+        /* core's MSS field holds the value before it takes the IPv4 headers off (filter.inc) */
+        $notice('warn', "the plugin lowers the TCP MSS on this tunnel to {$mss} for IPv4, and nothing does afterwards: connections can stall"
+            . " on a WAN with a smaller MTU. To keep it, set MSS to " . ($mss + 40) . " on the tunnel's interface; core takes 40 off for IPv4 and 60 for IPv6",
+            'iface', (string)$opt);
+    }
+    $gateways6 = $opt === null ? [] : array_filter($names, fn (string $gwName): bool => $core['gateways'][$gwName]['ipprotocol'] === 'inet6');
+    if ($live['ipv6_routes'] && $gateways6 !== []) {
+        $list = implode(', ', $gateways6);
+        $notice('warn', "core adds no route to the far gateway of an IPv6 tunnel, so the plugin does. The route to this tunnel's IPv6 monitor goes at once,"
+            . " so {$list} may read down, and IPv6 stops working at the next tunnel restart or reboot unless you add the routes yourself", 'routes');
+    }
+    if ($live['pending'] && !$gone) {
+        $notice('warn', 'a saved change of this tunnel has not been applied, and the plugin will not apply it afterwards: use Apply on the core pages'
+            . ' (VPN: WireGuard, System: Routes, System: Gateways, Firewall: NAT: Source NAT)', 'instance');
+    }
+    $notice('info', 'the default-route guard and the NO_DEFAULT4 and NO_DEFAULT6 gateways are not per tunnel: they keep working as they do now');
+    return $plan;
+}
+
+/**
  * Remove a managed tunnel, or say why not. Pure.
  *
  * @param array  $snap the action snapshot
@@ -1090,7 +1195,7 @@ function wgct_plan_remove(array $snap, array $refs, string $uuid): array {
         $c[] = count($plan['snat']) . " outbound NAT rule(s) on {$opt}";
     }
     $c[] = 'the plugin stops managing it' . (count($plan['held']) !== count($snap['held']) ? '; its gateways leave the held set' : '');
-    $plan['changes'] = array_merge($c, $kept);
+    $plan['changes'] = [...$c, ...$kept, 'to keep the tunnel and only stop managing it, use Stop managing'];
     return $plan;
 }
 
@@ -1769,6 +1874,109 @@ function wgct_actions_selftest(): int {
         ['id' => 'if:opt14', 'what' => 'interface opt14', 'gateways' => ['tun_d'], 'interfaces' => []],
     ];
     wgct_check($t, 'remove: its own NAT rule, endpoint route and interface do not refuse it', wgct_plan_remove($snap, $ownRefs, 'i-d')['errors'] === []);
+    $lines = wgct_plan_remove($snap, [], 'i-d')['changes'];
+    wgct_check($t, 'remove: the change list ends with the way to keep the tunnel; an instance that is gone has nothing to keep',
+        end($lines) === 'to keep the tunnel and only stop managing it, use Stop managing'
+        && !$has(wgct_plan_remove($s, [], 'i-gone')['changes'], 'Stop managing'));
+
+    /* ---- stop managing ---- */
+    $boot = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    $held = fn (string $gateway, string $at = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'): array
+        => ['gateway' => $gateway, 'boot' => $at, 'underlay' => '', 'taken_at' => 1700000000];
+    $healthy = ['loss' => ['tun_a' => 0], 'sock_age' => ['tun_a' => 600]];
+    $dead = ['loss' => ['tun_a' => 100], 'sock_age' => ['tun_a' => 600]];
+    $live = ['rows' => [], 'live_boot' => $boot, 'previous_boot' => null, 'readings' => $healthy, 'pending' => false, 'clamp' => null,
+        'ipv6_routes' => false];
+    $down = function (string ...$names) use ($snap): array {
+        foreach ($names as $name) {
+            $snap['core']['gateways'][$name]['force_down'] = true;
+        }
+        return $snap;
+    };
+    $lists = fn (array $plan): array => [$plan['errors'], $plan['release'], $plan['records'], $plan['left_down']];
+    $on = fn (array $plan, string $page): array => array_values(array_filter($plan['notices'], fn (array $n): bool => $n['page'] === $page));
+    $p = wgct_plan_stop($snap, 'i-b', $live);
+    wgct_check($t, 'stop: the instance leaves the managed list, the others stay in order; nothing is released and no change line names a deletion',
+        $lists($p) === [[], [], [], []] && $p['managed'] === ['i-a', 'i-d'] && $has($p['changes'], 'tun_b (wg2)')
+        && !$has($p['changes'], 'delete') && !$has($p['changes'], 'remove'));
+    wgct_check($t, 'stop: without a hold, a clamp, IPv6 routes or a pending apply the one notice says the default-route guard keeps working',
+        count($p['notices']) === 1 && $p['notices'][0]['level'] === 'info' && $p['notices'][0]['page'] === '' && $p['notices'][0]['id'] === ''
+        && str_contains($p['notices'][0]['text'], 'default-route guard'));
+    $p = wgct_plan_stop($down('tun_a'), 'i-a', ['rows' => [$held('g-a4')]] + $live);
+    wgct_check($t, 'stop: a held IPv4 gateway is released and its record goes',
+        $lists($p) === [[], ['g-a4'], ['g-a4'], []] && $has($p['changes'], 'gateway tun_a:') && $on($p, 'gateways') === []);
+    $p = wgct_plan_stop($down('tun_a-ipv6'), 'i-a', ['rows' => [$held('g-a6')]] + $live);
+    wgct_check($t, 'stop: a held IPv6 gateway is released while its IPv4 tunnel reads healthy', $lists($p) === [[], ['g-a6'], ['g-a6'], []]);
+    $leftDown = function (array $plan) use ($lists, $on): bool {
+        $n = $on($plan, 'gateways');
+        return $lists($plan) === [[], [], ['g-a6'], ['g-a6']] && count($n) === 1 && $n[0]['level'] === 'warn' && $n[0]['id'] === 'g-a6'
+            && str_contains($n[0]['text'], 'tun_a-ipv6') && str_contains($n[0]['text'], 'System: Gateways');
+    };
+    wgct_check($t, 'stop: over a dead IPv4 tunnel, or with no readings, a held IPv6 gateway stays marked down, its record goes and a warning names it',
+        $leftDown(wgct_plan_stop($down('tun_a-ipv6'), 'i-a', ['rows' => [$held('g-a6')], 'readings' => $dead] + $live))
+        && $leftDown(wgct_plan_stop($down('tun_a-ipv6'), 'i-a', ['rows' => [$held('g-a6')], 'readings' => null] + $live)));
+    $p = wgct_plan_stop($down('tun_a', 'tun_a-ipv6'), 'i-a', ['rows' => [$held('g-a6'), $held('g-a4')]] + $live);
+    wgct_check($t, 'stop: with both held the IPv4 gateway is released and the IPv6 one stays down, whatever the readings: its tunnel was down until now',
+        $lists($p) === [[], ['g-a4'], ['g-a4', 'g-a6'], ['g-a6']]);
+    $p = wgct_plan_stop($down('tun_a', 'tun_d'), 'i-a', ['rows' => [$held('g-d4'), $held('g-a4')]] + $live);
+    wgct_check($t, 'stop: another tunnel\'s hold record is in no list',
+        $lists($p) === [[], ['g-a4'], ['g-a4'], []]
+        && $lists(wgct_plan_stop($down('tun_d'), 'i-a', ['rows' => [$held('g-d4')], 'live_boot' => ''] + $live)) === [[], [], [], []]);
+    $p = wgct_plan_stop($down('tun_a'), 'i-a', ['rows' => [$held('g-a4')], 'live_boot' => ''] + $live);
+    wgct_check($t, 'stop: a record of one of its gateways and no boot id => refused, naming the gateway, and nothing else is in the plan',
+        count($p['errors']) === 1 && str_contains($p['errors'][0], 'tun_a') && $p['changes'] === [] && $p['notices'] === []
+        && $p['managed'] === $snap['managed'] && $p['release'] === [] && $p['records'] === [] && $p['left_down'] === []);
+    wgct_check($t, 'stop: no record and no boot id => not refused',
+        $lists(wgct_plan_stop($snap, 'i-a', ['live_boot' => ''] + $live)) === [[], [], [], []]);
+    $p = wgct_plan_stop($down('tun_a', 'tun_a-ipv6'), 'i-a', $live);
+    wgct_check($t, 'stop: a gateway marked down by hand, with no record, is untouched and not listed',
+        $lists($p) === [[], [], [], []] && $on($p, 'gateways') === [] && !$has($p['changes'], 'tun_a:'));
+    $p = wgct_plan_stop($down('tun_a'), 'i-a', ['rows' => [$held('g-a4', 'ffff')]] + $live);
+    wgct_check($t, 'stop: a record of another boot or firewall proves nothing: the gateway is not released, its record goes and a warning names it',
+        $lists($p) === [[], [], ['g-a4'], ['g-a4']] && array_column($on($p, 'gateways'), 'id') === ['g-a4']
+        && $lists(wgct_plan_stop($down('tun_a'), 'i-a', ['rows' => [$held('g-a4', 'ffff')], 'previous_boot' => 'ffff'] + $live))
+            === [[], ['g-a4'], ['g-a4'], []]);
+    wgct_check($t, 'stop: a record whose gateway was released by hand goes, and nothing is said of the gateway',
+        $lists($p = wgct_plan_stop($snap, 'i-a', ['rows' => [$held('g-a4')]] + $live)) === [[], [], ['g-a4'], []] && $on($p, 'gateways') === []);
+
+    /* the notices */
+    $clamped = ['clamp' => wgct_clamp_for(wgct_derive($snap['core'], ['i-d'])['tunnels'][0], true)] + $live;
+    $n = $on(wgct_plan_stop($snap, 'i-d', $clamped), 'iface');
+    wgct_check($t, 'stop: a clamp and no interface MSS => a warning with the IPv4 value the plugin sets (1336) and the MSS field\'s value for it (1376: core takes 40 off)',
+        count($n) === 1 && $n[0]['level'] === 'warn' && $n[0]['id'] === 'opt14' && str_contains($n[0]['text'], '1336')
+        && str_contains($n[0]['text'], 'MSS to 1376'));
+    $s = $snap;
+    $s['core']['interfaces']['opt14']['mss'] = '1376';
+    wgct_check($t, 'stop: an interface MSS, no clamp, or an MTU too small to clamp => no such warning',
+        $on(wgct_plan_stop($s, 'i-d', $clamped), 'iface') === [] && $on(wgct_plan_stop($snap, 'i-d', $live), 'iface') === []
+        && $on(wgct_plan_stop($snap, 'i-d', ['clamp' => ['v4' => null, 'v6' => null]] + $live), 'iface') === []);
+    $n = $on(wgct_plan_stop($snap, 'i-a', ['ipv6_routes' => true] + $live), 'routes');
+    wgct_check($t, 'stop: IPv6 routes the plugin maintains and an IPv6 gateway => a warning that names it; without either none',
+        count($n) === 1 && $n[0]['level'] === 'warn' && str_contains($n[0]['text'], 'tun_a-ipv6')
+        && $on(wgct_plan_stop($snap, 'i-b', ['ipv6_routes' => true] + $live), 'routes') === []
+        && $on(wgct_plan_stop($snap, 'i-a', $live), 'routes') === []);
+    $n = $on(wgct_plan_stop($snap, 'i-a', ['pending' => true] + $live), 'instance');
+    wgct_check($t, 'stop: an apply still pending => allowed, with a warning', count($n) === 1 && $n[0]['level'] === 'warn');
+
+    /* an instance or an interface that is gone */
+    $s = $snap;
+    $s['managed'][] = 'i-gone';
+    $p = wgct_plan_stop($s, 'i-gone', ['pending' => true, 'rows' => [$held('g-d4')]] + $live);
+    wgct_check($t, 'stop: a deleted instance => allowed, one change line, and a live tunnel\'s record stays',
+        $lists($p) === [[], [], [], []] && $p['managed'] === ['i-a', 'i-b', 'i-d'] && count($p['changes']) === 1
+        && str_contains($p['changes'][0], 'already gone') && count($p['notices']) === 1);
+    $s = $down('tun_d', 'tun_a');
+    unset($s['core']['instances']['i-d']);
+    $p = wgct_plan_stop($s, 'i-d', ['rows' => [$held('g-d4'), $held('g-a4')]] + $live);
+    $u = $down('tun_d');
+    unset($u['core']['interfaces']['opt14']);
+    wgct_check($t, 'stop: a held gateway whose instance or interface is gone stays marked down, its record goes and a warning names it',
+        $lists($p) === [[], [], ['g-d4'], ['g-d4']] && array_column($on($p, 'gateways'), 'id') === ['g-d4']
+        && $lists(wgct_plan_stop($u, 'i-d', ['rows' => [$held('g-d4')]] + $live)) === [[], [], ['g-d4'], ['g-d4']]);
+    wgct_check($t, 'stop: an unmanaged instance => refused', wgct_plan_stop($snap, 'i-x', $live)['errors'] === ['not a managed tunnel']);
+    wgct_check($t, 'stop: a tunnel that a gateway group uses and whose interface has rules => not refused',
+        in_array('tun_a', $snap['core']['groups']['grp_a'], true) && wgct_plan_stop($snap, 'i-a', $live)['errors'] === []);
+    wgct_check($t, 'result: every action\'s result has notices, none unless it gives some', wgct_result()['notices'] === []);
     /* Remove: an IPv6 endpoint's /128, written in another notation, is removed */
     $s6 = $snap;
     $s6['core']['peers']['p-d']['serveraddress'] = '2001:db8::13';
