@@ -382,6 +382,30 @@ class TunnelsController extends ApiControllerBase
     }
 
     /**
+     * Stop managing, the inverse of Adopt: {dry: 1} previews. The tunnel stays; a gateway the plugin holds down for it
+     * is released, or named in the reply's notices when it stays marked down.
+     */
+    public function stopManagingAction(string $uuid = ''): array
+    {
+        if (!$this->request->isPost()) {
+            return ['status' => 'failed', 'result' => 'failed'];
+        }
+        $this->throwReadOnly();
+        require_once self::LIB . '/apply.php';
+        if (!wgct_valid_uuid($uuid)) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => ['not a tunnel uuid']];
+        }
+        $dry = wgct_dry_flag($this->request->getPost('dry'));
+        if ($dry === null) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => ['dry must be 1 (preview) or omitted/0 (run for real)']];
+        }
+        if ($dry) {
+            return wgct_configd_json('wgclienttunnels stop_managing_dry', [$uuid], 120);
+        }
+        return wgct_configd_json('wgclienttunnels stop_managing', [$uuid], 300);
+    }
+
+    /**
      * @param array        $errors  keyed by request field or 'general'
      * @param list<string> $changes
      * @param string       $form    the form id prefix: create or edit

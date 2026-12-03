@@ -216,7 +216,7 @@ function wgct_own_addresses_read(): ?array {
 /**
  * wgct_locked_commit() for an action. $mutate returns ['save' => bool,
  * 'result' => wgct_result()]. Unless it saved, config is re-read. Every
- * action writer (Create, Edit, Remove, Rebind, Adopt, the sentinel, a dry run
+ * action writer (Create, Edit, Remove, Rebind, Adopt, Stop managing, the sentinel, a dry run
  * of each included) comes through here, so here, under the lock, an action
  * refuses while a migration is pending: the engine model
  * it writes does not hold the managed list and the holds as this version reads them yet.
@@ -585,6 +585,90 @@ function wgct_remove_commit(string $uuid, bool $dry): array {
             'steps' => WGCT_REMOVE_APPLY_STEPS, 'route_todos' => $plan['routes'], 'reset_interface' => $plan['opt'],
         ])];
     }, 'remove ' . $uuid);
+}
+
+/**
+ * Stop managing's config write: the instance leaves the managed list with its rule choices, the hold records of its
+ * gateways go, and those the plugin holds down are released, in one save. Everything the plan decides from is read under
+ * the lock, but the dpinger readings.
+ *
+ * @param ?array $readings wgct_collect_dpinger(), read with no lock held, null when unavailable
+ * @return array wgct_result(): gateways are the released ones, whose alarm is replayed
+ */
+function wgct_stop_commit(string $uuid, bool $dry, ?array $readings): array {
+    return wgct_action_commit(function () use ($uuid, $dry, $readings): array {
+        $snap = wgct_action_snapshot();
+        $settings = new \OPNsense\WGClientTunnels\WGClientTunnels();
+        $enabled = $settings->enabled->isEqual('1');
+        $engine = new \OPNsense\WGClientTunnels\Engine();
+        $holds = wgct_engine_holds($engine, $snap['core']['gateways']);
+        $derived = wgct_derive($snap['core'], [$uuid]);
+        $plan = wgct_plan_stop($snap, $uuid, [
+            'rows' => $holds['rows'], 'live_boot' => $holds['live_boot'], 'previous_boot' => $holds['previous_boot'],
+            'readings' => $readings, 'pending' => wgct_apply_pending_record($uuid) !== null,
+            'clamp' => wgct_clamp_for($derived['tunnels'][0], $enabled && $settings->mss_clamp->isEqual('1')),
+            /* the route set has a line for this tunnel after its state line */
+            'ipv6_routes' => count(wgct_route_lines($derived, $enabled, $settings->ipv6_routes->isEqual('1'))) > 1,
+        ]);
+        if ($plan['errors'] !== []) {
+            return ['save' => false, 'result' => wgct_result(['errors' => $plan['errors'], 'dry' => $dry, 'uuid' => $uuid])];
+        }
+        $engine->setManaged($plan['managed']);
+        foreach (wgct_hold_items_of($engine->holdRows(), $plan['records']) as $item) {
+            $engine->holds->del($item);
+        }
+        $models = ['plugin' => $engine];
+        $released = [];
+        if ($plan['release'] !== []) {
+            foreach ($snap['core']['gateways'] as $name => $g) {
+                if (in_array($g['uuid'], $plan['release'], true)) {
+                    $released[] = (string)$name;
+                }
+            }
+            $models['gateways'] = new \OPNsense\Routing\Gateways();
+            wgct_apply_changes($models['gateways'], array_fill_keys($released, false));
+        }
+        $errors = [];
+        foreach ($models as $label => $model) {
+            $errors = array_merge($errors, wgct_model_errors($model, $label));
+        }
+        if ($errors !== []) {
+            return ['save' => false, 'result' => wgct_result(['errors' => $errors, 'changes' => $plan['changes'], 'dry' => $dry, 'uuid' => $uuid])];
+        }
+        if (!$dry) {
+            foreach ($models as $model) {
+                $model->serializeToConfig();
+            }
+        }
+        return ['save' => !$dry, 'result' => wgct_result([
+            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'notices' => $plan['notices'], 'uuid' => $uuid,
+            'gateways' => $released,
+            'steps' => $released === [] ? [['filter reload', []]] : [['interface routes configure', []], ['filter reload', []]],
+        ])];
+    }, 'stop managing ' . $uuid);
+}
+
+/**
+ * Stop managing: the dpinger readings with no lock held, then the order of every action that changes routing
+ * (wgct_routing_action()). Once saved, the tunnel's pending record is dropped before the apply runs, since no page shows
+ * the record of a tunnel the plugin does not manage, and one log line says what became of its gateways: a failed apply
+ * loses the result that names them.
+ *
+ * @return array wgct_result()
+ */
+function wgct_stop_action(string $uuid, bool $dry): array {
+    $readings = wgct_collect_dpinger();
+    return wgct_routing_action(function () use ($uuid, $dry, $readings): array {
+        $result = wgct_stop_commit($uuid, $dry, $readings);
+        if (!$result['saved']) {
+            return $result;
+        }
+        $leftDown = array_filter($result['notices'], fn (array $n): bool => $n['page'] === 'gateways');
+        /* the gateways left down first: syslog may cut a long line */
+        wgct_log(LOG_NOTICE, '[' . WGCT_ACTION_LOG_TAG . '] stop managing: '
+            . implode('; ', [...array_column($leftDown, 'text'), ...$result['changes']]));
+        return wgct_forget_after_save($result, fn () => wgct_settle_apply_pending($uuid, 'forget', null));
+    }, $dry);
 }
 
 /**
