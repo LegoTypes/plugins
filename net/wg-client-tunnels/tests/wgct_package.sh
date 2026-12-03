@@ -48,7 +48,7 @@ SERVICE="$D/src/opnsense/mvc/app/controllers/OPNsense/WGClientTunnels/Api/Servic
 ACL="$D/src/opnsense/mvc/app/models/OPNsense/WGClientTunnels/ACL/ACL.xml"
 # the groups every action names, and the number of actions
 GROUPS_LINE='allowed_groups:wheel,wwwonly'
-SECTIONS=19
+SECTIONS=25
 pass=0
 fail=0
 

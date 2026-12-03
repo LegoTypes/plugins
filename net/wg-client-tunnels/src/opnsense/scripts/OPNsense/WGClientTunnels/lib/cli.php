@@ -992,18 +992,18 @@ function wgct_cli_own_selftest(): int {
     wgct_check($t, 'parse: the two actions of Stop managing run stop-managing, one of them with --dry, and only wheel and the web server may call them',
         ($actions['stop_managing']['words'] ?? []) === ['--json', 'stop-managing']
         && ($actions['stop_managing_dry']['words'] ?? []) === ['--json', '--dry', 'stop-managing']
-        && preg_match_all('/^\[stop_managing(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 2);
+        && preg_match_all('/^\[stop_managing(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly\n/m', $conf) === 2);
     wgct_check($t, 'parse: the two actions of Rebind take the same three values, one of them with --dry, and only wheel and the web server may call them',
         ($actions['rebind'] ?? null) === ['words' => ['--json', 'rebind'], 'slots' => 3, 'parameters' => '%s %s %s']
         && ($actions['rebind_dry'] ?? null) === ['words' => ['--json', '--dry', 'rebind'], 'slots' => 3, 'parameters' => '%s %s %s']
-        && preg_match_all('/^\[rebind(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 2);
+        && preg_match_all('/^\[rebind(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly\n/m', $conf) === 2);
     wgct_check($t, 'parse: the actions of the rule boxes: rules shows with the uuid alone, set_rules and adopt take both words, each with a dry run, and only wheel and the web server may call them',
         ($actions['rules'] ?? null) === ['words' => ['--json', 'rules'], 'slots' => 1, 'parameters' => '%s']
         && ($actions['set_rules'] ?? null) === ['words' => ['--json', 'rules'], 'slots' => 3, 'parameters' => '%s %s %s']
         && ($actions['set_rules_dry'] ?? null) === ['words' => ['--json', '--dry', 'rules'], 'slots' => 3, 'parameters' => '%s %s %s']
         && ($actions['adopt'] ?? null) === ['words' => ['--json', 'adopt'], 'slots' => 3, 'parameters' => '%s %s %s']
         && ($actions['adopt_dry'] ?? null) === ['words' => ['--json', '--dry', 'adopt'], 'slots' => 3, 'parameters' => '%s %s %s']
-        && preg_match_all('/^\[(?:rules|set_rules(?:_dry)?|adopt(?:_dry)?)\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 5);
+        && preg_match_all('/^\[(?:rules|set_rules(?:_dry)?|adopt(?:_dry)?)\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly\n/m', $conf) === 5);
     /* the words after the uuid */
     $words = fn (string ...$args): array => wgct_cli_rule_words($args[0], array_slice(wgct_cli_parse($args)['arguments'], 1));
     $both = fn (string $pins, string $inner): array => ['words' => ['wan_pins' => $pins, 'inner_source' => $inner], 'error' => null];

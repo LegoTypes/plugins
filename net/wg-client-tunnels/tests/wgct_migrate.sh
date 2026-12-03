@@ -266,8 +266,9 @@ PHPEOF
 
 # lists.php BEFORE AFTER: "same" when both lists match once `held` and the per-tunnel fields added since (`pins` and
 # `pinned` by 3.8, `interface_enabled` by 3.15, `nat_unloaded` by 3.16) are set aside, with `nat` and the nat-missing
-# findings, which follow what core loads since 3.16 and not the stored rules alone, and from BEFORE, which 3.7_1's own
-# code lists, its render-failed finding: it cannot read the render record 3.15 writes. Then each `held`
+# findings, which follow what core loads since 3.16 and not the stored rules alone, the fix of instance-missing, which
+# names Stop managing since 3.16, and from BEFORE, which 3.7_1's own code lists, its render-failed finding: it cannot
+# read the render record 3.15 writes. Then each `held`
 cat > "$T/lists.php" <<'PHPEOF'
 <?php
 $a = json_decode((string)file_get_contents($argv[1]), true);
@@ -285,6 +286,11 @@ $strip = function (array $list): array {
             $list['tunnels'][$i]['nat'], $list['tunnels'][$i]['nat_unloaded']);
         $list['tunnels'][$i]['findings'] = array_values(array_filter($list['tunnels'][$i]['findings'] ?? [],
             fn (array $f): bool => ($f['code'] ?? '') !== 'nat-missing'));
+        foreach ($list['tunnels'][$i]['findings'] as $j => $f) {
+            if (($f['code'] ?? '') === 'instance-missing') {
+                unset($list['tunnels'][$i]['findings'][$j]['fix']);
+            }
+        }
     }
     return $list;
 };
