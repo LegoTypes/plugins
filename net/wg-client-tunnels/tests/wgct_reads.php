@@ -43,7 +43,7 @@
 
 const READS_MAP = [
     ['scripts', 'lib/tunnels.php', ['wgct_core_read', 'wgct_core_read_context']],
-    ['scripts', 'lib/writer.php', ['wgct_action_snapshot', 'wgct_sentinel_commit', 'wgct_edit_swap_state', 'wgct_write_edit']],
+    ['scripts', 'lib/writer.php', ['wgct_action_snapshot', 'wgct_ifgroup_names', 'wgct_wireguard_enabled', 'wgct_sentinel_commit', 'wgct_edit_swap_state', 'wgct_write_edit']],
     ['scripts', 'lib/mirror.php', ['wgct_apply_changes']],
     ['mvc', 'app/controllers/OPNsense/WGClientTunnels/Api/TunnelsController.php', ['choices']],
     ['mvc', 'app/models/OPNsense/WGClientTunnels/Engine.php', ['managedList', 'setManaged', 'holdRows']],

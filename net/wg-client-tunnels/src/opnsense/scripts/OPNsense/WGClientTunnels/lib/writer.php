@@ -88,12 +88,29 @@ function wgct_model_errors(\OPNsense\Base\BaseModel $mdl, string $label): array 
 }
 
 /**
+ * @return list<string> the name of every interface group, core's built-in ones (openvpn, enc0, wireguard) included
+ */
+function wgct_ifgroup_names(): array {
+    $names = [];
+    foreach ((new \OPNsense\Firewall\Group())->ifgroupentry->iterateItems() as $group) {
+        $names[] = $group->ifname->getValue();
+    }
+    return $names;
+}
+
+/**
+ * @return bool whether WireGuard is enabled on core's VPN: WireGuard page
+ */
+function wgct_wireguard_enabled(): bool {
+    return (new \OPNsense\Wireguard\General())->enabled->isEqual('1');
+}
+
+/**
  * Everything the planners read. Call under Config::lock() in a writer.
  *
  * @return array the action snapshot
  */
 function wgct_action_snapshot(): array {
-    $root = Config::getInstance()->object();
     $engine = new \OPNsense\WGClientTunnels\Engine();
     $core = wgct_core_snapshot();
     $ports = [];
@@ -127,10 +144,6 @@ function wgct_action_snapshot(): array {
             'enabled' => $rule->enabled->getValue(), 'sequence' => $rule->sequence->getValue(), 'fields' => $fields,
         ];
     }
-    $groups = [];
-    foreach (wgct_xml_list($root, 'ifgroups', 'ifgroupentry') as $group) {
-        $groups[] = (string)$group->ifname;
-    }
     return [
         'core' => $core,
         'managed' => wgct_managed(),
@@ -140,8 +153,8 @@ function wgct_action_snapshot(): array {
         'gateway_fields' => $gatewayFields,
         'snat_rules' => $snat,
         'aliases' => $core['aliases'],
-        'ifgroup_names' => $groups,
-        'wireguard_enabled' => (string)$root->OPNsense->wireguard->general->enabled === '1',
+        'ifgroup_names' => wgct_ifgroup_names(),
+        'wireguard_enabled' => wgct_wireguard_enabled(),
         'peer_fields' => $peerFields,
         'instance_pubkeys' => $instancePubkeys,
         /* an IPv6 gateway Create or Edit adds forced down is recorded as the mirror's hold, taken in this boot */
