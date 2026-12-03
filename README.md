@@ -8,9 +8,24 @@ Plugins for [OPNsense](https://opnsense.org/), each in its upstream category dir
 - `net/wan-failover`: hold a lossy WAN down until it is clean (IPv4 only)
 - `dns/unbound-upstream`: forward Unbound's root zone through a gateway group's best member
 
+## Install
+
+On OPNsense 26.7 (amd64), in a shell as root, add the signed LegoTypes repository once:
+
+```sh
+fetch -o /root/legotypes.sh https://legotypes.github.io/install/install.sh && \
+  sha256 -c d95bbf847e54c983d8d40a93e379d92401bb56450978b335c460c7d608964038 /root/legotypes.sh && \
+  sh /root/legotypes.sh
+```
+
+Then install the plugins in System > Firmware > Plugins; updates arrive with the firmware's. The command runs the
+script only if it matches the checksum. The [install guide](https://legotypes.github.io/install/) says what the script
+does, how to check the signing key, and how to do the same by hand.
+
+## Source
+
 Each plugin builds inside the [opnsense/plugins](https://github.com/opnsense/plugins) tree (its `Makefile` includes
 `../../Mk/plugins.mk`). The packages are built and signed by
-[LegoTypes/opnsense-repo](https://github.com/LegoTypes/opnsense-repo) and installed from the signed LegoTypes
-repository: see [Install](https://legotypes.github.io/install/).
+[LegoTypes/opnsense-repo](https://github.com/LegoTypes/opnsense-repo).
 
 BSD 2-Clause licensed; see `LICENSE`.
