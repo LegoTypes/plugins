@@ -43,6 +43,6 @@
         <id>wgclienttunnels.mss_clamp</id>
         <label>MSS clamp</label>
         <type>checkbox</type>
-        <help>Clamp TCP MSS to each tunnel's MTU (IPv4 MTU-40, IPv6 MTU-60), in both directions. It matters on WANs with a smaller path MTU, such as mobile ones.</help>
+        <help>Clamp TCP MSS to each tunnel's MTU (IPv4 MTU-40, IPv6 MTU-60), in both directions. It matters on WANs with a smaller path MTU, such as mobile ones. The plugin writes these as match rules on each tunnel's interface; they allow and block nothing. They are listed on Firewall: Rules under Automatically generated rules, and only the plugin changes them.</help>
     </field>
 </form>

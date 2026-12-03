@@ -391,8 +391,9 @@ function wgct_replay_failure_line(array $names, string $reply): ?string {
  * routes.alarm action. That action is
  * `flock -n -E 0 /tmp/filter_reload_gateway.lock rc.routing_configure alarm`:
  * non-blocking, so when it finds the lock still held it silently does nothing,
- * and neither routing nor the filter is rebuilt with the new flag, nor does
- * 20-recover kill the states.
+ * and neither routing nor the filter is rebuilt with the new flag, nor are the
+ * gateway's states killed (by core's 20-recover hook; from 27.1 by the filter
+ * reload itself).
  *
  * So, lock released: wait until gateway status shows what we wrote, then run
  * the alarm path ourselves, blocking on the lock. It reconfigures routing
