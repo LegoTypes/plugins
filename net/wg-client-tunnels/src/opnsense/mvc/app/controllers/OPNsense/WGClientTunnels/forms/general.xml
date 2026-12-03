@@ -13,7 +13,7 @@
         <id>wgclienttunnels.health_mirror</id>
         <label>Health mirror</label>
         <type>checkbox</type>
-        <help>Hold each tunnel down while its WAN is down: the WAN its endpoint route binds it to. Each IPv6 tunnel gateway is held down while its IPv4 tunnel is unhealthy (the IPv6 gateway's own monitor decides the rest). Every gateway change restarts the gateway monitors, and a restarted monitor reads up or down before it has measured anything, so a reading only counts once the monitor has run for the gateway's averaging period; until then the last decision stands. A WAN that is disabled or forced down acts at once.</help>
+        <help>Hold each tunnel down while its WAN is down: the WAN its endpoint route binds it to. Each IPv6 tunnel gateway is held down while its IPv4 tunnel is unhealthy (the IPv6 gateway's own monitor decides the rest). Applying a gateway change on core's pages restarts the gateway monitors, and a restarted monitor reads up or down before it has measured anything, so a reading only counts once the monitor has run for the gateway's averaging period; until then the last decision stands. A WAN that is disabled or forced down acts at once.</help>
     </field>
     <field>
         <id>wgclienttunnels.ipv6_routes</id>
