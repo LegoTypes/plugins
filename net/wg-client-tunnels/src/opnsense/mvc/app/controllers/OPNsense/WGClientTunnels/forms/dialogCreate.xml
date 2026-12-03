@@ -64,13 +64,37 @@
         <id>create.nat4</id>
         <label>IPv4 NAT sources</label>
         <type>select_multiple</type>
-        <help>Without a template: one outbound NAT rule per network, translating to the tunnel's address. With none, the inner-source block drops everything a LAN sends into the tunnel.</help>
+        <help>Without a template: one outbound NAT rule per network, translating to the tunnel's address. With none, nothing translates what your networks send into the tunnel, and the rule for only NATed traffic (below) blocks all of it while that rule is enabled.</help>
     </field>
     <field>
         <id>create.nat6</id>
         <label>IPv6 NAT sources</label>
         <type>select_multiple</type>
         <help>The same, for IPv6.</help>
+    </field>
+    <field>
+        <id>create.pins_create</id>
+        <label>Create: WAN pins</label>
+        <type>checkbox</type>
+        <help>The plugin writes the rule that keeps this tunnel's handshakes on its own WAN, while WAN pins is on in Settings. Off, it writes none for this tunnel, and you can write your own.</help>
+    </field>
+    <field>
+        <id>create.pins_enabled</id>
+        <label>Enabled: WAN pins</label>
+        <type>checkbox</type>
+        <help>Off, the rule is log only: it blocks nothing and logs each new connection it would have blocked, so you can review it first. After Create, both boxes are under Firewall rules on the tunnel's row.</help>
+    </field>
+    <field>
+        <id>create.inner_create</id>
+        <label>Create: only NATed traffic</label>
+        <type>checkbox</type>
+        <help>The plugin writes the rule that lets only traffic NATed to this tunnel enter it, while Only NATed traffic into tunnels is on in Settings. Off, it writes none for this tunnel: use this when its traffic is meant to be routed without NAT, or when you write your own rule.</help>
+    </field>
+    <field>
+        <id>create.inner_enabled</id>
+        <label>Enabled: only NATed traffic</label>
+        <type>checkbox</type>
+        <help>Off, the rule is log only, as for the WAN pins.</help>
     </field>
     <field>
         <id>create.references</id>

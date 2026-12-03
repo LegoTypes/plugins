@@ -40,7 +40,20 @@
             routes: '/ui/routes',
             nat: '/ui/firewall/source_nat',
             groups: '/ui/routing/gateway_groups',
-            rules: '/ui/firewall/filter'
+            rules: '/ui/firewall/filter',
+            log: '/ui/diagnostics/firewall/log'
+        };
+        /* the core pages a notice or a reference names, by their menu path */
+        var pageNames = {
+            instance: "{{ lang._('VPN: WireGuard: Instances') }}",
+            peers: "{{ lang._('VPN: WireGuard: Peers') }}",
+            assignments: "{{ lang._('Interfaces: Assignments') }}",
+            iface: "{{ lang._('Interface settings') }}",
+            gateways: "{{ lang._('System: Gateways: Configuration') }}",
+            routes: "{{ lang._('System: Routes: Configuration') }}",
+            nat: "{{ lang._('Firewall: NAT: Source NAT') }}",
+            groups: "{{ lang._('System: Gateways: Group') }}",
+            rules: "{{ lang._('Firewall: Rules') }}"
         };
         /* core's deep links (opnsense_ui.js getUrlHash()): the page's grid opens or filters on the hash value */
         function hashValue(value) {
@@ -49,8 +62,18 @@
         function gatewayHref(uuid) {
             return uuid ? links.gateways + '#edit=' + hashValue(uuid) : links.gateways;
         }
+        /* the Rules page filtered to one rule, and the live log of its entries: an automatic rule's ID is its label */
+        function ruleHref(id) {
+            return links.rules + '#search=' + hashValue(id);
+        }
+        function ruleLogHref(id) {
+            return links.log + '#field=rid&operator==&value=' + hashValue(id);
+        }
         var failedText = "{{ lang._('The request failed (session expired or the web server is restarting). Reload the page and try again.') }}";
         var options = null;
+        /* counts what opens a dialog once its reply is there: only the newest one does, so a double click, or a slow
+         * reply to an earlier click, never opens a second dialog */
+        var openRequest = 0;
 
         /* plain() is the exact inverse of core's escaping. For a session client, core answers an array reply
          * through htmlspecialchars(..., ENT_NOQUOTES) (Mvc/Response.php), which turns only '&', '<' and '>' into
@@ -71,6 +94,11 @@
 
         function link(text, href) {
             return $('<a/>').attr('href', href).text(plain(text));
+        }
+
+        /* a link out of a dialog: the page, and what is set in the dialog, stay as they are */
+        function inNewTab(a) {
+            return a.attr({target: '_blank', rel: 'noopener noreferrer'});
         }
 
         /* a grid cell's name of a core object, as core's rule grid shows an alias: the name as text, then a small
@@ -205,17 +233,52 @@
             return lines;
         }
 
+        function errorAlerts(errors) {
+            return $.map(errors, function (m) { return $('<div class="alert alert-danger"/>').text(m); });
+        }
+
+        /* where a notice's page link leads, or '' for a notice without one (actions.php wgct_notice()) */
+        function noticeHref(page, id) {
+            if (!Object.prototype.hasOwnProperty.call(pageNames, page)) {
+                return '';
+            }
+            if (page === 'gateways') {
+                return gatewayHref(id);
+            }
+            return page !== 'iface' ? links[page] : (id ? links.iface + hashValue(id) : links.assignments);
+        }
+
+        /* the notices of a preview or a result, in the API's order: those that keep the plugin from managing first */
+        function noticeList(notices) {
+            var list = $('<ul class="list-unstyled"/>');
+            $.each(notices || [], function (i, n) {
+                var item = $('<li style="margin-bottom: 0.75em;"/>');
+                if (n.level === 'block') {
+                    item.append($('<span class="label label-danger"/>').text("{{ lang._('Not managed until fixed') }}"), ' ');
+                } else if (n.level !== 'info') {
+                    item.append($('<span class="label label-warning"/>').text("{{ lang._('Warning') }}"), ' ');
+                }
+                item.append($('<span/>').text(plain(n.text)));
+                var href = noticeHref(n.page, n.id);
+                if (href !== '') {
+                    item.append(' ', inNewTab(link(pageNames[n.page], href)));
+                }
+                list.append(item);
+            });
+            return list;
+        }
+
         function resultBody(r, status) {
             var body = $('<div/>');
             var errors = errorList(r, status);
-            $.each(errors, function (i, m) { body.append($('<div class="alert alert-danger"/>').text(m)); });
+            body.append(errorAlerts(errors));
             var lines = errors.length && !(r && 'changes' in r) ? [] : resultLines(r);
             if (lines.length) {
                 body.append($('<pre/>').text(lines.join('\n')));
             } else if (!errors.length) {
                 body.append($('<p/>').text("{{ lang._('Nothing to change.') }}"));
             }
-            return body;
+            return body.append(noticeList(r && r.notices));
         }
 
         function runApply(uuid, name) {
@@ -240,16 +303,19 @@
                 });
             }
             var body = resultBody(r, status);
-            if (r && r.saved === true && r.ok === false) {
-                /* the config write happened even though the apply step after it did not finish -- never let
+            if (r && r.saved === true && failed) {
+                /* the config write happened even though something after it did not finish -- never let
                  * that read as a lost change. The wording follows what the dialog actually
                  * offers: only Create/Apply's own retry uses the generic apply endpoint; Rebind's
                  * own apply ("interface routes configure", then "wireguard restart") is not the same pipeline, so its
                  * failure gets a plainer message instead of a misleading "Apply again". */
                 body.prepend($('<div class="alert alert-warning"/>').text(applyUuid
                     ? "{{ lang._('Saved; the apply did not complete. Apply again, or use the Apply button in the tunnel row.') }}"
-                    : "{{ lang._('Saved; the follow-up step above did not complete. Check the list and VPN > WireGuard > Upstream tunnels log.') }}"
+                    : "{{ lang._('Saved; a step after it did not complete, as said below. Check the list and VPN > WireGuard > Upstream tunnels log.') }}"
                 ));
+            }
+            if (r && r.rules && r.rules.length) {
+                body.append(ruleStatesTable(r.rules));
             }
             /* the caller has already reloaded the lists when the reply arrived: they are current behind
              * this dialog, not only once it is closed */
@@ -261,37 +327,421 @@
             });
         }
 
+        /* a dialog's buttons: Cancel, and yesLabel, which closes the dialog and runs once. A dialog that is closing still
+         * takes clicks while it fades, so the second click of a double click is told by isOpened() */
+        function confirmButtons(yesLabel, run, cssClass) {
+            return [
+                {label: "{{ lang._('Cancel') }}", action: function (d) { d.close(); }},
+                {label: yesLabel, cssClass: cssClass || 'btn-primary', action: function (d) {
+                    if (d.isOpened()) {
+                        d.close();
+                        run();
+                    }
+                }}
+            ];
+        }
+
+        /* what a preview says will change, with its notices, to be confirmed */
+        function confirmPreview(title, preview, previewStatus, yesLabel, run) {
+            BootstrapDialog.show({
+                type: BootstrapDialog.TYPE_WARNING,
+                title: title,
+                message: resultBody(preview, previewStatus),
+                buttons: confirmButtons(yesLabel, run)
+            });
+        }
+
         /* preview with dry=1 first: the confirmation lists exactly what will change, or why it cannot */
         function confirmAction(title, url, yesLabel) {
+            var request = ++openRequest;
             ajaxCall(url, {dry: '1'}, function (preview, previewStatus) {
-                var refused = errorList(preview, previewStatus).length > 0;
-                var nothing = !refused && resultLines(preview).length === 0;
-                var buttons = [{label: "{{ lang._('Cancel') }}", action: function (d) { d.close(); }}];
-                if (!refused && !nothing) {
-                    buttons.push({
-                        label: yesLabel,
-                        cssClass: 'btn-primary',
-                        action: function (d) {
-                            d.close();
-                            ajaxCall(url, {}, function (r, status) {
-                                refreshAll();
-                                showResult(title, r, status);
-                            });
-                        }
-                    });
+                if (request !== openRequest) {
+                    return;
                 }
-                BootstrapDialog.show({
-                    type: refused ? BootstrapDialog.TYPE_DANGER : BootstrapDialog.TYPE_WARNING,
-                    title: title,
-                    message: resultBody(preview, previewStatus),
-                    buttons: buttons
+                var refused = errorList(preview, previewStatus).length > 0;
+                if (refused || resultLines(preview).length === 0) {
+                    BootstrapDialog.show({
+                        type: refused ? BootstrapDialog.TYPE_DANGER : BootstrapDialog.TYPE_WARNING,
+                        title: title,
+                        message: resultBody(preview, previewStatus),
+                        buttons: [{label: "{{ lang._('Cancel') }}", action: function (d) { d.close(); }}]
+                    });
+                    return;
+                }
+                confirmPreview(title, preview, previewStatus, yesLabel, function () {
+                    ajaxCall(url, {}, function (r, status) {
+                        refreshAll();
+                        showResult(title, r, status);
+                    });
                 });
             });
         }
 
+        /* The plugin's two block rules, as Firewall rules and Adopt show them: per rule type the tunnel's boxes, Create
+         * and Enabled, and what pf holds (rules.php wgct_rule_rows()). The boxes say what is asked for and the state what
+         * is loaded; only the state may ever read as blocking. */
+        var ruleLabels = {
+            wan_pins: "{{ lang._('WAN pins') }}",
+            inner_source: "{{ lang._('Only NATed traffic into tunnels') }}"
+        };
+        /* a row's state, with its reason after a space when it has one */
+        var ruleStates = {
+            blocking: "{{ lang._('Blocking') }}",
+            'blocking shared-endpoint': "{{ lang._('Blocking: another tunnel with the same endpoint is enforced') }}",
+            partial: "{{ lang._('Blocking for some of its peers only: a peer with no route to a WAN has no rule') }}",
+            'partial shared-endpoint': "{{ lang._('Blocking for some of its peers only, and only as another tunnel with the same endpoint is enforced: a peer with no route to a WAN has no rule') }}",
+            log: "{{ lang._('Log only') }}",
+            'log shared-endpoint': "{{ lang._('Log only, though another enforced tunnel blocks one of its endpoints') }}",
+            pending: "{{ lang._('Not loaded yet') }}",
+            'none left-to-you': "{{ lang._('None: left to you') }}",
+            'none option-off': "{{ lang._('None: off in Settings') }}",
+            'none plugin-off': "{{ lang._('None: the plugin is disabled') }}",
+            'none tunnel-off': "{{ lang._('None: the tunnel is disabled') }}",
+            'none unbound': "{{ lang._('None: the tunnel is not bound to a WAN, use Rebind') }}",
+            'none endpoint-unsupported': "{{ lang._('None: the peer\'s server address is not an IPv4 or global IPv6 address') }}",
+            'none not-single-peer': "{{ lang._('None: the instance does not have exactly one peer') }}",
+            'none not-assigned': "{{ lang._('None: the interface is not assigned') }}",
+            'none interface-off': "{{ lang._('None: the interface is disabled') }}"
+        };
+
+        /* a state this page has no text for is shown as it is, never as another one and never as nothing */
+        function ruleStateText(state, reason) {
+            var key = reason ? state + ' ' + reason : String(state);
+            if (Object.prototype.hasOwnProperty.call(ruleStates, key)) {
+                return ruleStates[key];
+            }
+            if (state === 'pending') {
+                return "{{ lang._('Still in pf until the next reload') }}";
+            }
+            return "{{ lang._('Unknown state') }}" + ': ' + key;
+        }
+
+        function ruleLabel(type) {
+            return Object.prototype.hasOwnProperty.call(ruleLabels, type) ? ruleLabels[type] : String(type);
+        }
+
+        /* the API's word for a type's two boxes. Enabled decides nothing while Create is off: the word off keeps it */
+        function ruleWord(create, enabled) {
+            return create ? (enabled ? 'block' : 'log') : 'off';
+        }
+
+        /* the words that differ from the rows as stored: what a save posts, so it writes only what was changed */
+        function changedRules(rows, words) {
+            var changed = {};
+            $.each(rows, function (i, row) {
+                var word = words[row.type];
+                if (word !== undefined && word !== ruleWord(row.create, row.enabled)) {
+                    changed[row.type] = word;
+                }
+            });
+            return changed;
+        }
+
+        /* Would the NAT-only rule block on a tunnel Create is about to make? settings: the stored ones, null while they are
+         * not known, which counts as yes */
+        function natOnlyBlocks(settings, c) {
+            var on = function (field) { return !settings || settings[field] === '1'; };
+            return c.inner_create === '1' && c.inner_enabled === '1' && on('enabled') && on('inner_source') && on('inner_source_enabled');
+        }
+
+        /* the settings pane of this page, from inside a dialog: the dialog closes first */
+        function settingsLink() {
+            return $('<a href="#settings"/>').text("{{ lang._('Settings') }}").on('click', function (event) {
+                event.preventDefault();
+                $(this).closest('.modal').one('hidden.bs.modal', function () {
+                    document.getElementById('settings').scrollIntoView();
+                }).modal('hide');
+            });
+        }
+
+        /* what pf holds of a row's rules: the state, then each rule's ID, which is a link only once the rule is loaded */
+        function ruleState(row) {
+            var node = $('<div/>').append($('<div/>').append($('<strong/>').text(ruleStateText(plain(row.state), plain(row.reason)))));
+            $.each(row.ids, function (i, rule) {
+                var id = plain(rule.id);
+                var short = id.substring(0, 8) + '…';
+                var line = $('<div/>');
+                if (rule.loaded === true) {
+                    line.append(inNewTab($('<a/>').attr({href: ruleHref(rule.id), title: id}).text(short)), ' ',
+                        $('<small/>').append(inNewTab($('<a/>').attr('href', ruleLogHref(rule.id)).text("{{ lang._('log') }}"))));
+                } else {
+                    line.append($('<span class="text-muted"/>').attr('title', id).text(short));
+                }
+                if (rule.shared === true) {
+                    line.append(' ', $('<small/>').text("{{ lang._('This rule covers every enforced tunnel on this WAN.') }}"));
+                }
+                node.append(line);
+            });
+            if ($.inArray('settings', row.held_by) !== -1) {
+                node.append($('<small/>').text("{{ lang._('Log only in Settings for every tunnel.') }}").append(' ', settingsLink()));
+            }
+            return node;
+        }
+
+        /* the rows without boxes, for a result: what a save has led to */
+        function ruleStatesTable(rows) {
+            var body = $('<tbody/>');
+            $.each(rows, function (i, row) {
+                body.append($('<tr/>').append($('<th/>').text(ruleLabel(plain(row.type))), $('<td/>').append(ruleState(row))));
+            });
+            var node = $('<div/>').append($('<table class="table table-condensed"/>').append(body));
+            if (rows.some(function (row) { return row.state === 'pending'; })) {
+                node.append($('<p/>').text("{{ lang._('A rule that is not loaded yet needs a reload of the firewall rules, which can take a moment. Firewall rules on the tunnel\'s row shows when it is loaded.') }}"));
+            }
+            return node;
+        }
+
+        /* The boxes and states of both rule types, for Firewall rules and Adopt; onChange runs after a box was changed.
+         *   table          the node
+         *   words()        what the boxes stand for: rule type => block, log or off
+         *   states(rows)   shows other states beside the boxes, which stay as they are; a type without a row shows none
+         *   enable(on)     the boxes can be changed, or not while a request runs */
+        function ruleBoxes(rows, onChange) {
+            var types = {};
+            var enabled = true;
+            var body = $('<tbody/>');
+            var box = function (row, name, checked) {
+                return $('<input type="checkbox"/>').attr('aria-label', ruleLabel(plain(row.type)) + ': ' + name).prop('checked', checked === true);
+            };
+            /* Enabled is greyed out while Create is off, and keeps its value for when Create comes back on */
+            var settle = function () {
+                $.each(types, function (type, t) {
+                    t.create.prop('disabled', !enabled);
+                    t.enabled.prop('disabled', !enabled || !t.create.prop('checked'));
+                });
+            };
+            $.each(rows, function (i, row) {
+                var t = {
+                    create: box(row, "{{ lang._('Create') }}", row.create),
+                    enabled: box(row, "{{ lang._('Enabled') }}", row.enabled),
+                    state: $('<td/>').append(ruleState(row))
+                };
+                types[row.type] = t;
+                t.create.add(t.enabled).on('change', function () {
+                    settle();
+                    onChange();
+                });
+                body.append($('<tr/>').append($('<th/>').text(ruleLabel(plain(row.type))),
+                    $('<td/>').append(t.create), $('<td/>').append(t.enabled), t.state));
+            });
+            settle();
+            return {
+                table: $('<table class="table table-condensed"/>').append($('<thead/>').append($('<tr/>').append(
+                    $('<th/>'), $('<th/>').text("{{ lang._('Create') }}"), $('<th/>').text("{{ lang._('Enabled') }}"),
+                    $('<th/>').text("{{ lang._('Rule') }}"))), body),
+                words: function () {
+                    var words = {};
+                    $.each(types, function (type, t) { words[type] = ruleWord(t.create.prop('checked'), t.enabled.prop('checked')); });
+                    return words;
+                },
+                states: function (newRows) {
+                    $.each(types, function (type, t) { t.state.empty().append(dash()); });
+                    $.each(newRows, function (i, row) {
+                        if (types[row.type]) {
+                            types[row.type].state.empty().append(ruleState(row));
+                        }
+                    });
+                },
+                enable: function (on) {
+                    enabled = on;
+                    settle();
+                }
+            };
+        }
+
+        /* a button's label with room for the spinner of a running request (core's base dialogs have the same) */
+        function progressLabel(text) {
+            return $('<span/>').text(text).append(' ', $('<i/>'));
+        }
+        function buttonBusy(button, busy) {
+            button.find('i').toggleClass('fa fa-spinner fa-pulse', busy);
+        }
+
+        /* Firewall rules: a managed tunnel's boxes, with what pf holds of its rules */
+        function openRules(t) {
+            var setUrl = '/api/wgclienttunnels/tunnels/set_rules/' + t.uuid;
+            var title = function () { return titleText("{{ lang._('Firewall rules') }}: " + plain(t.name)); };
+            var request = ++openRequest;
+            ajaxGet('/api/wgclienttunnels/tunnels/rules/' + t.uuid, {}, function (shown, shownStatus) {
+                if (request !== openRequest) {
+                    return;
+                }
+                if (errorList(shown, shownStatus).length > 0) {
+                    showResult(title(), shown, shownStatus);
+                    return;
+                }
+                var stored = [];  // the rows as last read: what the boxes are compared with
+                var boxes = null;
+                var said = $('<div/>');
+                var table = $('<div/>');
+                var saveButton = null;
+                var changed = function () { return changedRules(stored, boxes.words()); };
+                var settle = function () { saveButton.toggleEnable(!$.isEmptyObject(changed())); };
+                /* rows that could not be read leave no table, so nothing is shown that may not be so */
+                var render = function (rows) {
+                    stored = rows;
+                    boxes = ruleBoxes(rows, function () {
+                        /* what the last save said is not about the boxes as they are now */
+                        said.empty();
+                        settle();
+                    });
+                    table.empty();
+                    if (rows.length) {
+                        table.append(boxes.table);
+                    }
+                    settle();
+                };
+                var busy = function (on) {
+                    boxes.enable(!on);
+                    buttonBusy(saveButton, on);
+                    if (on) {
+                        saveButton.toggleEnable(false);
+                    } else {
+                        settle();
+                    }
+                };
+                /* the save's reply: whether it was saved comes first, as an error after it is no failed save */
+                var tell = function (r, status) {
+                    var errors = errorList(r, status);
+                    var saved = !!r && r.saved === true;
+                    var rows = (r && r.rules) || [];
+                    said.empty();
+                    if (saved) {
+                        var loaded = errors.length === 0 && rows.length > 0 && !rows.some(function (row) { return row.state === 'pending'; });
+                        said.append($('<div class="alert"/>').addClass(errors.length ? 'alert-warning' : 'alert-success').text(loaded
+                            ? "{{ lang._('Saved. The firewall has loaded the rules as shown.') }}" : "{{ lang._('Saved.') }}"));
+                    } else if (errors.length === 0) {
+                        said.append($('<div class="alert alert-info"/>').text("{{ lang._('Nothing to change.') }}"));
+                    }
+                    said.append(errorAlerts(errors), noticeList(r && r.notices));
+                    if (saved || errors.length === 0) {
+                        render(rows);
+                    }
+                };
+                var save = function (dialog) {
+                    var rules = changed();
+                    if ($.isEmptyObject(rules)) {
+                        return;
+                    }
+                    var run = function () {
+                        busy(true);
+                        ajaxCall(setUrl, {rules: rules}, function (r, status) {
+                            refreshAll();
+                            /* closed meanwhile: the outcome is told in a dialog of its own */
+                            if (!dialog.isOpened()) {
+                                showResult(title(), r, status);
+                                return;
+                            }
+                            busy(false);
+                            tell(r, status);
+                        });
+                    };
+                    busy(true);
+                    ajaxCall(setUrl, {rules: rules, dry: '1'}, function (preview, previewStatus) {
+                        if (!dialog.isOpened()) {
+                            return;
+                        }
+                        busy(false);
+                        if (errorList(preview, previewStatus).length > 0) {
+                            tell(preview, previewStatus);
+                        } else if ((preview.notices || []).length > 0) {
+                            confirmPreview(title(), preview, previewStatus, "{{ lang._('Save') }}", run);
+                        } else {
+                            run();
+                        }
+                    });
+                };
+                var dialog = new BootstrapDialog({
+                    type: BootstrapDialog.TYPE_PRIMARY,
+                    title: title(),
+                    message: $('<div/>').append(said, table,
+                        $('<p/>').text("{{ lang._('Log only: the rule blocks nothing and logs each new connection it would have blocked. Connections that are open already are not in the log, so a review needs new ones.') }}"),
+                        $('<p/>').text("{{ lang._('Create off: the plugin writes no rule for this tunnel, and you can write it yourself.') }}"),
+                        $('#wgct-links-wan_pins a, #wgct-links-inner_source a').filter('[href$="#wan-pins"], [href$="#nat-only"]')
+                            .clone().wrap('<div/>').parent()),
+                    buttons: [
+                        {label: "{{ lang._('Close') }}", action: function (d) { d.close(); }},
+                        {id: 'wgct-rules-save', label: progressLabel("{{ lang._('Save') }}"), cssClass: 'btn-primary', action: save}
+                    ]
+                });
+                dialog.realize();
+                saveButton = dialog.getButton('wgct-rules-save');
+                render(shown.rules || []);
+                dialog.open();
+            });
+        }
+
+        /* Adopt: what it means, what to do next, and the new tunnel's boxes. The preview runs again for a changed box, and
+         * Adopt posts the words its last preview was made with */
+        function openAdopt(u) {
+            var url = '/api/wgclienttunnels/tunnels/adopt/' + u.uuid;
+            var title = function () { return titleText("{{ lang._('Adopt') }} " + plain(u.name)); };
+            var request = ++openRequest;
+            ajaxCall(url, {dry: '1', rules: {wan_pins: 'block', inner_source: 'block'}}, function (first, firstStatus) {
+                if (request !== openRequest) {
+                    return;
+                }
+                if (errorList(first, firstStatus).length > 0) {
+                    showResult(title(), first, firstStatus);
+                    return;
+                }
+                var said = $('<div/>').append(noticeList(first.notices));
+                var adoptButton = null;
+                var dialog = null;
+                var latest = 0;
+                var boxes = ruleBoxes(first.rules || [], function () {
+                    var mine = ++latest;
+                    adoptButton.toggleEnable(false);
+                    buttonBusy(adoptButton, true);
+                    ajaxCall(url, {dry: '1', rules: boxes.words()}, function (r, status) {
+                        if (mine !== latest || !dialog.isOpened()) {
+                            return;
+                        }
+                        var errors = errorList(r, status);
+                        buttonBusy(adoptButton, false);
+                        adoptButton.toggleEnable(errors.length === 0);
+                        said.empty().append(errorAlerts(errors), noticeList(r && r.notices));
+                        boxes.states(errors.length ? [] : r.rules || []);
+                    });
+                });
+                var buttons = confirmButtons(progressLabel("{{ lang._('Adopt') }}"), function () {
+                    ajaxCall(url, {rules: boxes.words()}, function (r, status) {
+                        refreshAll();
+                        showResult(title(), r, status);
+                    });
+                });
+                buttons[1].id = 'wgct-adopt-run';
+                dialog = new BootstrapDialog({
+                    type: BootstrapDialog.TYPE_PRIMARY,
+                    title: title(),
+                    message: $('<div/>').append(said, boxes.table, $('#wgct-guide-adopt').children().clone()),
+                    buttons: buttons
+                });
+                dialog.realize();
+                adoptButton = dialog.getButton('wgct-adopt-run');
+                dialog.open();
+            });
+        }
+
+        /* For a dialog the page is built with, which is opened again and again: dialogLife(dialog)() gives a function that is
+         * true until that dialog is closed, so a reply that comes later leaves the dialog, perhaps open for another tunnel
+         * by then, alone */
+        function dialogLife(dialog) {
+            var life = 0;
+            dialog.on('show.bs.modal hide.bs.modal', function () { life++; });
+            return function () {
+                var mine = life;
+                return function () { return mine === life; };
+            };
+        }
+
         function loadOptions(done) {
+            var request = ++openRequest;
             /* POST like the lists: the choices (templates, stale routes) change with every action */
             ajaxCall('/api/wgclienttunnels/tunnels/choices', {}, function (data, status) {
+                if (request !== openRequest) {
+                    return;
+                }
                 if (!data || status !== 'success' || data.status !== 'ok') {
                     showResult("{{ lang._('Upstream tunnels') }}", null, status);
                     return;
@@ -428,6 +878,14 @@
             $('#row_create\\.monitor6').toggle(ipv6);
         }
 
+        /* Enabled is greyed out while the box it belongs to is off, and keeps its value: Create's of a rule type in the
+         * Create dialog, the option itself in Settings */
+        function enabledFollows(owner, enabled) {
+            var settle = function () { enabled.prop('disabled', !owner.prop('checked')); };
+            owner.on('change', settle);
+            settle();
+        }
+
         /* the keyless MTU probe (measure_mtu) for Create's and Edit's MTU fields */
         function measureMtu(endpoint, wan, mtuInput, why, button) {
             if (!endpoint || !wan) {
@@ -514,12 +972,24 @@
             });
         }
 
+        /* the settings as stored when the Create dialog opened, null until they are read (natOnlyBlocks()) */
+        var createSettings = null;
+
         function openCreate() {
             loadOptions(function () {
+                var request = openRequest;
+                createSettings = null;
+                ajaxGet('/api/wgclienttunnels/settings/get', {}, function (data, status) {
+                    if (request === openRequest && status === 'success' && data && data.wgclienttunnels) {
+                        createSettings = data.wgclienttunnels;
+                    }
+                });
                 lastV6 = null;
                 $('#create\\.config, #create\\.name, #create\\.peer_label, #create\\.monitor, #create\\.monitor6, #create\\.mtu').val('');
                 $('#create\\.ipv6').prop('checked', false).prop('disabled', true);
                 $('#create\\.unique').prop('checked', false);
+                $('#create\\.pins_create, #create\\.pins_enabled, #create\\.inner_create, #create\\.inner_enabled')
+                    .prop('checked', true).trigger('change');
                 var createWans = wansHint('inet');
                 fillSelect('#create\\.wan', createWans, createWans.length ? [createWans[0].value] : []);
                 fillSelect('#create\\.template', [{value: '', label: "{{ lang._('(none: choose NAT sources)') }}"}].concat(options.templates),
@@ -568,19 +1038,60 @@
             if (c.template === '' && c.ipv6 === '1' && c.nat6 === '') {
                 missing.push('IPv6');
             }
-            if (missing.length === 0) {
+            if (missing.length === 0 || !natOnlyBlocks(createSettings, c)) {
                 run();
                 return;
             }
             BootstrapDialog.show({
                 type: BootstrapDialog.TYPE_WARNING,
                 title: "{{ lang._('No outbound NAT') }}",
-                message: "{{ lang._('No NAT sources for') }} " + missing.join(" {{ lang._('and') }} ")
-                    + ". {{ lang._('The inner-source block drops everything a LAN sends into a tunnel without outbound NAT (finding nat-missing). Create it anyway?') }}",
-                buttons: [
-                    {label: "{{ lang._('Cancel') }}", action: function (d) { d.close(); }},
-                    {label: "{{ lang._('Create anyway') }}", cssClass: 'btn-warning', action: function (d) { d.close(); run(); }}
-                ]
+                message: $('<p/>').text("{{ lang._('No NAT sources for') }} " + missing.join(" {{ lang._('and') }} ")
+                    + ". {{ lang._('The rule for only NATed traffic would block all such traffic from your networks into this tunnel. If that traffic is meant to be routed without NAT, turn Create off for the rule. To check first, turn Enabled off. Create the tunnel anyway?') }}"),
+                buttons: confirmButtons("{{ lang._('Create anyway') }}", run, 'btn-warning')
+            });
+        }
+
+        function rebindBusy(on) {
+            $('#btn_dialogRebind_save').prop('disabled', on);
+            $('#btn_dialogRebind_save_progress').toggleClass('fa fa-spinner fa-pulse', on);
+        }
+
+        var rebindLife = dialogLife($('#dialogRebind'));
+
+        /* preview (dry=1) first: the confirmation lists the route and the rules that start with it, and their notices */
+        function submitRebind(t) {
+            var url = '/api/wgclienttunnels/tunnels/rebind/' + t.uuid;
+            var title = function () { return titleText("{{ lang._('Rebind') }} " + plain(t.name)); };
+            var data = getFormData('frm_dialogRebind');
+            var alive = rebindLife();
+            rebindBusy(true);
+            ajaxCall(url, $.extend({}, data, {dry: '1'}), function (preview, previewStatus) {
+                if (!alive()) {
+                    return;
+                }
+                rebindBusy(false);
+                var refusal = errorList(preview, previewStatus);
+                $('#wgct-rebind-errors').empty().append(errorAlerts(refusal));
+                if (refusal.length > 0) {
+                    return;
+                }
+                confirmPreview(title(), preview, previewStatus, "{{ lang._('Rebind') }}", function () {
+                    rebindBusy(true);
+                    ajaxCall(url, data, function (r, status) {
+                        refreshAll();
+                        if (alive()) {
+                            rebindBusy(false);
+                            /* saved === true even with an apply error still means the route write happened: the
+                             * form closes, and the result shows the changes plus the error */
+                            if (status !== 'success' || !r || r.saved !== true) {
+                                $('#wgct-rebind-errors').empty().append(errorAlerts(errorList(r, status)));
+                                return;
+                            }
+                            $('#dialogRebind').modal('hide');
+                        }
+                        showResult(title(), r, status);
+                    });
+                });
             });
         }
 
@@ -591,25 +1102,8 @@
                 var stale = options.stale_routes.filter(function (s) { return s.family === (t.endpoint_family || 'inet'); });
                 fillSelect('#rebind\\.stale', [{value: '', label: "{{ lang._('(keep every route)') }}"}].concat(stale), ['']);
                 $('#wgct-rebind-errors').empty();
-                $('#btn_dialogRebind_save').off('click').on('click', function () {
-                    $('#btn_dialogRebind_save').prop('disabled', true);
-                    $('#btn_dialogRebind_save_progress').addClass('fa fa-spinner fa-pulse');
-                    ajaxCall('/api/wgclienttunnels/tunnels/rebind/' + t.uuid, getFormData('frm_dialogRebind'), function (r, status) {
-                        $('#btn_dialogRebind_save').prop('disabled', false);
-                        $('#btn_dialogRebind_save_progress').removeClass('fa fa-spinner fa-pulse');
-                        refreshAll();
-                        /* saved === true even with an apply error still means the route write happened:
-                         * close and show it (changes plus the apply error), never leave it stuck behind the
-                         * form */
-                        if (status === 'success' && r && r.saved === true) {
-                            $('#dialogRebind').modal('hide');
-                            showResult(titleText("{{ lang._('Rebind') }} " + plain(t.name)), r, status);
-                            return;
-                        }
-                        var box = $('#wgct-rebind-errors').empty();
-                        $.each(errorList(r, status), function (i, m) { box.append($('<div class="alert alert-danger"/>').text(m)); });
-                    });
-                });
+                rebindBusy(false);
+                $('#btn_dialogRebind_save').off('click').on('click', function () { submitRebind(t); });
                 $('#dialogRebind').modal('show');
             });
         }
@@ -738,23 +1232,27 @@
                     gateways.push(link(g[0], gatewayHref(g[1])));
                 }
             });
-            row("{{ lang._('Gateways') }}", gateways, "{{ lang._('System: Gateways: Configuration') }}", links.gateways);
+            row("{{ lang._('Gateways') }}", gateways, pageNames.gateways, links.gateways);
             row("{{ lang._('Gateway groups') }}", $.map(f.groups, function (g) { return link(g, links.groups); }),
-                "{{ lang._('System: Gateways: Group') }}", links.groups);
+                pageNames.groups, links.groups);
             row("{{ lang._('Firewall rules') }}", opt ? [link(opt, links.rules + '#interface=' + hashValue(opt))] : [],
-                "{{ lang._('Firewall: Rules') }}", links.rules);
+                pageNames.rules, links.rules);
             row("{{ lang._('Outbound NAT') }}", opt ? [link(opt, links.nat + '#search=' + hashValue(opt))] : [],
-                "{{ lang._('Firewall: NAT: Source NAT') }}", links.nat);
+                pageNames.nat, links.nat);
             row("{{ lang._('Peer') }}", f.peer_name ? [link(f.peer_name, links.peers + '&search=' + hashValue(f.peer_name))] : [],
-                "{{ lang._('VPN: WireGuard: Peers') }}", links.peers);
+                pageNames.peers, links.peers);
             row("{{ lang._('Interface') }}", opt ? [link(opt, links.iface + hashValue(opt))] : [],
-                "{{ lang._('Interfaces: Assignments') }}", links.assignments);
+                pageNames.assignments, links.assignments);
             return $('<table class="table table-condensed" style="margin-bottom: 0;"/>').append(body);
         }
 
         function openEdit(t) {
             /* POST like the lists: the prefill and the choices change with every action */
+            var request = ++openRequest;
             ajaxCall('/api/wgclienttunnels/tunnels/edit_form/' + t.uuid, {}, function (data, status) {
+                if (request !== openRequest) {
+                    return;
+                }
                 if (!data || status !== 'success' || data.status !== 'ok') {
                     showResult(titleText("{{ lang._('Edit') }} " + plain(t.name)), data, status);
                     return;
@@ -845,6 +1343,11 @@
             });
         }
 
+        /* a managed tunnel whose WireGuard instance was deleted: it has no rules to show */
+        function instanceGone(t) {
+            return t.findings.some(function (f) { return f.code === 'instance-missing'; });
+        }
+
         /* the managed tunnels: core's grid over search_grid (POST, like every core grid), which pages,
          * sorts and searches server side. No selection column and no add/edit/delete: the row commands are
          * the plugin's own actions, Rebind and Apply only on the rows whose findings call for them. */
@@ -876,12 +1379,28 @@
                     /* the one command that finishes an interrupted Create or Edit: make it stand out */
                     onRendered: function () { this.removeClass('btn-default').addClass('btn-warning'); }
                 },
+                wgct_rules: {
+                    classname: 'fa fa-fw fa-shield',
+                    title: "{{ lang._('Firewall rules') }}",
+                    sequence: 15,
+                    filter: function (cell) { return !instanceGone(cell.getData()); },
+                    method: function (event, cell) { openRules(cell.getData()); }
+                },
                 wgct_rebind: {
                     classname: 'fa fa-fw fa-link',
                     title: "{{ lang._('Rebind to a WAN') }}",
                     sequence: 20,
                     filter: function (cell) { return cell.getData().unbound === true; },
                     method: function (event, cell) { openRebind(cell.getData()); }
+                },
+                wgct_stop: {
+                    classname: 'fa fa-fw fa-chain-broken',
+                    title: "{{ lang._('Stop managing') }}",
+                    sequence: 25,
+                    method: function (event, cell) {
+                        var t = cell.getData();
+                        confirmAction(titleText("{{ lang._('Stop managing') }} " + plain(t.name)), '/api/wgclienttunnels/tunnels/stop_managing/' + t.uuid, "{{ lang._('Stop managing') }}");
+                    }
                 },
                 wgct_remove: {
                     classname: 'fa fa-fw fa-trash-o',
@@ -909,10 +1428,7 @@
                     classname: 'fa fa-fw fa-plus',
                     title: "{{ lang._('Adopt') }}",
                     sequence: 10,
-                    method: function (event, cell) {
-                        var u = cell.getData();
-                        confirmAction(titleText("{{ lang._('Adopt') }} " + plain(u.name)), '/api/wgclienttunnels/tunnels/adopt/' + u.uuid, "{{ lang._('Adopt') }}");
-                    }
+                    method: function (event, cell) { openAdopt(cell.getData()); }
                 }
             }
         });
@@ -949,6 +1465,9 @@
             refreshLists();
         }
 
+        $.each(['wan_pins', 'inner_source'], function (i, f) {
+            enabledFollows($('#wgclienttunnels\\.' + f), $('#wgclienttunnels\\.' + f + '_enabled'));
+        });
         mapDataToFormUI({'frm_general': '/api/wgclienttunnels/settings/get'}).done(function () {
             formatTokenizersUI();
             $('.selectpicker').selectpicker('refresh');
@@ -984,6 +1503,9 @@
             if (wgPublic($('#create\\.config').val()).endpoint_ip) {
                 measure();
             }
+        });
+        $.each(['pins', 'inner'], function (i, f) {
+            enabledFollows($('#create\\.' + f + '_create'), $('#create\\.' + f + '_enabled'));
         });
         $('#btn_dialogCreate_save').on('click', submitCreate);
         /* the pasted config holds the private key: it never stays in the page */
@@ -1024,7 +1546,7 @@
     <button class="btn btn-primary" id="btn-create" type="button"><i class="fa fa-plus fa-fw"></i> {{ lang._('Create') }}</button>
     <button class="btn btn-default" id="btn-refresh" type="button"><i class="fa fa-refresh fa-fw"></i> {{ lang._('Refresh view') }}</button>
     <div style="margin-top: 1em;">
-        {{ partial('layout_partials/base_bootgrid_table', formGridTunnels + {'command_width': '140', 'hide_add': true, 'hide_delete': true}) }}
+        {{ partial('layout_partials/base_bootgrid_table', formGridTunnels + {'command_width': '210', 'hide_add': true, 'hide_delete': true}) }}
     </div>
     <h4>{{ lang._('WireGuard instances the plugin does not manage') }}</h4>
     {{ partial('layout_partials/base_bootgrid_table', formGridUnmanaged + {'hide_add': true, 'hide_delete': true}) }}
@@ -1046,6 +1568,10 @@
 <div id="wgct-links-inner_source" class="hidden" data-for="help_for_wgclienttunnels.inner_source">
     <small><a href="https://legotypes.github.io/wg-upstream-tunnels/#nat-only" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('Only NATed traffic on the web page: the equivalent rule to write by hand') }}</a></small><br/>
     <small><a href="https://legotypes.github.io/wg-upstream-tunnels/after-setup/#vpn-only-tag" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('A VPN-only tag on the web page: keeping policy traffic off the WANs') }}</a></small>
+</div>
+{# the Adopt dialog shows a copy #}
+<div id="wgct-guide-adopt" class="hidden">
+    <p><a href="https://legotypes.github.io/wg-upstream-tunnels/#adopting-existing-tunnels" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('Adopting existing tunnels on the web page: which tunnels fit, and the steps in order') }}</a></p>
 </div>
 <span id="wgct-measure-wrap" style="display: none;">
     <button type="button" class="btn btn-default btn-xs" id="wgct-measure"><i class="fa fa-tachometer fa-fw"></i> {{ lang._('Measure') }}</button>

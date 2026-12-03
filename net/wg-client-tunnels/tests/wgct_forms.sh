@@ -27,8 +27,11 @@
 # Forms test: the forms and the page are built from core parts. Every <help> is plain text, as core shows it (no
 # markup, entity, quote or CDATA, printable ASCII only), and states no default and no range (the refusals state
 # the ranges); no grid column has a fixed width; labels are in sentence case. The page has no inline style block
-# and no width style, and uses core's apply button with its service controls, core's grids and core's help. It
-# reads the plugin tree directly, with POSIX sh and grep, so it runs on the Mac, like the header test.
+# and no width style, and uses core's apply button with its service controls, core's grids and core's help. The two
+# block rules have their Enabled in Settings and their four boxes in Create; the page has the rows' Firewall rules
+# and Stop managing, a text for every state and reason the command line has a word for, and no text in its script
+# that is not translated. It reads the plugin tree directly, with POSIX sh and grep, so it runs on the Mac, like the
+# header test.
 #
 # Usage: wgct_forms.sh /path/to/net/wg-client-tunnels
 
@@ -185,6 +188,102 @@ grep -q -F "search: '/api/wgclienttunnels/tunnels/search_unmanaged'" "$V" || bad
 [ -z "$(grep -n -e 'unmanaged-table' "$V")" ] || bad="$bad${bad:+
 }the hand-made unmanaged table is left"
 report "page: the unmanaged instances are core's grid over search_unmanaged" "$bad"
+
+# fields FILE: a form's fields in their order, one line each: "<id> <type> <label>"
+fields() {
+    awk '
+        /<id>/ { id = $0; sub(/.*<id>/, "", id); sub(/<\/id>.*/, "", id) }
+        /<type>/ { type = $0; sub(/.*<type>/, "", type); sub(/<\/type>.*/, "", type) }
+        /<label>/ { label = $0; sub(/.*<label>/, "", label); sub(/<\/label>.*/, "", label) }
+        /<\/field>/ { print id " " type " " label; id = type = label = "" }
+    ' "$F/$1"
+}
+bad=""
+for f in wan_pins inner_source; do
+    got=$(fields general.xml | grep -A1 -e "^wgclienttunnels[.]$f " | tail -1)
+    [ "$got" = "wgclienttunnels.${f}_enabled checkbox Enabled" ] || bad="$bad${bad:+
+}general.xml: after wgclienttunnels.$f comes \"$got\", not its checkbox Enabled"
+    grep -A4 -F "<id>wgclienttunnels.${f}_enabled</id>" "$F/general.xml" | grep -q -F '<help>Off, the rules are log only for every tunnel: they block nothing and log each new connection they would have blocked, so you can review them first. A single tunnel is set under Firewall rules on its row.</help>' \
+        || bad="$bad${bad:+
+}general.xml: the help of ${f}_enabled does not say what log only means and where a single tunnel is set"
+done
+switch=$(printf '%s\n' "$texts" | grep -e 'Leave this switch on unless')
+report "forms: each block rule has its Enabled right after it in Settings, and no help calls the switch the only choice" \
+    "$bad${bad:+${switch:+
+}}$switch"
+
+want="create.nat6 select_multiple
+create.pins_create checkbox
+create.pins_enabled checkbox
+create.inner_create checkbox
+create.inner_enabled checkbox"
+got=$(fields dialogCreate.xml | sed -n -e 's/^\(create[.][a-z0-9_]* [a-z_]*\) .*/\1/p' | grep -A4 -e '^create[.]nat6 ')
+[ "$got" = "$want" ] && bad="" || bad="after the NAT sources come:
+$got"
+report "forms: Create has Create and Enabled of both block rules, under the NAT sources" "$bad"
+
+# command NAME: the lines of a grid command's definition, to the brace that closes it
+command() {
+    printf '%s\n' "$live" | awk -v name="$1" '
+        $0 ~ "^ *" name ": [{]$" { p = 1; match($0, /^ */); n = RLENGTH; next }
+        p && match($0, /^ *[}]/) && RLENGTH == n + 1 { exit }
+        p { print }
+    '
+}
+# the commands: a name, an icon, the place in the row and the function it runs
+bad=""
+while read -r name icon sequence runs; do
+    c=$(command "$name")
+    { printf '%s\n' "$c" | grep -q -F "classname: 'fa fa-fw $icon'" && printf '%s\n' "$c" | grep -q -F "sequence: $sequence," \
+        && printf '%s\n' "$c" | grep -q -F -e "$runs"; } || bad="$bad${bad:+
+}no command $name with the icon $icon, at $sequence, that runs $runs: ${c:-none}"
+done << 'EOF'
+wgct_rules fa-shield 15 openRules(
+wgct_stop fa-chain-broken 25 '/api/wgclienttunnels/tunnels/stop_managing/'
+wgct_adopt fa-plus 10 openAdopt(
+EOF
+for u in rules set_rules adopt rebind; do
+    printf '%s\n' "$live" | grep -q -F "'/api/wgclienttunnels/tunnels/$u/' + " || bad="$bad${bad:+
+}the page never calls tunnels/$u"
+done
+report "page: a row has Firewall rules and Stop managing, and an unmanaged instance its Adopt dialog" "$bad"
+
+# The command line's words name every state and reason a rule row can have (its self-test holds it to that), so the
+# page must have a text for each: a reason for no rule goes with none, a shared endpoint with the states that have it
+words=$(sed -n '/^const WGCT_CLI_RULE_STATES/,/^const WGCT_CLI_RULE_HOLDERS/p' "$D/src/opnsense/scripts/OPNsense/WGClientTunnels/lib/cli.php" \
+    | grep -v 'WGCT_CLI_RULE_HOLDERS' | grep -o -e "'[a-z-]*' =>" | sed "s/^'\(.*\)' =>/\1/")
+bad=""
+[ "$(printf '%s\n' "$words" | grep -c .)" -ge 15 ] || bad="cli.php's states and reasons cannot be read: $words"
+for w in $words; do
+    case "$w" in
+    none) keys="" ;;
+    blocking | partial | log | pending) keys="$w" ;;
+    shared-endpoint) keys="blocking+$w partial+$w log+$w" ;;
+    *) keys="none+$w" ;;
+    esac
+    for k in $keys; do
+        k=$(printf '%s' "$k" | tr '+' ' ')
+        printf '%s\n' "$live" | grep -q -E "^ *'?$k'?: \"[{][{] lang[.]_[(]'[^']" || bad="$bad${bad:+
+}no text for a rule that reads \"$k\""
+    done
+done
+report "page: every state and reason of a firewall rule has its text" "$bad"
+
+report "page: no text calls a tunnel unprotected" "$(printf '%s\n' "$live" | grep -n -i -e 'unprotected'; forms '[Uu]nprotected')"
+
+# the script's texts are its strings in double quotes: once the translated ones and the ids the view puts in are taken
+# out, none is left that starts with a letter; and no string in single quotes reads as a sentence
+script=$(printf '%s\n' "$live" | sed -n '/^<script>/,/^<\/script>/p' | grep -v -E -e '^ *(/[*]|[*]|//)' \
+    | sed -E -e "s/[{][{] lang[.]_[(]'([^'\\\\]|\\\\.)*'[)] [}][}]/@/g" -e 's/[{][{][^}]*[}][}]/@/g')
+# an attribute inside markup in single quotes is no text
+bad=$(printf '%s\n' "$script" | sed -E -e "s/'[^']*'//g" | grep -n -e '"[A-Za-z]'
+    printf '%s\n' "$script" | grep -n -E -e "'[A-Z][a-z]+ [a-z]+[^']*'")
+report "page: every text of the script is translated" "$bad"
+
+# what adopting means and what comes after it is a section of the web page, which the dialog links
+printf '%s\n' "$live" | grep -q -F 'href="https://legotypes.github.io/wg-upstream-tunnels/#adopting-existing-tunnels"' && bad="" \
+    || bad="no link to #adopting-existing-tunnels"
+report "page: Adopt links its section of the web page" "$bad"
 
 echo "forms: $pass/$((pass + fail)) passed"
 [ "$fail" = 0 ]
