@@ -1726,7 +1726,7 @@ function wgct_render_selftest(): int {
         'peers' => ['p-a' => ['name' => 'tun_a', 'serveraddress' => '198.51.100.10', 'serverport' => '51820']],
         'interfaces' => ['opt1' => $if('igc2'), 'opt11' => $if('wg1')],
         'routes' => ['r-a' => ['network' => '198.51.100.10/32', 'gateway' => 'WAN_A', 'enabled' => true]],
-        'gateways' => ['WAN_A' => $gateway], 'nat_mode' => 'automatic', 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [],
+        'gateways' => ['WAN_A' => $gateway], 'interface_groups' => [], 'nat_mode' => 'automatic', 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [],
         'ipv6_routes' => true, 'dpinger_defaults' => [],
     ];
     $wantedPins = function (string $settings, string $engine) use ($core): ?array {

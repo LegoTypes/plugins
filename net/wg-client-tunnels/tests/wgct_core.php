@@ -59,6 +59,10 @@ wgct_check($t, 'core: WireGuard\'s enable flag reads as the configuration holds 
 
 /* a clamp rule through core's own rule class, as a filter reload builds it: wg1 is opt11's device, opt12 has none */
 $map = ['opt11' => ['if' => 'wg1', 'descr' => 'TUNA'], 'lan' => ['if' => 'igc0', 'descr' => 'LAN']];
+/* the groups, as wireguard.inc and pf.inc register them: the key and the device are the group's name */
+foreach (['wireguard', 'TUNGRP', 'OTHERGRP'] as $group) {
+    $map[$group] = ['if' => $group, 'descr' => $group, 'virtual' => true, 'type' => 'group'];
+}
 $gateways = [];
 $clamp = function (string $opt, string $family, int $mss) use (&$map, &$gateways): array {
     $conf = wgct_clamp_rules([['interface' => $opt, 'family' => $family, 'max_mss' => $mss]])[0];
@@ -198,6 +202,7 @@ $automatic = ['pf' => ['opt11' => ['lan' => 'LAN networks', '127.0.0.0/8' => '12
 $legacyLan = '<source><network>lan</network></source><destination><any>1</any></destination><ipprotocol>inet</ipprotocol>';
 $noNat = ['nonat' => '1', 'source_net' => 'any'];
 $fromLan = ['source_net' => 'lan'];
+$groupsOf = function_exists('wgct_groups_of') ? wgct_groups_of(['TUNGRP' => ['opt11'], 'OTHERGRP' => ['opt12']], 'opt11') : [];
 $order = [];
 /* description => [Source NAT rules by sequence, legacy rule or '', with the automatic rules] */
 foreach ([
@@ -215,6 +220,12 @@ foreach ([
     'TCP alone, then Source NAT' => [[100 => ['protocol' => 'TCP'] + $noNat, 200 => $fromLan], '', false],
     'one destination, then Source NAT' => [[100 => ['destination_net' => '192.0.2.0/24'] + $noNat, 200 => $fromLan], '', false],
     'one tag, then Source NAT' => [[100 => ['tagged' => 'voip'] + $noNat, 200 => $fromLan], '', false],
+    'everything on wireguard, then automatic' => [[100 => ['interface' => 'wireguard'] + $noNat], '', true],
+    'everything on wireguard, then Source NAT' => [[100 => ['interface' => 'wireguard'] + $noNat, 200 => $fromLan], '', false],
+    'Source NAT, then everything on wireguard' => [[200 => ['interface' => 'wireguard'] + $noNat, 100 => $fromLan], '', false],
+    'everything on a group with the tunnel, then Source NAT' => [[100 => ['interface' => 'TUNGRP'] + $noNat, 200 => $fromLan], '', false],
+    'everything on a group without the tunnel, then Source NAT' => [[100 => ['interface' => 'OTHERGRP'] + $noNat, 200 => $fromLan], '', false],
+    'TCP alone on wireguard, then Source NAT' => [[100 => ['interface' => 'wireguard', 'protocol' => 'TCP'] + $noNat, 200 => $fromLan], '', false],
 ] as $desc => [$rules, $legacyRule, $withAutomatic]) {
     $fill(array_map(fn (int $sequence, array $fields): array => $fields + ['sequence' => (string)$sequence], array_keys($rules), $rules));
     $root = $legacyRule === '' ? $natXml : $legacyXml($legacyRule);
@@ -226,10 +237,10 @@ foreach ([
     foreach ($withAutomatic ? array_keys($automatic['pf']['opt11']) : [] as $network) {
         $natLines[] = $lineOf(['destination' => ['any' => true], 'interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => ['network' => $network]]);
     }
-    /* the first line for IPv4 from the LAN to anywhere, in any protocol */
-    $first = array_values(preg_grep('/^(no )?nat on wg1 (inet )?from (any|\(igc0:network\)) to any( ->|$)/', $natLines))[0] ?? 'no nat';
+    /* the first line for IPv4 from the LAN to anywhere, in any protocol, on the tunnel's device or a group that has it */
+    $first = array_values(preg_grep('/^(no )?nat on (wg1|wireguard|TUNGRP) (inet )?from (any|\(igc0:network\)) to any( ->|$)/', $natLines))[0] ?? 'no nat';
     $read = wgct_nat_rows($root, $asRead($snat->iterateItems()), $withAutomatic ? $automatic : null);
-    $verdict = wgct_nat_on($read['rows'], 'opt11')['loaded']['inet'] !== [];
+    $verdict = wgct_nat_on($read['rows'], 'opt11', $groupsOf)['loaded']['inet'] !== [];
     if ($verdict !== str_starts_with($first, 'nat ')) {
         $order[] = "{$desc}: the plugin says " . ($verdict ? 'covered' : 'not covered') . "\n      |   " . implode("\n      |   ", $natLines);
     }

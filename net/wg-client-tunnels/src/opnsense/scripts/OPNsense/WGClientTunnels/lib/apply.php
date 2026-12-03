@@ -168,6 +168,19 @@ const WGCT_CORE_COPIES = [
         ],
     ],
     /*
+     * A "do not NAT" rule on an interface group counts for the tunnels in it: the user's groups are read raw, as core reads
+     * them here (wgct_interface_groups()), and core's own has every WireGuard device (wgct_groups_of()). Without either such a
+     * rule would go unseen, and a tunnel it leaves without outbound NAT would read as covered
+     */
+    'interface_groups' => [
+        'path' => '/usr/local/etc/inc/filter.inc',
+        'texts' => ["foreach (\$config['ifgroups']['ifgroupentry'] as \$group) {", "foreach (preg_split('/[ |,]+/', \$group['members']) as \$member) {"],
+    ],
+    'wireguard_group' => [
+        'path' => '/usr/local/opnsense/scripts/wireguard/wg-service-control.php',
+        'texts' => ["mwexecf('/sbin/ifconfig %s group wireguard', [\$server->interface]);"],
+    ],
+    /*
      * wgct_peer_label_error() judges a peer label by core's peer-name mask. One text holds the name field's tag, its
      * Required line and the mask together, since Server.xml carries the same mask for the server's name
      */

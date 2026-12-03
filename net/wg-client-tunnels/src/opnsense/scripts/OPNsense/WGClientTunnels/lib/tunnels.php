@@ -513,6 +513,7 @@ function wgct_core_read(bool $context, mixed $automatic = null): array {
     $root = Config::getInstance()->object();
     $core = [
         'instances' => [], 'peers' => [], 'interfaces' => [], 'interface_keys' => [], 'routes' => [], 'gateways' => [],
+        'interface_groups' => wgct_interface_groups($root),
         'nat_mode' => wgct_nat_mode($root), 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [], 'aliases' => [],
     ];
     foreach ((new \OPNsense\Wireguard\Server())->servers->server->iterateItems() as $uuid => $s) {
@@ -796,39 +797,90 @@ function wgct_nat_rows(\SimpleXMLElement $root, array $mvcRules, mixed $automati
     return ['mode' => $mode, 'rows' => $rows];
 }
 
+/* the interface group core puts every WireGuard device in (wg-service-control.php), which its configuration does not hold */
+const WGCT_WIREGUARD_GROUP = 'wireguard';
+
 /**
- * The outbound NAT on one interface, by IP version. The first matching rule decides, as in pf: a loaded rule that says "do
- * not NAT" takes the traffic of its sources from every rule after it, all traffic when its source is any. One that is
- * narrower takes only some of it and changes nothing here. Pure.
+ * The interface groups the user made, read raw where core's filter reload reads them. A rule names a group by its name, as
+ * it names an interface by its key. Pure.
+ *
+ * @param \SimpleXMLElement $root config.xml
+ * @return array<string, list<string>> group name => the interface keys in it, split as core splits them (ifgroup_setup())
+ */
+function wgct_interface_groups(\SimpleXMLElement $root): array {
+    $groups = [];
+    foreach (wgct_xml_list($root, 'ifgroups', 'ifgroupentry') as $g) {
+        $groups[(string)$g->ifname] = preg_split('/[ |,]+/', (string)$g->members, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    }
+    return $groups;
+}
+
+/**
+ * @param array<string, list<string>> $groups wgct_interface_groups()
+ * @param string                      $opt    a tunnel's interface key
+ * @return list<string> the interface groups that contain the tunnel: core's own, which has every WireGuard device, and the
+ *                      user's. Pure.
+ */
+function wgct_groups_of(array $groups, string $opt): array {
+    return [WGCT_WIREGUARD_GROUP, ...array_map('strval', array_keys(array_filter($groups, fn (array $members): bool => in_array($opt, $members, true))))];
+}
+
+/**
+ * The outbound NAT on a tunnel's interface, by IP version. The first matching rule decides, as in pf: a rule that says "do
+ * not NAT" takes the traffic of its sources from every rule after it, all traffic when its source is any. It counts on the
+ * interface and on a group that contains it; a rule that translates counts on the interface alone. The rules core loads and
+ * those the mode keeps it from loading are judged apart, each by the same order. Pure.
+ *
+ * Limits: a "do not NAT" rule that is narrower takes only some of the traffic and changes nothing here. One from a negated
+ * source is treated as a narrower one, so a rule whose source lies wholly outside the negated network still counts.
  *
  * @param list<array{interface: string, ipprotocol: string, source: string, loaded: bool, origin: string, nonat: bool, narrow: bool, from: list<string>}> $rows
  *              wgct_nat_rows(), in the order core loads them
- * @param string $opt the interface key
+ * @param string       $opt    the interface key
+ * @param list<string> $groups the groups that contain it (wgct_groups_of())
  * @return array{loaded: array{inet: list<string>, inet6: list<string>}, unloaded: array{inet: bool, inet6: bool}, behind: array{inet: list<string>, inet6: list<string>}}
  *         loaded: the sources of the rules that translate; unloaded: whether there are rules that would, and the mode does not
- *         load; behind: the sources (as `from` has them) of loaded rules that never translate, for a "do not NAT" rule before them
+ *         load; behind: the "do not NAT" rules that come before a rule that would translate, or that take everything, so that
+ *         a rule after them does nothing, as "on <interface> from <sources>"
  */
-function wgct_nat_on(array $rows, string $opt): array {
+function wgct_nat_on(array $rows, string $opt, array $groups): array {
     $on = ['loaded' => ['inet' => [], 'inet6' => []], 'unloaded' => ['inet' => false, 'inet6' => false], 'behind' => ['inet' => [], 'inet6' => []]];
-    $rows = array_filter($rows, fn (array $r): bool => in_array($opt, wgct_split_csv($r['interface']), true));
+    $rows = array_filter($rows, fn (array $r): bool
+        => array_intersect(wgct_split_csv($r['interface']), $r['nonat'] ? [$opt, ...$groups] : [$opt]) !== []);
     foreach (['inet', 'inet6'] as $family) {
-        $taken = [];
+        /* source => the first "do not NAT" rule that takes it, for the rules core loads (1) and for the others (0) */
+        $taken = [[], []];
         foreach ($rows as $r) {
             if ($r['ipprotocol'] !== $family && $r['ipprotocol'] !== 'inet46') {
                 continue;
             }
+            $by = &$taken[(int)$r['loaded']];
             if ($r['nonat']) {
-                $taken = $r['loaded'] && !$r['narrow'] ? array_merge($taken, $r['from']) : $taken;
-            } elseif (!$r['loaded']) {
-                $on['unloaded'][$family] = true;
-            } elseif (in_array('any', $taken, true) || array_diff($r['from'], $taken) === []) {
-                array_push($on['behind'][$family], ...$r['from']);
-            } else {
+                $by += $r['narrow'] ? [] : array_fill_keys($r['from'], "on {$r['interface']} from " . implode(',', $r['from']));
+            } elseif (isset($by['any']) || array_diff($r['from'], array_map('strval', array_keys($by))) === []) {
+                foreach ($r['from'] as $source) {
+                    $on['behind'][$family][] = $by[$source] ?? $by['any'];
+                }
+            } elseif ($r['loaded']) {
                 $on['loaded'][$family][] = $r['source'];
+            } else {
+                $on['unloaded'][$family] = true;
             }
+            unset($by);
         }
+        $everything = array_filter([$taken[0]['any'] ?? null, $taken[1]['any'] ?? null]);
+        $on['behind'][$family] = array_values(array_unique($on['behind'][$family] ?: $everything));
     }
     return $on;
+}
+
+/**
+ * The "do not NAT" rules that leave a tunnel without outbound NAT, as the finding and the previews name them. Pure.
+ *
+ * @param list<string> $behind one IP version's wgct_nat_on()['behind'], not empty
+ */
+function wgct_nat_behind_text(array $behind): string {
+    return count($behind) === 1 ? "the \"do not NAT\" rule {$behind[0]} comes first" : 'the "do not NAT" rules ' . implode(' and ', $behind) . ' come first';
 }
 
 /**
@@ -1332,7 +1384,7 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
     }
 
     /* outbound NAT on the interface; rules the mode does not load are said once, for both families */
-    $nat = wgct_nat_on($core['snat'], $opt);
+    $nat = wgct_nat_on($core['snat'], $opt, wgct_groups_of($core['interface_groups'], $opt));
     $t['nat'] = $nat['loaded'];
     $t['nat_unloaded'] = $nat['loaded'] === ['inet' => [], 'inet6' => []] && in_array(true, $nat['unloaded'], true);
     $unloaded = false;
@@ -1342,6 +1394,10 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
         }
         if ($nat['unloaded'][$family]) {
             $unloaded = true;
+        } elseif ($nat['behind'][$family] !== []) {
+            $t['findings'][] = wgct_finding('nat-missing', "no {$label} outbound NAT on {$opt}: " . wgct_nat_behind_text($nat['behind'][$family]),
+                'Firewall > NAT > Source NAT: put a rule that translates before the "do not NAT" rule, or narrow or disable that one;'
+                . ' a rule after it does nothing');
         } else {
             $t['findings'][] = wgct_finding('nat-missing', "no {$label} outbound NAT on {$opt}");
         }
@@ -1838,6 +1894,7 @@ function wgct_tunnels_selftest() {
                 'NO_DEFAULT4' => $gw(['interface' => 'opt10']),
                 'NO_DEFAULT6' => $gw(['interface' => 'opt10', 'ipprotocol' => 'inet6']),
             ],
+            'interface_groups' => [],
             'nat_mode' => 'hybrid',
             'snat' => wgct_source_nat_rows('hybrid', [
                 ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source_net' => 'opt3'],
@@ -3122,8 +3179,9 @@ JSON;
     $legacy = fn (string $more = '', string $source = '<source><network>opt3</network></source>'): string
         => "<rule><interface>opt11</interface>{$source}<destination><any>1</any></destination>{$more}</rule>";
     /* the IPv4 tunnel on opt11 with that NAT; with $both, the dual-stack one */
-    $natted = function (\SimpleXMLElement $root, array $rules = [], mixed $automatic = null, bool $both = false) use ($base): array {
+    $natted = function (\SimpleXMLElement $root, array $rules = [], mixed $automatic = null, bool $both = false, array $groups = []) use ($base): array {
         $c = $base();
+        $c['interface_groups'] = $groups;
         $read = wgct_nat_rows($root, $rules, $automatic);
         $c['nat_mode'] = $read['mode'];
         $c['snat'] = $read['rows'];
@@ -3214,7 +3272,9 @@ JSON;
     $no = fn (array $o = []): array => $sourceNat($o + ['nonat' => '1', 'source_net' => 'any']);
     $legacyNo = fn (string $more = ''): string => $legacy("<nonat>1</nonat>{$more}", '<source><any>1</any></source>');
     $covered = [['opt3'], [], false, []];
-    $uncovered = [[], [], false, [$none4]];
+    $stopped = fn (string $none, string ...$rules): string => "{$none}: " . (count($rules) === 1
+        ? "the \"do not NAT\" rule {$rules[0]} comes first" : 'the "do not NAT" rules ' . implode(' and ', $rules) . ' come first');
+    $uncovered = [[], [], false, [$stopped($none4, 'on opt11 from any')]];
     array_push($natCases,
         ['a do-not-NAT rule that matches everything, then a Source NAT rule => never translated',
             fn () => $natted($natXml('hybrid'), [$no(), $sourceNat()]), $uncovered],
@@ -3229,7 +3289,8 @@ JSON;
             fn () => $natted($natXml('hybrid'), [$no(['source_net' => 'opt3']), $sourceNat(), $sourceNat(['source_net' => 'lan'])]),
             [['lan'], [], false, []]],
         ['a do-not-NAT rule of the same source first, nothing else => nothing covers',
-            fn () => $natted($natXml('hybrid', $legacy('<ipprotocol>inet</ipprotocol>')), [$no(['source_net' => 'opt3']), $sourceNat()]), $uncovered],
+            fn () => $natted($natXml('hybrid', $legacy('<ipprotocol>inet</ipprotocol>')), [$no(['source_net' => 'opt3']), $sourceNat()]),
+            [[], [], false, [$stopped($none4, 'on opt11 from opt3')]]],
         ['a do-not-NAT rule of the same source after => covered',
             fn () => $natted($natXml('hybrid'), [$sourceNat(), $no(['source_net' => 'opt3'])]), $covered],
         ['a do-not-NAT rule of one source, then a rule from any => covered: the others are translated',
@@ -3237,7 +3298,7 @@ JSON;
         ['a do-not-NAT rule of one source, then a rule of everything but that source => covered',
             fn () => $natted($natXml('hybrid'), [$no(['source_net' => 'opt3']), $sourceNat(['source_not' => '1'])]), $covered],
         ['a do-not-NAT rule of the only network the automatic rules have beside the loopback => nothing covers',
-            fn () => $natted($natXml('hybrid'), [$no(['source_net' => 'lan'])], $lan), $uncovered],
+            fn () => $natted($natXml('hybrid'), [$no(['source_net' => 'lan'])], $lan), [[], [], false, [$stopped($none4, 'on opt11 from lan')]]],
         ['a do-not-NAT rule of one of several networks of the automatic rules => covered by the others',
             fn () => $natted($natXml('hybrid'), [$no(['source_net' => 'lan'])],
                 ['pf' => ['opt11' => ['lan' => 'LAN networks', 'opt3' => 'LANA networks', '127.0.0.0/8' => '127.0.0.0/8']]]),
@@ -3246,19 +3307,32 @@ JSON;
             fn () => [$natted($natXml('hybrid'), [$no(['source_net' => '0.0.0.0/0']), $sourceNat()]),
                 $natted($natXml('hybrid'), [$no(['source_not' => '1', 'destination_not' => '1']), $sourceNat()])], [$uncovered, $uncovered]],
         ['a disabled do-not-NAT rule first => no effect', fn () => $natted($natXml('hybrid'), [$no(['enabled' => '0']), $sourceNat()]), $covered],
-        ['a do-not-NAT rule the mode does not load => no effect on the automatic rules, nor on what the text says',
+        ['a do-not-NAT rule the mode does not load => no effect on the automatic rules; a rule behind it would not translate in Hybrid'
+            . ' either, so the text does not ask for that',
             fn () => [$natted($natXml('automatic', $legacyNo()), [$no()], $lan), $natted($natXml('automatic'), [$no(), $sourceNat()])],
-            [[['automatic'], [], false, []], [[], [], true, [$notLoaded('Automatic')]]]],
+            [[['automatic'], [], false, []], $uncovered]],
+        ['rules the mode does not load, one behind a do-not-NAT rule of its source and one not => Hybrid loads the other, so the text asks for it',
+            fn () => $natted($natXml('automatic'), [$no(['source_net' => 'opt3']), $sourceNat(), $sourceNat(['source_net' => 'lan'])]),
+            [[], [], true, [$notLoaded('Automatic')]]],
+        ['a do-not-NAT rule the mode does not load, after the rule that would translate => the text asks for Hybrid',
+            fn () => $natted($natXml('automatic'), [$sourceNat(), $no()]), [[], [], true, [$notLoaded('Automatic')]]],
+        ['a do-not-NAT rule that matches everything and no other rule => named too: a rule added now would come after it',
+            fn () => $natted($natXml('hybrid'), [$no()]), $uncovered],
+        ['a do-not-NAT rule for every network of the automatic rules => all of them are named',
+            fn () => $natted($natXml('hybrid'), [$no(['source_net' => 'lan']), $no(['source_net' => 'opt3'])],
+                ['pf' => ['opt11' => ['lan' => 'LAN networks', 'opt3' => 'LANA networks', '127.0.0.0/8' => '127.0.0.0/8']]]),
+            [[], [], false, [$stopped($none4, 'on opt11 from lan', 'on opt11 from opt3')]]],
         ['a do-not-NAT rule on another interface => no effect; on several, this one among them => it counts',
             fn () => [$natted($natXml('hybrid'), [$no(['interface' => 'opt12']), $sourceNat()]),
-                $natted($natXml('hybrid'), [$no(['interface' => 'opt12,opt11']), $sourceNat()])], [$covered, $uncovered]],
+                $natted($natXml('hybrid'), [$no(['interface' => 'opt12,opt11']), $sourceNat()])],
+            [$covered, [[], [], false, [$stopped($none4, 'on opt12,opt11 from any')]]]],
         ['an IPv4 do-not-NAT rule first => IPv4 uncovered, IPv6 covered; an IPv6 one => the other way round',
             fn () => [$natted($natXml('hybrid'), [$no(), $sourceNat(), $sourceNat(['ipprotocol' => 'inet6'])], null, true),
                 $natted($natXml('hybrid'), [$no(['ipprotocol' => 'inet6']), $sourceNat(), $sourceNat(['ipprotocol' => 'inet6'])], null, true)],
-            [[[], ['opt3'], false, [$none4]], [['opt3'], [], false, [$none6]]]],
+            [[[], ['opt3'], false, [$stopped($none4, 'on opt11 from any')]], [['opt3'], [], false, [$stopped($none6, 'on opt11 from any')]]]],
         ['a legacy do-not-NAT rule without ipprotocol => both versions; its target, which core drops, gives it none',
             fn () => $natted($natXml('hybrid', $legacyNo('<target>192.0.2.2</target>') . $legacy()), [], null, true),
-            [[], [], false, [$none4, $none6]]],
+            [[], [], false, [$stopped($none4, 'on opt11 from any'), $stopped($none6, 'on opt11 from any')]]],
         ['the sequence decides, not the place in the configuration',
             fn () => [$natted($natXml('hybrid'), ['u-1' => $no(['sequence' => '200']), 'u-2' => $sourceNat(['sequence' => '100'])]),
                 $natted($natXml('hybrid'), ['u-1' => $sourceNat(['sequence' => '1000']), 'u-2' => $no(['sequence' => '200'])])],
@@ -3286,6 +3360,35 @@ JSON;
                 . '<destination><network>lan</network></destination></rule>' . $legacy('<ipprotocol>inet</ipprotocol>'))),
             $natted($natXml('hybrid', $legacy('<nonat>1</nonat>', '<source><network>opt3</network><not>1</not></source>')
                 . $legacy('<ipprotocol>inet</ipprotocol>')))], [$covered, $covered]];
+    /* a do-not-NAT rule on a group that contains the tunnel counts for it, a rule that translates on one does not */
+    $inGroup = fn (array $rules, array $groups = [], string $legacyRules = '', mixed $list = null): array
+        => $natted($natXml('hybrid', $legacyRules), $rules, $list, false, $groups);
+    $byGroup = fn (string $group): array => [[], [], false, [$stopped($none4, "on {$group} from any")]];
+    $tunnelGroup = ['TUNGRP' => ['opt12', 'opt11'], 'LANGRP' => ['lan', 'opt3']];
+    array_push($natCases,
+        ['a do-not-NAT rule on core\'s wireguard group first => never translated: the group has every WireGuard device',
+            fn () => [$inGroup([$no(['interface' => 'wireguard']), $sourceNat()]), $inGroup([$no(['interface' => 'wireguard'])], [], '', $lan)],
+            [$byGroup('wireguard'), $byGroup('wireguard')]],
+        ['a do-not-NAT rule on one of the user\'s groups that contains the tunnel first => never translated',
+            fn () => [$inGroup([$no(['interface' => 'TUNGRP']), $sourceNat()], $tunnelGroup),
+                $inGroup([$no(['interface' => 'lan,TUNGRP']), $sourceNat()], $tunnelGroup)], [$byGroup('TUNGRP'), $byGroup('lan,TUNGRP')]],
+        ['a legacy do-not-NAT rule on a group that contains the tunnel => ends the automatic rules',
+            fn () => $inGroup([], $tunnelGroup, '<rule><interface>TUNGRP</interface><nonat>1</nonat></rule>', $lan), $byGroup('TUNGRP')],
+        ['a do-not-NAT rule on a group that does not contain the tunnel, or on one that does not exist => no effect',
+            fn () => [$inGroup([$no(['interface' => 'LANGRP']), $sourceNat()], $tunnelGroup), $inGroup([$no(['interface' => 'TUNGRP']), $sourceNat()]),
+                $inGroup([$no(['interface' => 'openvpn']), $sourceNat()])], [$covered, $covered, $covered]],
+        ['a narrower do-not-NAT rule on a group => no effect',
+            fn () => [$inGroup([$no(['interface' => 'wireguard', 'protocol' => 'TCP']), $sourceNat()]),
+                $inGroup([$no(['interface' => 'TUNGRP', 'destination_net' => 'lan']), $sourceNat()], $tunnelGroup)], [$covered, $covered]],
+        ['a do-not-NAT rule of one source on a group => that source alone',
+            fn () => $inGroup([$no(['interface' => 'wireguard', 'source_net' => 'lan']), $sourceNat(['source_net' => 'lan']), $sourceNat()]), $covered],
+        ['a do-not-NAT rule on a group after the rule that translates => covered',
+            fn () => [$inGroup([$sourceNat(), $no(['interface' => 'wireguard'])]), $inGroup([$sourceNat(), $no(['interface' => 'TUNGRP'])], $tunnelGroup)],
+            [$covered, $covered]],
+        ['a rule that translates on a group => not counted, as before',
+            fn () => [$inGroup([$sourceNat(['interface' => 'wireguard'])]), $inGroup([$sourceNat(['interface' => 'TUNGRP'])], $tunnelGroup)],
+            [[[], [], false, [$none4]], [[], [], false, [$none4]]]],
+    );
     foreach ($natCases as [$desc, $tunnel, $want]) {
         $got = null;
         $ok = $safely(function () use ($tunnel, $natOf, $want, &$got): bool {
@@ -3318,6 +3421,19 @@ JSON;
                 ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic',
                     'nonat' => false, 'narrow' => false, 'from' => ['lan']],
             ]]));
+    wgct_check($n, 'nat: the interface groups of the configuration, members split as core splits them; none without the section',
+        $safely(fn (): bool => wgct_interface_groups(new \SimpleXMLElement('<opnsense><ifgroups>'
+            . '<ifgroupentry><ifname>TUNGRP</ifname><members>opt11,opt12</members></ifgroupentry>'
+            . '<ifgroupentry><ifname>OLDGRP</ifname><members>opt3 opt11</members></ifgroupentry>'
+            . '<ifgroupentry><ifname>EMPTY</ifname></ifgroupentry></ifgroups></opnsense>'))
+                === ['TUNGRP' => ['opt11', 'opt12'], 'OLDGRP' => ['opt3', 'opt11'], 'EMPTY' => []]
+            && wgct_interface_groups(new \SimpleXMLElement('<opnsense/>')) === []));
+    wgct_check($n, 'nat: the hint of a finding a do-not-NAT rule causes asks for a rule before it, not for one more rule; without one it stays',
+        $safely(function () use ($natted, $natXml, $no, $sourceNat): bool {
+            $fix = fn (array $rules): string => array_column($natted($natXml('hybrid'), $rules)['findings'], 'fix', 'code')['nat-missing'] ?? '';
+            return $fix([$no(), $sourceNat()]) === 'Firewall > NAT > Source NAT: put a rule that translates before the "do not NAT" rule, or narrow or disable'
+                . ' that one; a rule after it does nothing' && $fix([]) === WGCT_FINDINGS['nat-missing'][1];
+        }));
     /* the families a tunnel carries: by a tunnel address or a gateway on its interface */
     $carried = function (array $addresses, array $gateways, array $snat) use ($base, $gw): array {
         $c = $base();

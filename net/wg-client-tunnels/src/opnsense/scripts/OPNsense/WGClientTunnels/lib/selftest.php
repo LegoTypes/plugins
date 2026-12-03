@@ -213,7 +213,7 @@ function wgct_selftest_core(): array {
             'r-b' => ['network' => '198.51.100.10/32', 'gateway' => 'WAN_A', 'enabled' => true],
         ],
         'gateways' => ['WAN_A' => $gateway('opt1', 'inet'), 'WAN_A6' => $gateway('opt1', 'inet6'), 'WAN_B' => $gateway('opt2', 'inet')],
-        'nat_mode' => 'automatic', 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [], 'ipv6_routes' => true, 'dpinger_defaults' => [],
+        'interface_groups' => [], 'nat_mode' => 'automatic', 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [], 'ipv6_routes' => true, 'dpinger_defaults' => [],
     ];
 }
 

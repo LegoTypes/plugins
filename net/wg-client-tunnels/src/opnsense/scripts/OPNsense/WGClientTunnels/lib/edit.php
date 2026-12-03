@@ -170,6 +170,14 @@ function wgct_edit_nat_known(array $snap): array {
 }
 
 /**
+ * @param bool $narrow whether the rule matches only some of its sources' traffic (wgct_nat_row())
+ * @return string what a "do not NAT" rule does, as the preview and the dialog list it. Pure.
+ */
+function wgct_edit_nonat_text(bool $narrow): string {
+    return 'do not NAT' . ($narrow ? ', only some of this traffic' : '');
+}
+
+/**
  * @param array $r an action-snapshot snat rule
  * @return string the rule as the preview and the dialog list it. Pure.
  */
@@ -181,7 +189,7 @@ function wgct_edit_rule_text(array $r): string {
         $family, $r['interface'],
         ($f['source_not'] ?? '0') === '1' ? '!' : '', $f['source_net'] ?? 'any',
         ($f['destination_not'] ?? '0') === '1' ? '!' : '', $f['destination_net'] ?? 'any',
-        ($f['nonat'] ?? '0') === '1' ? ' (do not NAT)' : '',
+        ($f['nonat'] ?? '0') === '1' ? ' (' . wgct_edit_nonat_text(wgct_nat_row(['interface' => $r['interface']] + $f, true, 'source_nat')['narrow']) . ')' : '',
         $r['enabled'] === '1' ? '' : ' (disabled)',
         ($f['description'] ?? '') !== '' ? " \"{$f['description']}\"" : ''
     );
@@ -196,7 +204,8 @@ function wgct_edit_row_text(array $row): string {
     $family = ['inet' => 'IPv4', 'inet6' => 'IPv6', 'inet46' => 'IPv4+IPv6'][$row['ipprotocol']] ?? $row['ipprotocol'];
     return $row['origin'] === 'automatic'
         ? "{$family} on {$row['interface']} (automatic rules)"
-        : "{$family} on {$row['interface']} from {$row['source']} (legacy Outbound rule" . ($row['nonat'] ? ', do not NAT' : '')
+        : "{$family} on {$row['interface']} from " . implode(',', $row['from']) . ' (legacy Outbound rule'
+            . ($row['nonat'] ? ', ' . wgct_edit_nonat_text($row['narrow']) : '')
             . ($row['loaded'] ? ')' : ', not loaded)');
 }
 
@@ -880,35 +889,19 @@ function wgct_plan_edit(array $snap, array $refs, array $req, ?array $swap, ?str
     if ($touched['inet'] || ($touched['inet6'] && $v6Change === 'none')) {
         $need['filter'] = true;
     }
-    /* the outbound NAT the edit leaves: the Source NAT rules kept and added, with the legacy and automatic ones as they are */
-    $rules = array_map(fn (array $r): array => ['interface' => $opt] + $r, $plan['nat']['add']);
-    foreach ($snap['snat_rules'] as $ruleUuid => $r) {
-        if (!in_array((string)$ruleUuid, $plan['nat']['delete'], true)) {
-            $rules[(string)$ruleUuid] = ['interface' => $r['interface'], 'ipprotocol' => $r['ipprotocol'], 'enabled' => $r['enabled'],
-                'sequence' => $r['sequence']] + $r['fields'];
-        }
-    }
-    $sourceNat = wgct_source_nat_rows($core['nat_mode'], $rules);
-    $left = wgct_nat_on(array_merge($sourceNat, array_filter($core['snat'], fn (array $row): bool => $row['origin'] !== 'source_nat')), $opt);
-    /* the added rules come after every other Source NAT rule, and before the legacy and automatic ones */
-    $behind = wgct_nat_on($sourceNat, $opt)['behind'];
-    foreach ($plan['nat']['add'] as $r) {
-        if (in_array($r['source_net'], $behind[$r['ipprotocol']], true)) {
-            $c[] = "WARNING outbound NAT on {$opt} " . ($r['ipprotocol'] === 'inet' ? 'IPv4' : 'IPv6') . " from {$r['source_net']}: a \"do not NAT\" rule"
-                . ' before it takes this traffic, so the added rule does nothing';
-        }
-    }
-    /* an added rule the mode does not load does nothing, whatever else covers the tunnel */
-    $unloaded = $plan['nat']['add'] !== [] && !in_array($core['nat_mode'], WGCT_NAT_RULE_MODES, true);
+    /* the outbound NAT the edit leaves. An added rule the mode does not load does nothing, whatever else covers the tunnel */
+    $after = wgct_nat_after($snap, $opt, $plan['nat']['add'], $plan['nat']['delete']);
+    array_push($c, ...$after['idle']);
+    $unloaded = $after['unloaded'];
     foreach (['inet' => 'IPv4', 'inet6' => 'IPv6'] as $family => $familyLabel) {
         $wanted = $family === 'inet' ? $t['gw4'] !== null : $ipv6After;
-        if (!$wanted || !$touched[$family] || $left['loaded'][$family] !== []) {
+        if (!$wanted || !$touched[$family] || $after['on']['loaded'][$family] !== []) {
             continue;
         }
-        if ($left['unloaded'][$family]) {
+        if ($after['on']['unloaded'][$family]) {
             $unloaded = true;
         } else {
-            $c[] = "WARNING nat-missing: no {$familyLabel} outbound NAT is left on {$opt}; the inner-source block drops everything a LAN sends into this tunnel";
+            $c[] = wgct_nat_missing_warning("no {$familyLabel} outbound NAT is left on {$opt}", $after['on']['behind'][$family]);
         }
     }
     if ($unloaded) {
@@ -1149,8 +1142,8 @@ function wgct_edit_selftest(): int {
     wgct_check($t, 'edit: the last IPv4 source unticked beside a rule that says do not NAT => that rule stays and covers nothing',
         $p['nat']['delete'] === ['s-a1', 's-a2'] && $has($p['changes'], 'WARNING nat-missing: no IPv4'));
     /* a do-not-NAT rule before the added rule: the added one has the highest sequence */
-    $behind = fn (string $source): string => "WARNING outbound NAT on opt11 IPv4 from {$source}: a \"do not NAT\" rule before it takes this traffic,"
-        . ' so the added rule does nothing';
+    $behind = fn (string $source, string $rule = 'on opt11 from any'): string => "WARNING outbound NAT on opt11 IPv4 from {$source}: the"
+        . " \"do not NAT\" rule {$rule} comes before it, so the added rule does nothing";
     $noNat = function (array $fields, string $sequence = '5') use ($snap, $rule): array {
         $s = $snap;
         $s['snat_rules']['s-n'] = ['sequence' => $sequence] + $rule('opt11', 'inet', 'any');
@@ -1162,7 +1155,7 @@ function wgct_edit_selftest(): int {
         count($p['nat']['add']) === 1 && $lines($p, $behind('lan')) === 1 && $lines($p, 'WARNING nat-missing: no IPv4') === 1 && $lines($p, 'WARNING') === 2);
     $p = $plan(['nat' => ['inet' => $more, 'inet6' => ['opt3']]] + $keepA, null, $noNat(['source_net' => 'lan'], '500'));
     wgct_check($t, 'edit: a source added behind a do-not-NAT rule of that source, the others translated => said for that source alone',
-        $lines($p, $behind('lan')) === 1 && $lines($p, 'WARNING') === 1);
+        $lines($p, $behind('lan', 'on opt11 from lan')) === 1 && $lines($p, 'WARNING') === 1);
     $p = $plan(['nat' => ['inet' => $more, 'inet6' => ['opt3', 'lan']]] + $keepA, null, $noNat([], '500'));
     wgct_check($t, 'edit: a do-not-NAT rule after the rules that translate and before the added one => said, IPv4 still covered; the IPv6 source is not behind it',
         $lines($p, $behind('lan')) === 1 && $lines($p, 'WARNING') === 1);
@@ -1171,6 +1164,27 @@ function wgct_edit_selftest(): int {
         $silent($noNat(['destination_net' => 'LocalNetworks'])) && $silent($noNat(['protocol' => 'TCP']))
         && $silent(array_replace_recursive($noNat([]), ['snat_rules' => ['s-n' => ['enabled' => '0', 'fields' => ['enabled' => '0']]]]))
         && $silent($noNat(['source_net' => 'opt14'])));
+    foreach (['wireguard' => [], 'TUNGRP' => ['TUNGRP' => ['opt11']]] as $group => $groups) {
+        $s = $noNat([]);
+        $s['snat_rules']['s-n']['interface'] = $group;
+        $s['core']['interface_groups'] = $groups;
+        $p = $plan(['nat' => ['inet' => $more, 'inet6' => ['opt3']]] + $keepA, null, $s);
+        wgct_check($t, "edit: a source added behind a do-not-NAT rule on the group {$group}, which contains the tunnel => said, with the rule named",
+            $lines($p, $behind('lan', "on {$group} from any")) === 1
+            && $lines($p, "WARNING nat-missing: no IPv4 outbound NAT is left on opt11 (the \"do not NAT\" rule on {$group} from any comes first);") === 1);
+    }
+    $s['core']['interface_groups'] = ['TUNGRP' => ['opt12']];
+    wgct_check($t, 'edit: a do-not-NAT rule on a group that does not contain the tunnel => nothing said', $silent($s));
+    $p = $inMode('automatic', $noNat([]), $more);
+    wgct_check($t, 'edit: a source added behind a do-not-NAT rule, outbound NAT automatic => Hybrid would not help and is not asked for',
+        $lines($p, $behind('lan')) === 1 && $lines($p, 'does not load') === 0);
+    $s = $noNat(['protocol' => 'TCP']);
+    array_push($s['core']['snat'], ['nonat' => true, 'narrow' => true, 'from' => ['any']] + $row('legacy', 'any'),
+        ['nonat' => true, 'from' => ['!opt3']] + $row('legacy', 'opt3'));
+    wgct_check($t, 'edit NAT: a narrower do-not-NAT rule is listed as one for some of the traffic only, a negated source with its "!"',
+        wgct_edit_nat_state($s, 'opt11')['kept'] === ['IPv4 on opt11 from any to any (do not NAT, only some of this traffic)',
+            'IPv4 on opt11 from any (legacy Outbound rule, do not NAT, only some of this traffic)',
+            'IPv4 on opt11 from !opt3 (legacy Outbound rule, do not NAT)']);
     $s = $snap;
     array_push($s['core']['snat'], ['nonat' => true, 'from' => ['any']] + $row('legacy', 'any'), $row('automatic', 'automatic'));
     wgct_check($t, 'edit: a legacy do-not-NAT rule comes after every Source NAT rule => nothing said for the added one; with the last source unticked IPv4 is missing',
