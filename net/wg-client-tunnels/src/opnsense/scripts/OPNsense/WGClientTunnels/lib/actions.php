@@ -1511,6 +1511,11 @@ function wgct_actions_selftest(): int {
     $p = wgct_plan_create($snap, ['ipv6' => false] + $noTpl, $conf);
     wgct_check($t, 'create: IPv6 off ignores the IPv6 NAT sources', $p['errors'] === [] && count($p['nat']) === 2);
     $s = $snap;
+    $s['ifgroup_names'] = ['LANGRP', 'openvpn', 'enc0', 'wireguard'];
+    wgct_check($t, 'create: a tunnel whose interface description is a built-in interface group is refused, in any case',
+        (wgct_plan_create($s, ['name' => 'Wire-Guard'] + $req, $conf)['errors']['name'] ?? '')
+            === 'the interface description WireGuard is already an interface or interface group name');
+    $s = $snap;
     $s['wireguard_enabled'] = false;
     wgct_check($t, 'create: WireGuard disabled => a warning, not a refusal',
         $has(wgct_plan_create($s, $req, $conf)['changes'], 'WARNING WireGuard is disabled'));
