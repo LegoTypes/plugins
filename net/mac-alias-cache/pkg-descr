@@ -53,6 +53,12 @@ Limits of the addresses from the neighbor table:
 Plugin Changelog
 ================
 
+1.4_2
+
+* This description says that host discovery records a host's privacy
+  address when its Promiscuous mode is on (opnsense/hostwatch#39). Text
+  only: nothing the plugin does changes.
+
 1.4_1
 
 * Rebuilt in OPNsense's current plugin framework: the version file also
