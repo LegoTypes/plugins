@@ -25,7 +25,7 @@ Plugin Changelog
   When a link went and routing was reconfigured before any loss was read,
   core kept the WAN in them, so rules that route by a group went on sending
   new connections to it. The plugin now restarts core's gateway watcher in
-  that case, which takes about 13 seconds more and restarts no monitor
+  that case, which takes about 13 seconds more
 * Follows what OPNsense's development version for 27.1 changes: a hold or
   release there still restarts no gateway monitor
 
