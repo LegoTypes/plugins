@@ -37,6 +37,7 @@ require_once __DIR__ . '/view.php';
 require_once __DIR__ . '/writer.php';
 require_once __DIR__ . '/apply.php';
 require_once __DIR__ . '/addr.php';
+require_once __DIR__ . '/rules.php';
 require_once __DIR__ . '/selftest.php';
 
 const WGCT_CLI_USAGE = <<<'TXT'
@@ -919,6 +920,6 @@ function wgct_cli_selftest(): int {
         'render' => 'wgct_render_selftest', 'wgconf' => 'wgct_wgconf_selftest', 'refs' => 'wgct_refs_selftest',
         'actions' => 'wgct_actions_selftest', 'mtu' => 'wgct_mtu_selftest', 'apply' => 'wgct_apply_selftest',
         'view' => 'wgct_view_selftest', 'edit' => 'wgct_edit_selftest', 'prime' => 'wgct_prime_selftest',
-        'engine' => 'wgct_engine_selftest',
+        'engine' => 'wgct_engine_selftest', 'rules' => 'wgct_rules_selftest',
     ]);
 }

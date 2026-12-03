@@ -86,11 +86,50 @@ class Engine extends BaseModel
     public function setManaged(array $uuids): void
     {
         $stored = [];
+        $fields = [];
         foreach ($this->tunnels->iterateItems() as $item => $node) {
             $stored[(string)$item] = $node->instance->getValue();
+            $fields[(string)$item] = self::rowNodes($node->instance->getValue(), self::choiceOf($node));
         }
         $kept = self::keptItems($stored, $uuids, fn (string $old, string $new): bool => $old === $new);
-        self::rewrite($this->tunnels, $kept, array_map(fn (string $uuid): array => ['instance' => $uuid], $uuids));
+        $nodes = [];
+        foreach ($uuids as $i => $uuid) {
+            $nodes[] = $kept[$i] === null ? ['instance' => $uuid] : $fields[$kept[$i]];
+        }
+        self::rewrite($this->tunnels, $kept, $nodes);
+    }
+
+    /**
+     * What each managed tunnel's rule types are set to, by instance uuid, in document order. A row an older
+     * version stored holds the default.
+     *
+     * @return array<string, array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}>
+     */
+    public function ruleChoices(): array
+    {
+        $choices = [];
+        foreach ($this->tunnels->iterateItems() as $node) {
+            $choices[$node->instance->getValue()] = self::choiceOf($node);
+        }
+        return $choices;
+    }
+
+    /**
+     * Store one managed tunnel's choice.
+     *
+     * @param string $uuid   the instance uuid
+     * @param array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}} $choice
+     * @throws \InvalidArgumentException when the plugin does not manage the instance
+     */
+    public function setRuleChoice(string $uuid, array $choice): void
+    {
+        foreach ($this->tunnels->iterateItems() as $node) {
+            if ($node->instance->getValue() === $uuid) {
+                $node->setNodes(self::rowNodes($uuid, $choice));
+                return;
+            }
+        }
+        throw new \InvalidArgumentException("instance {$uuid} is not managed");
     }
 
     /**
@@ -183,6 +222,36 @@ class Engine extends BaseModel
         foreach ($nodes as $i => $fields) {
             $field->Add($kept[$i])->setNodes($fields);
         }
+    }
+
+    /**
+     * A `tunnels` row's choice.
+     *
+     * @return array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}
+     */
+    private static function choiceOf(\OPNsense\Base\FieldTypes\BaseField $node): array
+    {
+        return [
+            'wan_pins' => ['create' => $node->pins_create->isEqual('1'), 'enabled' => $node->pins_enabled->isEqual('1')],
+            'inner_source' => ['create' => $node->inner_create->isEqual('1'), 'enabled' => $node->inner_enabled->isEqual('1')],
+        ];
+    }
+
+    /**
+     * A `tunnels` row's fields as the model stores them. Pure.
+     *
+     * @param array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}} $choice
+     * @return array<string, string>
+     */
+    private static function rowNodes(string $uuid, array $choice): array
+    {
+        return [
+            'instance' => $uuid,
+            'pins_create' => $choice['wan_pins']['create'] ? '1' : '0',
+            'pins_enabled' => $choice['wan_pins']['enabled'] ? '1' : '0',
+            'inner_create' => $choice['inner_source']['create'] ? '1' : '0',
+            'inner_enabled' => $choice['inner_source']['enabled'] ? '1' : '0',
+        ];
     }
 
     /**

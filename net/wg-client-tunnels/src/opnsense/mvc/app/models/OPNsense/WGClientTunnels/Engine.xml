@@ -1,6 +1,6 @@
 <model>
     <mount>//OPNsense/WGClientTunnelsEngine</mount>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <description>WireGuard upstream tunnels engine state</description>
     <!-- the settings model's migrations (M*) share Migrations/ with this model's -->
     <migration_prefix>ENG</migration_prefix>
@@ -10,6 +10,22 @@
                 <Required>Y</Required>
                 <Mask>/^[0-9a-fA-F-]{36}$/</Mask>
             </instance>
+            <pins_create type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </pins_create>
+            <pins_enabled type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </pins_enabled>
+            <inner_create type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </inner_create>
+            <inner_enabled type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </inner_enabled>
         </tunnels>
         <holds type="ArrayField">
             <gateway type="TextField">
