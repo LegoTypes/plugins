@@ -4,8 +4,9 @@ Creates, edits, binds, monitors and removes WireGuard upstream tunnels
 (from any provider that hands out wg-quick files) from one page. The core
 WireGuard, interface, gateway, route and NAT pages stay the source of
 truth: every tunnel is derived from core configuration on each use, and
-the plugin stores only which instances it manages, which gateways it
-holds down, and its switches.
+the plugin stores only which instances it manages, whether it writes each
+one's two block rules and whether they block, which gateways it holds
+down, and its switches.
 
 Features:
 - Create a tunnel from a pasted wg-quick config -- WireGuard instance and
@@ -22,10 +23,12 @@ Features:
   its name, device, interface and gateway names never change, so groups
   and rules keep working
 - Remove a tunnel and everything it owns (refused while anything references
-  it), Rebind an unbound tunnel to a WAN, Adopt an existing WireGuard
-  instance, and Check default-route exclusion (the NO_DEFAULT4/NO_DEFAULT6
-  gateways), each with a dry-run preview, from the plugin's page or
-  tunnel.php
+  it), Rebind an unbound tunnel to a WAN, and Check default-route exclusion
+  (the NO_DEFAULT4/NO_DEFAULT6 gateways), each with a dry-run preview, from
+  the plugin's page or tunnel.php
+- Adopt an existing WireGuard instance: its own configuration stays as it
+  is, and the preview says what to do next. Stop managing is the inverse:
+  the plugin's rules and upkeep end, and the tunnel stays
 - One page: the settings pane above a standard grid of every managed tunnel
   with its derived parts, live gateway status, links to the core page that
   owns each part, and findings; it reloads as soon as an action completes
@@ -64,6 +67,8 @@ Features:
     it everywhere when that WAN is unusable
   - blocks traffic leaving a tunnel from any source but that tunnel's
     own address, so only traffic NAT-ed to it enters it
+  - either of these two rules can be left to you, or only log what it would
+    have blocked, for one tunnel or, in Settings, for all of them
   - clamps TCP MSS in both directions from each tunnel's MTU, so an
     MTU change on the WireGuard page takes effect without other edits
 - Leaves disabled gateways and an operator's manual force-down alone
@@ -76,6 +81,46 @@ Features:
 
 Plugin Changelog
 ================
+
+3.16
+
+* Stop managing, a new button on each tunnel's row, is the inverse of
+  Adopt. The plugin's firewall rules and MSS clamp for the tunnel end, and
+  the WireGuard instance, peer, interface, gateways, routes and NAT stay.
+  A gateway the health mirror holds down is released, unless its path may
+  be dead with nothing left to mark it down. The preview names each one
+  that stays marked down, the MSS to set on the interface, and the IPv6
+  routes the plugin no longer maintains. Remove still deletes the tunnel
+* Firewall rules, also new on each row, has two boxes each for WAN pins and
+  for Only NATed traffic into tunnels. With Create off the plugin writes no
+  such rule for the tunnel and leaves it to you. With Enabled off the rule
+  is log only: it blocks nothing and logs each new connection it would have
+  blocked, so you can review it first. The dialog shows what the firewall
+  has loaded, and links each loaded rule to Firewall: Rules and to its
+  entries in the live log. Create and Adopt have the same boxes
+* Settings has Enabled under each of these two options: off, the rules are
+  log only for every tunnel. The list shows pins-log-only or
+  nat-only-log-only on a tunnel while its rule only logs
+* Adopt opens a dialog that says what the plugin will do, what it found and
+  where to fix it. It warns when the rule for only NATed traffic would
+  block a tunnel that has no outbound NAT
+* Rebind shows a preview, which names the firewall rules that start with
+  the route
+* nat-missing follows what core loads: the outbound NAT mode, legacy
+  Outbound rules, core's automatic rules, and "do not NAT" rules that come
+  first. After the upgrade it may appear on a tunnel that had none, or go
+  from one that had it. No rule has changed. Its text says what to do
+* Nothing else changes on an upgrade: every new box starts on, and the
+  plugin's rules in pf are the ones 3.15 wrote, with the same IDs
+* tunnel.php has stop-managing and rules, and adopt takes a word for each
+  of the two rules. A change ends with SAVED instead of APPLIED while a
+  step after the save failed or the firewall has not loaded its rules
+* A WAN pin counts as loaded only when pf holds it with the endpoint of
+  every tunnel it covers, so the plugin asks again for a filter reload that
+  was cut short
+* When the reply to a save is lost, the page says that the change may have
+  been saved
+* The plugin's web page has a new section, Adopting existing tunnels
 
 3.15
 
