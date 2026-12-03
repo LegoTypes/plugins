@@ -26,8 +26,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * What the library gets from core's own classes, run against the core that is there: the models it reads instead of
- * the raw configuration. Reads only; it needs core's tree and its configuration (the disposable test VM, or
- * a container with both staged), so it is no part of `tunnel.php --selftest`.
+ * the raw configuration, and the pf line core makes of a clamp rule. Reads only; it needs core's tree and its
+ * configuration (the disposable test VM, or a container with both staged), so it is no part of `tunnel.php --selftest`.
  *
  * Usage: php wgct_core.php /path/to/scripts
  */
@@ -55,6 +55,22 @@ wgct_check($t, 'core: the interface group names are the configured groups and co
 $enabled = $raw->xpath('/opnsense/OPNsense/wireguard/general/enabled') ?: [];
 wgct_check($t, 'core: WireGuard\'s enable flag reads as the configuration holds it',
     wgct_wireguard_enabled() === ($enabled !== [] && (string)$enabled[0] === '1'));
+
+/* a clamp rule through core's own rule class, as a filter reload builds it: wg1 is opt11's device, opt12 has none */
+$map = ['opt11' => ['if' => 'wg1', 'descr' => 'TUNA']];
+$gateways = [];
+$clamp = function (string $opt, string $family, int $mss) use (&$map, &$gateways): array {
+    $conf = wgct_clamp_rules([['interface' => $opt, 'family' => $family, 'max_mss' => $mss]])[0];
+    return [(string)new \OPNsense\Firewall\FilterRule($map, $gateways, $conf), $conf];
+};
+[$line4, $conf4] = $clamp('opt11', 'inet', 1336);
+[$line6, $conf6] = $clamp('opt11', 'inet6', 1316);
+wgct_check($t, 'core: renders a clamp as one match rule on the tunnel device, with its scrub, label and description',
+    $line4 === "match on wg1 inet proto tcp from {any} to {any} scrub ( max-mss 1336 ) label \"{$conf4['label']}\" # {$conf4['descr']}\n"
+    && $line6 === "match on wg1 inet6 proto tcp from {any} to {any} scrub ( max-mss 1316 ) label \"{$conf6['label']}\" # {$conf6['descr']}\n");
+[$none] = $clamp('opt12', 'inet', 1336);
+wgct_check($t, 'core: comments out a clamp on an interface it does not map, as a disabled one is: no such rule may be wanted',
+    $none !== '' && preg_match('/^(?!#)./m', $none) === 0);
 
 printf("core: %d/%d passed\n", $t['total'] - $t['fail'], $t['total']);
 exit($t['fail'] === 0 ? 0 : 1);
