@@ -285,7 +285,8 @@ function wf_snapshot(): array
         'contract' => ['judging' => array_values(array_unique($judging)), 'command' => $command, 'failback' => $failback,
                        'tailscale' => $tailscale, 'removal' => wf_contract_removal($interfaceActions, $read($a . 'actions_cron.conf')),
                        'names' => $names,
-                       'watcher' => wf_contract_watcher($read(WF_CORE_WATCHER_SCRIPT), $read(WF_CORE_DPINGER_INC))],
+                       'watcher' => wf_contract_watcher($read(WF_CORE_WATCHER_SCRIPT), $read(WF_CORE_DPINGER_INC),
+                           $read(WF_CORE_STATIC_ROUTE))],
         'rules_record' => $rules['record'],
     ];
 }

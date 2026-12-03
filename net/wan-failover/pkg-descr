@@ -19,6 +19,12 @@ the default route actually changed, or came back after there was none.
 Plugin Changelog
 ================
 
+1.9
+
+* Ready for OPNsense 27.1: a hold or release there still restarts no
+  gateway monitor, as core moved the code that reads the hold and the
+  plugin's check of core follows it. Nothing else changes.
+
 1.8_3
 
 * The Restart Tailscale help and this description say that Tailscale is

@@ -51,11 +51,12 @@ const WF_FILE_MAX_BYTES = 1048576;
 const WF_CORE_ROUTES_CONFIGURE = '/usr/local/etc/rc.routing_configure';
 const WF_CORE_CRON_RESTART = '/usr/local/sbin/pluginctl -s cron restart';
 const WF_REPLAY_ALARM_CMD = '/usr/local/bin/flock -o -w 120 /tmp/filter_reload_gateway.lock /usr/local/etc/rc.routing_configure alarm';
-/* the command of the plugin's [watcher_reload] action, and core 26.7.8's files and lines it relies on (the watcher
- * contract, wf_contract_watcher()) */
+/* the command of the plugin's [watcher_reload] action, and the files it relies on (the watcher contract,
+ * wf_contract_watcher(), pins core 26.7.8's files and lines, and 27.1's) */
 const WF_WATCHER_RELOAD_CMD = '/bin/pkill -HUP -F /var/run/gateway_watcher.pid -f gateway_watcher.php';
 const WF_CORE_WATCHER_SCRIPT = '/usr/local/opnsense/scripts/routes/gateway_watcher.php';
 const WF_CORE_DPINGER_INC = '/usr/local/etc/inc/plugins.inc.d/dpinger.inc';
+const WF_CORE_STATIC_ROUTE = '/usr/local/opnsense/mvc/app/library/OPNsense/System/StaticRoute.php';
 const WF_WATCHER_CONFIRM_SECONDS = 15; /* how long a saved force_down may take to show in the watcher's own record */
 const WF_CONFIGD_TIMEOUT_SECONDS = 30; /* the removal's configctl call is bounded; core's own command, its fallback, is not */
 const WF_DEINSTALL_WAIT_SECONDS = 180; /* the removal's release, its wait for an evaluation's lock included: that evaluation's
