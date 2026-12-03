@@ -488,6 +488,16 @@ function wgct_pf_checksum(array $siLines): ?string {
 }
 
 /**
+ * Whether pf is disabled, from `pfctl -si` ("Status: Disabled ..." on its first line). Pure.
+ *
+ * @param list<string> $siLines stdout lines
+ * @return bool false also when no line says it
+ */
+function wgct_pf_disabled(array $siLines): bool {
+    return preg_grep('/^Status:\s+Disabled\b/', $siLines) !== [];
+}
+
+/**
  * Whether a `pfctl -sr` listing is whole, from its stderr. Every load, an
  * identical one too, makes pfctl stop a listing running at that moment with
  * `pfctl: DIOCGETRULE: Device busy` and exit 0, so a line beginning `pfctl:`
@@ -647,27 +657,32 @@ function wgct_observe_listing(string $first, callable $checksum, callable $listi
 
 /**
  * pf's rules now, for a caller that shows what pf holds (wgct_rule_rows()): a whole `pfctl -sr` listing that no ruleset
- * load ran through, as freshness takes it. With an unreadable checksum a whole listing counts, tried twice. It records
- * nothing. pfctl needs root.
+ * load ran through, as freshness takes it. With an unreadable checksum a whole listing counts, tried twice. While pf is
+ * disabled (core's "Disable all packet filtering") it still lists the rules of the last load and enforces none, so there
+ * are none. It records nothing. pfctl needs root.
  *
  * @param (callable(list<string>): array{rc: int, lines: list<string>, err: string})|null $pfctl runs pfctl; default wgct_pfctl_run()
  * @return list<string>|null the lines, null when no usable listing came
  */
 function wgct_pf_rule_lines(?callable $pfctl = null): ?array {
     $pfctl ??= wgct_pfctl_run(...);
-    $checksum = function () use ($pfctl): ?string {
+    $info = function () use ($pfctl): array {
         $run = $pfctl(['-si', '-v']);
-        return $run['rc'] === 0 ? wgct_pf_checksum($run['lines']) : null;
+        return $run['rc'] === 0 ? $run['lines'] : [];
     };
     $listing = function () use ($pfctl): ?array {
         $run = $pfctl(['-sr']);
         return $run['rc'] === 0 && wgct_pf_listing_usable($run['err']) ? $run['lines'] : null;
     };
-    $before = $checksum();
+    $first = $info();
+    if (wgct_pf_disabled($first)) {
+        return [];
+    }
+    $before = wgct_pf_checksum($first);
     if ($before === null) {
         return $listing() ?? $listing();
     }
-    return wgct_observe_listing($before, $checksum, $listing)['lines'] ?? null;
+    return wgct_observe_listing($before, fn (): ?string => wgct_pf_checksum($info()), $listing)['lines'] ?? null;
 }
 
 /**
@@ -1988,6 +2003,16 @@ function wgct_render_selftest(): int {
     $fail += $ok ? 0 : 1;
     $total++;
     printf("[%s] rule lines: no checksum => a whole listing still counts, as it does for freshness\n", $ok ? 'PASS' : 'FAIL');
+
+    /* what core's "Disable all packet filtering" leaves: pfctl -d, and the rules of the last load still listed */
+    $status = fn (string $text, array $more): array => ['rc' => 0, 'lines' => [$text, '', ...$more], 'err' => ''];
+    $off = 'Status: Disabled for 0 days 01:02:03          Debug: Urgent';
+    $ok = wgct_pf_rule_lines($pfctl([$status($off, $sum('a')['lines'])], [$rules1])) === []
+        && wgct_pf_rule_lines($pfctl([$status($off, [])], [$rules1])) === []
+        && wgct_pf_rule_lines($pfctl([$status(str_replace('Disabled', 'Enabled', $off), $sum('a')['lines'])], [$rules1])) === ['rule one'];
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] rule lines: pf is disabled => none, as it enforces nothing of what it lists\n", $ok ? 'PASS' : 'FAIL');
 
     $altq = "No ALTQ support in kernel\nALTQ related functions disabled\n";
     $ok = wgct_pf_listing_usable('') && wgct_pf_listing_usable($altq)
