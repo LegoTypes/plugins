@@ -432,7 +432,7 @@ release_wan_b
 hold
 # the labels of every rule the plugin registers, the clamp's first
 labels=$($PHP -r '$f = json_decode((string)file_get_contents("/var/db/wgclienttunnels/footprint.json"), true); echo implode(" ", array_unique(array_column($f["rules"] ?? [], "label")));')
-clamps=$($PHP -r '$f = json_decode((string)file_get_contents("/var/db/wgclienttunnels/footprint.json"), true); echo count(array_filter($f["rules"] ?? [], fn (array $r): bool => $r["type"] === "match"));')
+clamps=$($PHP -r '$f = json_decode((string)file_get_contents("/var/db/wgclienttunnels/footprint.json"), true); echo count(array_filter($f["rules"] ?? [], fn (array $r): bool => isset($r["scrub"])));')
 in_pf() {
     n=0
     for l in $labels; do

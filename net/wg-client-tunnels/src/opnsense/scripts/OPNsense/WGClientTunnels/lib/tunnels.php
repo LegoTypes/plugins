@@ -96,7 +96,8 @@ const WGCT_FINDINGS = [
 ];
 
 /*
- * The priority of the WAN pin and inner-source block rules: the top of core's early automatic band
+ * The priority of the WAN pin and inner-source rules, the log-only ones before the blocks (wgct_rules()), so they see
+ * the packets the blocks see: the top of core's early automatic band
  * (sort_order "0nnnnn", after core's own early rules at 1, 5 and 10000 and before every floating rule
  * at 200000), so pf evaluates them where it did at 100000 while core's Rules page files them under
  * "Automatically generated rules". At 100000 the rows fell in band 1, which the page has no group for,
@@ -124,7 +125,8 @@ function wgct_finding($code, $detail, ?string $fix = null) {
     return ['code' => $code, 'blocking' => $blocking, 'detail' => $detail, 'fix' => $fix ?? $tableFix];
 }
 
-/* appended to a blocking finding's hint where the tunnel still renders a pin (wgct_pinned()); plain text */
+/* appended to a blocking finding's hint where pf still holds a pin that blocks for the tunnel (wgct_pins_in_pf());
+ * plain text */
 const WGCT_PINS_KEPT_HINT = '; its firewall pins stay in place while this stands';
 
 /**
@@ -144,21 +146,20 @@ function wgct_blocked(array $tunnel) {
 }
 
 /**
- * Whether the render emits at least one pin rule for the tunnel under the pin switches, so an unbound tunnel or
- * switched-off pins never claim a pin. Pure.
+ * Whether the render emits at least one rule that blocks for the tunnel, so an unbound tunnel, switched-off pins or
+ * pins that only log never claim a pin. Pure.
  *
- * @param array $t           derived record
- * @param bool  $wanPins     the wan_pins switch, false while the plugin is disabled
- * @param bool  $innerSource the inner_source switch, false while the plugin is disabled
+ * @param array $t     derived record
+ * @param array<string, array<string, string>> $modes wgct_rule_modes()
  * @return bool
  */
-function wgct_pinned(array $t, bool $wanPins, bool $innerSource): bool {
-    return wgct_pin_rules(wgct_pin_set(['tunnels' => [$t]], $wanPins, $innerSource)) !== [];
+function wgct_pinned(array $t, array $modes): bool {
+    return wgct_pin_rules(wgct_pin_set(['tunnels' => [$t]], $modes)) !== [];
 }
 
 /**
  * Whether the footprint pf enforces holds a pin for the tunnel: a WAN rule blocking one of its endpoints (on any
- * interface form), or the inner-source block on its interface. Pure.
+ * interface form), or the inner-source block on its interface. A rule that only logs is no pin. Pure.
  *
  * @param array $t     derived record
  * @param array $rules the footprint's rules
@@ -167,6 +168,9 @@ function wgct_pinned(array $t, bool $wanPins, bool $innerSource): bool {
 function wgct_footprint_pinned(array $t, array $rules): bool {
     $endpoints = array_column($t['pins']['wan'], 0);
     foreach ($rules as $rule) {
+        if (($rule['type'] ?? null) !== 'block') {
+            continue;
+        }
         if (isset($rule['from'])) {
             if ($t['interface'] !== null && ($rule['interface'] ?? null) === $t['interface']
                 && $rule['from'] === $t['interface'] . 'ip') {
@@ -180,20 +184,19 @@ function wgct_footprint_pinned(array $t, array $rules): bool {
 }
 
 /**
- * Whether pf holds a plugin pin for the tunnel, by the render state (wgct_render_state()): the render's pins
- * under the switches, the footprint's, or none while render-failed shows. Pure; the views' `pinned`.
+ * Whether pf holds a plugin pin for the tunnel, one that blocks, by the render state (wgct_render_state()): the
+ * render's pins under the modes, the footprint's, or none while render-failed shows. Pure; the views' `pinned`.
  *
- * @param array $t           derived record
- * @param array $state       wgct_render_state()
- * @param bool  $wanPins     the wan_pins switch, false while the plugin is disabled
- * @param bool  $innerSource the inner_source switch, false while the plugin is disabled
+ * @param array $t     derived record
+ * @param array $state wgct_render_state()
+ * @param array<string, array<string, string>> $modes wgct_rule_modes()
  * @return bool
  */
-function wgct_pins_in_pf(array $t, array $state, bool $wanPins, bool $innerSource): bool {
+function wgct_pins_in_pf(array $t, array $state, array $modes): bool {
     return match ($state['pins_from']) {
         'footprint' => wgct_footprint_pinned($t, $state['rules']),
         'none' => false,
-        default => wgct_pinned($t, $wanPins, $innerSource),
+        default => wgct_pinned($t, $modes),
     };
 }
 
@@ -202,7 +205,7 @@ function wgct_pins_in_pf(array $t, array $state, bool $wanPins, bool $innerSourc
  * otherwise. Pure.
  *
  * @param array $t      derived record
- * @param bool  $pinned wgct_pinned()
+ * @param bool  $pinned wgct_pins_in_pf()
  * @return array the record
  */
 function wgct_pin_hint(array $t, bool $pinned): array {
@@ -265,6 +268,8 @@ const WGCT_ALIAS_NAME_MASK = '/^([a-zA-Z]|(([_a-zA-Z][a-zA-Z0-9]|[a-zA-Z][_a-zA-
 /* the per-interface network aliases core itself adds to the model (__lan_network, __GroupA_network, ...), which the
  * field's user-facing mask would refuse: "__", a valid interface key, "_network" */
 const WGCT_ALIAS_INTERNAL_MASK = '/^__(.+)_network$/D';
+/* a WireGuard instance's name: core's Server.xml allows these characters, 1 to 64 of them */
+const WGCT_INSTANCE_NAME_MASK = '/^[0-9A-Za-z._-]{1,64}$/D';
 /* a uuid as core's models write them, in either case: what names a WireGuard instance or a static route in a request,
  * on the command line and in the plugin's own records */
 const WGCT_UUID_MASK = '/^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/D';
@@ -1237,53 +1242,90 @@ function wgct_route_lines_pending(array $lines): array {
     return array_merge(['state|pending'], array_slice($lines, 1));
 }
 
+/* the pin set of a render with no pin of either form */
+const WGCT_NO_PINS = ['wan' => [], 'inner' => [], 'log' => []];
+
 /**
- * What the WAN pins and inner-source blocks cover, from each record's
+ * What the WAN pins and inner-source rules cover, from each record's
  * pins: a bound tunnel is pinned whatever
  * its findings, for every bound peer. Pure; canonical order so two sets compare
  * with ===. A pin whose WAN cannot be resolved to an enabled interface keeps
  * its entry with wan_if '' -- fail closed, so the handshake is blocked on every
  * interface rather than left unpinned.
+ * Each rule type of a tunnel goes by its mode: block puts it in wan or inner, which the tunnels share; log puts it in
+ * log, one entry per tunnel and rule, so a log entry names its tunnel; none leaves it out. A tunnel $modes does not
+ * name blocks.
  *
- * @param array $derived     wgct_derive()
- * @param bool  $wanPins     the wan_pins switch
- * @param bool  $innerSource the inner_source switch
- * @return array ['wan' => [['wan_if', 'family', 'endpoints'] ...], 'inner' => opt keys]
+ * @param array $derived wgct_derive()
+ * @param array<string, array<string, string>> $modes wgct_rule_modes()
+ * @return array{wan: list<array{wan_if: string, family: string, endpoints: list<string>}>, inner: list<string>, log: list<array{tunnel: string, name: string, type: string, interface: string, family: string, endpoints: list<string>}>}
+ *         inner holds interface keys; log is sorted by tunnel, type, interface and family, its type one of
+ *         WGCT_RULE_TYPES, and an inner_source entry has the family inet46 and no endpoints
  */
-function wgct_pin_set(array $derived, $wanPins, $innerSource) {
+function wgct_pin_set(array $derived, array $modes): array {
     $wan = [];
     $inner = [];
+    $log = [];
+    /* the NUL separator sorts before every character of a field, so the keys sort as the fields do */
+    $logEntry = function (array $t, string $type, string $interface, string $family, array $endpoints) use (&$log): void {
+        $log[implode("\0", [$t['uuid'], $type, $interface, $family])] = ['tunnel' => $t['uuid'], 'name' => $t['name'],
+            'type' => $type, 'interface' => $interface, 'family' => $family, 'endpoints' => $endpoints];
+    };
     foreach ($derived['tunnels'] as $t) {
-        if ($innerSource && $t['pins']['inner'] && wgct_valid_interface_key($t['interface'])) {
-            $inner[] = $t['interface'];
+        $wanMode = $modes[$t['uuid']]['wan_pins'] ?? 'block';
+        $innerMode = $modes[$t['uuid']]['inner_source'] ?? 'block';
+        if ($innerMode !== 'none' && $t['pins']['inner'] && wgct_valid_interface_key($t['interface'])) {
+            if ($innerMode === 'log') {
+                $logEntry($t, 'inner_source', $t['interface'], 'inet46', []);
+            } else {
+                $inner[] = $t['interface'];
+            }
         }
-        if (!$wanPins) {
+        if ($wanMode === 'none') {
             continue;
         }
+        $own = [];
         foreach ($t['pins']['wan'] as [$ip, $wanIf]) {
             if (!wgct_valid_ip_field($ip)) {
                 continue;
             }
             $family = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? 'inet6' : 'inet';
             /* a WAN interface key that fails the mask is treated as unresolved: the handshake is blocked everywhere */
-            $wan[(wgct_valid_interface_key($wanIf) ? $wanIf : '') . '|' . $family][] = $ip;
+            $own[(wgct_valid_interface_key($wanIf) ? $wanIf : '') . '|' . $family][] = $ip;
+        }
+        foreach ($own as $key => $eps) {
+            if ($wanMode === 'log') {
+                [$wanIf, $family] = explode('|', $key);
+                $logEntry($t, 'wan_pins', $wanIf, $family, wgct_sorted_endpoints($eps));
+            } else {
+                $wan[$key] = array_merge($wan[$key] ?? [], $eps);
+            }
         }
     }
     ksort($wan);
     $wanOut = [];
     foreach ($wan as $key => $eps) {
         [$wanIf, $family] = explode('|', $key);
-        $eps = array_values(array_unique($eps));
-        sort($eps);
-        $wanOut[] = ['wan_if' => $wanIf, 'family' => $family, 'endpoints' => $eps];
+        $wanOut[] = ['wan_if' => $wanIf, 'family' => $family, 'endpoints' => wgct_sorted_endpoints($eps)];
     }
     $inner = array_values(array_unique($inner));
     sort($inner);
-    return ['wan' => $wanOut, 'inner' => $inner];
+    ksort($log, SORT_STRING);
+    return ['wan' => $wanOut, 'inner' => $inner, 'log' => array_values($log)];
 }
 
 /**
- * registerFilterRule() confs for a pin set, in a stable order. Labels are
+ * @param list<string> $endpoints
+ * @return list<string> each once, sorted. Pure.
+ */
+function wgct_sorted_endpoints(array $endpoints): array {
+    $endpoints = array_values(array_unique($endpoints));
+    sort($endpoints);
+    return $endpoints;
+}
+
+/**
+ * registerFilterRule() confs for the block rules of a pin set, in a stable order. Labels are
  * md5 hashes: core's live log (scripts/filter/read_log.py) only resolves a
  * rule id back to its description when the label is at least 32 hex
  * characters, and a hash stays stable across endpoint changes.
@@ -1331,6 +1373,58 @@ function wgct_pin_rules(array $pinSet) {
             'label' => md5('wgct-pin-inner-' . $opt . '-' . $from),
             'descr' => "WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it",
         ];
+    }
+    return $rules;
+}
+
+/**
+ * The label of a log-only rule: 32 hex digits, as a block rule's is (wgct_pin_rules()) and never equal to one. It names
+ * the tunnel, so no two tunnels share one, and not the endpoints, so it stays across an endpoint change. Pure.
+ *
+ * @param array{tunnel: string, name: string, type: string, interface: string, family: string, endpoints: list<string>} $entry
+ *        an entry of wgct_pin_set()'s log
+ * @return string
+ */
+function wgct_log_label(array $entry): string {
+    return $entry['type'] === 'inner_source'
+        ? md5("wgct-log-inner-{$entry['tunnel']}-{$entry['interface']}")
+        : md5("wgct-log-wan-{$entry['tunnel']}-{$entry['interface']}-{$entry['family']}");
+}
+
+/**
+ * registerFilterRule() confs for the log-only rules of a pin set, in its order: a match rule with the conditions of the
+ * block rule it stands for, which logs each new connection and, not being quick, decides nothing. A WAN that could not
+ * be resolved gives a rule on no interface, as the block would be. The description names the tunnel, by its uuid when
+ * core would not accept the name (a restored configuration can hold any text). Pure.
+ *
+ * @param list<array{tunnel: string, name: string, type: string, interface: string, family: string, endpoints: list<string>}> $log
+ *        wgct_pin_set()'s log
+ * @return list<array> rule confs
+ */
+function wgct_log_rules(array $log): array {
+    $rules = [];
+    foreach ($log as $e) {
+        $name = preg_match(WGCT_INSTANCE_NAME_MASK, $e['name']) === 1
+            ? $e['name'] : (string)preg_replace('/[^0-9A-Za-z._-]/', '', $e['tunnel']);
+        $conf = ['type' => 'match', 'direction' => 'out', 'quick' => false, 'log' => true, 'ipprotocol' => $e['family']];
+        $onInterface = wgct_valid_interface_key($e['interface']);
+        if ($e['type'] === 'inner_source') {
+            if (!$onInterface) {
+                continue;
+            }
+            $conf += ['interface' => $e['interface'], 'from' => $e['interface'] . 'ip', 'from_not' => true];
+            $what = 'only NATed traffic into the tunnel';
+        } else {
+            $endpoints = array_values(array_filter($e['endpoints'], 'wgct_valid_ip_field'));
+            if ($endpoints === []) {
+                continue;
+            }
+            $conf += $onInterface ? ['interface' => $e['interface'], 'interfacenot' => true] : [];
+            $conf += ['protocol' => 'udp', 'to' => implode(',', $endpoints)];
+            $what = 'WAN pins';
+        }
+        $rules[] = $conf + ['label' => wgct_log_label($e),
+            'descr' => "WireGuard Upstream Tunnels: {$name}: {$what}, log only, blocks nothing"];
     }
     return $rules;
 }
@@ -1415,14 +1509,15 @@ function wgct_clamp_rules(array $mssSet): array {
 }
 
 /**
- * Every rule the plugin registers with core: the MSS clamp's, then the pins'. Pure.
+ * Every rule the plugin registers with core: the MSS clamp's, then the log-only ones, then the pins that block. A
+ * log-only rule stands before the blocks, which are quick, so it sees every packet a block would. Pure.
  *
  * @param array $pinSet wgct_pin_set()
  * @param list<array{interface: string, family: string, max_mss: int}> $mssSet wgct_mss_set()
  * @return list<array> rule confs
  */
 function wgct_rules(array $pinSet, array $mssSet): array {
-    return array_merge(wgct_clamp_rules($mssSet), wgct_pin_rules($pinSet));
+    return array_merge(wgct_clamp_rules($mssSet), wgct_log_rules($pinSet['log']), wgct_pin_rules($pinSet));
 }
 
 /**
@@ -1681,7 +1776,7 @@ function wgct_tunnels_selftest() {
     $tm = $dm['tunnels'][0];
     $ok = $tm['bound_wan'] === 'WAN_A' && $tm['wan_interface'] === null
         && str_contains($detail($tm, 'wan-unavailable'), 'an IPv6 endpoint needs an IPv6 gateway')
-        && wgct_pin_set($dm, true, false)['wan'] === [['wan_if' => '', 'family' => 'inet6', 'endpoints' => ['2001:db8::10']]];
+        && wgct_pin_set($dm, wgct_selftest_modes(true, false))['wan'] === [['wan_if' => '', 'family' => 'inet6', 'endpoints' => ['2001:db8::10']]];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] derive: wrong-family gateway fails closed with the inet6 anywhere pin\n", $ok ? 'PASS' : 'FAIL');
 
@@ -1710,7 +1805,7 @@ function wgct_tunnels_selftest() {
 
     /* (m) the pin set and rule for an IPv6 endpoint */
     $d6 = wgct_derive($v6($base()), ['i-a']);
-    $ps6 = wgct_pin_set($d6, true, false);
+    $ps6 = wgct_pin_set($d6, wgct_selftest_modes(true, false));
     $r6 = wgct_pin_rules($ps6)[0];
     $ok = $ps6['wan'] === [['wan_if' => 'opt1', 'family' => 'inet6', 'endpoints' => ['2001:db8::10']]]
         && $r6['ipprotocol'] === 'inet6' && $r6['to'] === '2001:db8::10' && $r6['label'] === md5('wgct-pin-wan-opt1-inet6');
@@ -1762,18 +1857,19 @@ function wgct_tunnels_selftest() {
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: record carries the bound WAN's interface\n", $ok ? 'PASS' : 'FAIL');
 
-    $ps = wgct_pin_set($d, true, true);
-    $ok = $ps === ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
+    $ps = wgct_pin_set($d, wgct_selftest_modes(true, true));
+    $ok = $ps === ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: pin set for one bound tunnel\n", $ok ? 'PASS' : 'FAIL');
 
-    $ok = wgct_pin_set($d, false, false) === ['wan' => [], 'inner' => []];
+    $ok = wgct_pin_set($d, wgct_selftest_modes(false, false)) === ['wan' => [], 'inner' => [], 'log' => []]
+        && WGCT_NO_PINS === ['wan' => [], 'inner' => [], 'log' => []];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: switches off => empty pin set\n", $ok ? 'PASS' : 'FAIL');
 
     $c = $base();
     $c['routes']['r-a']['enabled'] = false;
-    $ok = wgct_pin_set(wgct_derive($c, ['i-a']), true, true) === ['wan' => [], 'inner' => []];
+    $ok = wgct_pin_set(wgct_derive($c, ['i-a']), wgct_selftest_modes(true, true)) === WGCT_NO_PINS;
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: unbound tunnel is not pinned\n", $ok ? 'PASS' : 'FAIL');
 
@@ -1809,7 +1905,7 @@ function wgct_tunnels_selftest() {
     printf("[%s] render: the filter rule conf of a clamp, its label naming the interface, the family and the value\n", $ok ? 'PASS' : 'FAIL');
 
     $set = wgct_mss_set($d, true);
-    $pinSet = wgct_pin_set($d, true, true);
+    $pinSet = wgct_pin_set($d, wgct_selftest_modes(true, true));
     $ok = wgct_rules($pinSet, $set) === array_merge(wgct_clamp_rules($set), wgct_pin_rules($pinSet))
         && count(wgct_rules($pinSet, $set)) === 4;
     $fail += $ok ? 0 : 1; $total++;
@@ -1846,8 +1942,8 @@ function wgct_tunnels_selftest() {
     $c['routes']['r-a']['gateway'] = 'NOPE';
     $dUnknown = wgct_derive($c, ['i-a']);
     $ok = $dUnknown['tunnels'][0]['wan_interface'] === null;
-    $psUnknown = wgct_pin_set($dUnknown, true, true);
-    $ok = $ok && $psUnknown === ['wan' => [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
+    $psUnknown = wgct_pin_set($dUnknown, wgct_selftest_modes(true, true));
+    $ok = $ok && $psUnknown === ['wan' => [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     $rulesUnknown = wgct_pin_rules($psUnknown);
     $wanRuleUnknown = $rulesUnknown[0];
     $ok = $ok && count($rulesUnknown) === 2
@@ -1863,8 +1959,8 @@ function wgct_tunnels_selftest() {
     $c['interfaces']['opt1']['enable'] = false;
     $dDisabled = wgct_derive($c, ['i-a']);
     $ok = $dDisabled['tunnels'][0]['wan_interface'] === null && $dDisabled['tunnels'][0]['enforceable'] === true;
-    $psDisabled = wgct_pin_set($dDisabled, true, true);
-    $ok = $ok && $psDisabled === ['wan' => [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
+    $psDisabled = wgct_pin_set($dDisabled, wgct_selftest_modes(true, true));
+    $ok = $ok && $psDisabled === ['wan' => [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: bound WAN interface disabled => interface-less WAN pin, fail closed\n", $ok ? 'PASS' : 'FAIL');
 
@@ -1875,9 +1971,9 @@ function wgct_tunnels_selftest() {
     $c['peers']['p-b'] = ['name' => 'tun_b', 'serveraddress' => '198.51.100.30', 'serverport' => '51821'];
     $c['interfaces']['opt12'] = ['if' => 'wg2', 'enable' => true, 'mtu' => '', 'mss' => '', 'descr' => ''];
     $c['routes']['r-b'] = ['network' => '198.51.100.30/32', 'gateway' => 'WAN_A', 'enabled' => true];
-    $ps2 = wgct_pin_set(wgct_derive($c, ['i-a', 'i-b']), true, true);
+    $ps2 = wgct_pin_set(wgct_derive($c, ['i-a', 'i-b']), wgct_selftest_modes(true, true));
     $ok = $ps2 === ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10', '198.51.100.30']]],
-                    'inner' => ['opt11', 'opt12']];
+                    'inner' => ['opt11', 'opt12'], 'log' => []];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: two tunnels on the same WAN => endpoints merged and sorted, inner opts sorted\n", $ok ? 'PASS' : 'FAIL');
 
@@ -1887,9 +1983,9 @@ function wgct_tunnels_selftest() {
                               'tunneladdress' => ['192.0.2.3/32'], 'peers' => ['p-b']];
     $c['peers']['p-b'] = ['name' => 'tun_b', 'serveraddress' => '198.51.100.10', 'serverport' => '51821'];
     $c['interfaces']['opt12'] = ['if' => 'wg2', 'enable' => true, 'mtu' => '', 'mss' => '', 'descr' => ''];
-    $ps3 = wgct_pin_set(wgct_derive($c, ['i-a', 'i-b']), true, true);
+    $ps3 = wgct_pin_set(wgct_derive($c, ['i-a', 'i-b']), wgct_selftest_modes(true, true));
     $ok = $ps3 === ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]],
-                    'inner' => ['opt11', 'opt12']];
+                    'inner' => ['opt11', 'opt12'], 'log' => []];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: two tunnels sharing an endpoint => the endpoint is de-duplicated\n", $ok ? 'PASS' : 'FAIL');
 
@@ -2083,7 +2179,7 @@ function wgct_tunnels_selftest() {
     $d = wgct_derive($c, ['i-a']);
     $ok = $c['instances']['i-a']['instance'] === '' && $d['tunnels'][0]['device'] === '' && $findingFor($c, 'instance number')
         && !wgct_derive($c, ['i-a'])['tunnels'][0]['enforceable']
-        && wgct_mss_set($d, true) === [] && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []]
+        && wgct_mss_set($d, true) === [] && wgct_pin_set($d, wgct_selftest_modes(true, true)) === WGCT_NO_PINS
         && wgct_route_lines($d, true, true) === ['state|on'];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] values: instance \"1\\nblock all\" => device '', finding, no MSS clamp, no pin, no route line\n", $ok ? 'PASS' : 'FAIL');
@@ -2179,7 +2275,7 @@ function wgct_tunnels_selftest() {
     $d['tunnels'][0]['device'] = "wg1\nblock all";
     $d['tunnels'][0]['interface'] = 'opt11;';
     $ok = wgct_mss_set($d, true) === [] && wgct_route_lines($d, true, true) === ['state|on']
-        && wgct_pin_set($d, true, true)['inner'] === [];
+        && wgct_pin_set($d, wgct_selftest_modes(true, true))['inner'] === [];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] values: a hostile device or interface key on a derived record => no MSS clamp, route line or inner pin\n", $ok ? 'PASS' : 'FAIL');
     $d = wgct_derive($invalidOf($base()), ['i-a']);
@@ -2199,7 +2295,7 @@ function wgct_tunnels_selftest() {
     $d['tunnels'][0]['pins']['wan'][0][1] = 'opt1;';
     $ok = wgct_mss_set($d, true) === [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336],
                                         ['interface' => 'opt11', 'family' => 'inet6', 'max_mss' => 1316]]
-        && wgct_pin_set($d, true, false)['wan'] === [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]];
+        && wgct_pin_set($d, wgct_selftest_modes(true, false))['wan'] === [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] values: a non-numeric MTU is cast, and a hostile WAN interface key pins fail-closed\n", $ok ? 'PASS' : 'FAIL');
 
@@ -2224,15 +2320,194 @@ function wgct_tunnels_selftest() {
         $c['routes']['r-b'] = ['network' => '198.51.100.11/32', 'gateway' => 'WAN_B', 'enabled' => true];
         return $c;
     };
+    /* two tunnels on two WANs: tun_a with a peer on each, tun_b on tun_a's first */
+    $twoWans = function () use ($base, $twoPeers): array {
+        $c = $twoPeers($base());
+        $c['instances']['i-b'] = ['name' => 'tun_b', 'enabled' => true, 'instance' => '2', 'mtu' => '1420',
+                                  'tunneladdress' => ['192.0.2.3/32'], 'peers' => ['p-c']];
+        $c['peers']['p-c'] = ['name' => 'tun_b', 'serveraddress' => '198.51.100.30', 'serverport' => '51821'];
+        $c['interfaces']['opt12'] = ['if' => 'wg2', 'enable' => true, 'mtu' => '', 'mss' => '', 'descr' => ''];
+        $c['routes']['r-c'] = ['network' => '198.51.100.30/32', 'gateway' => 'WAN_A', 'enabled' => true];
+        return $c;
+    };
+    $blocks = ['wan_pins' => 'block', 'inner_source' => 'block'];
+    $logs = ['wan_pins' => 'log', 'inner_source' => 'log'];
+    /* what 3.15 registered for that fixture, one rule per line, as json_encode() writes it */
+    $rules315 = <<<'JSON'
+{"type":"match","direction":"any","quick":false,"interface":"opt11","ipprotocol":"inet","protocol":"tcp","scrub":"max-mss 1336","label":"69faddd1014db767218fadde4395ba06","descr":"WireGuard Upstream Tunnels: lowers the TCP MSS on this tunnel to 1336; it allows and blocks nothing"}
+{"type":"match","direction":"any","quick":false,"interface":"opt11","ipprotocol":"inet6","protocol":"tcp","scrub":"max-mss 1316","label":"038b60c170a01ae04e37975ffd73340d","descr":"WireGuard Upstream Tunnels: lowers the TCP MSS on this tunnel to 1316; it allows and blocks nothing"}
+{"type":"match","direction":"any","quick":false,"interface":"opt12","ipprotocol":"inet","protocol":"tcp","scrub":"max-mss 1380","label":"a647fa5c94779f0c7ab12c27ed29db62","descr":"WireGuard Upstream Tunnels: lowers the TCP MSS on this tunnel to 1380; it allows and blocks nothing"}
+{"type":"block","direction":"out","quick":true,"log":true,"interface":"opt1","interfacenot":true,"ipprotocol":"inet","protocol":"udp","to":"198.51.100.10,198.51.100.30","label":"1835c9fe0541aefbbd9f6d1bc6cb5ef0","descr":"WireGuard Upstream Tunnels: tunnels bound to this WAN never leave by another interface"}
+{"type":"block","direction":"out","quick":true,"log":true,"interface":"wan","interfacenot":true,"ipprotocol":"inet","protocol":"udp","to":"198.51.100.11","label":"d02352c9343c2eadfff0d63cedf7cde0","descr":"WireGuard Upstream Tunnels: tunnels bound to this WAN never leave by another interface"}
+{"type":"block","direction":"out","quick":true,"log":true,"interface":"opt11","ipprotocol":"inet46","from":"opt11ip","from_not":true,"label":"f2f2af838962df92839f18253c81e648","descr":"WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it"}
+{"type":"block","direction":"out","quick":true,"log":true,"interface":"opt12","ipprotocol":"inet46","from":"opt12ip","from_not":true,"label":"932ac7f96c46d5b3f96acf39326282a6","descr":"WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it"}
+JSON;
+    wgct_check($p, 'log only: with every rule set to block, the rules, their labels and their order are 3.15\'s, and log is []',
+        $safely(function () use ($twoWans, $blocks, $rules315): bool {
+            $d = wgct_derive($twoWans(), ['i-a', 'i-b']);
+            $set = wgct_pin_set($d, ['i-a' => $blocks, 'i-b' => $blocks]);
+            return $set['log'] === [] && array_keys($set) === ['wan', 'inner', 'log']
+                && implode("\n", array_map('json_encode', wgct_rules($set, wgct_mss_set($d, true)))) === $rules315;
+        }));
+    wgct_check($p, 'log only: a tunnel the modes do not name blocks, as one set to block does',
+        $safely(function () use ($twoWans, $blocks): bool {
+            $d = wgct_derive($twoWans(), ['i-a', 'i-b']);
+            return wgct_pin_set($d, []) === wgct_pin_set($d, ['i-a' => $blocks, 'i-b' => $blocks]);
+        }));
+    $logInner = [
+        'type' => 'match', 'direction' => 'out', 'quick' => false, 'log' => true,
+        'ipprotocol' => 'inet46', 'interface' => 'opt11', 'from' => 'opt11ip', 'from_not' => true,
+        'label' => md5('wgct-log-inner-i-a-opt11'),
+        'descr' => 'WireGuard Upstream Tunnels: tun_a: only NATed traffic into the tunnel, log only, blocks nothing',
+    ];
+    $logWan = [
+        'type' => 'match', 'direction' => 'out', 'quick' => false, 'log' => true,
+        'ipprotocol' => 'inet', 'interface' => 'opt1', 'interfacenot' => true, 'protocol' => 'udp', 'to' => '198.51.100.10',
+        'label' => md5('wgct-log-wan-i-a-opt1-inet'),
+        'descr' => 'WireGuard Upstream Tunnels: tun_a: WAN pins, log only, blocks nothing',
+    ];
+    wgct_check($p, 'log only: a tunnel set to log gives its two match rules and no block rule',
+        $safely(function () use ($base, $logs, $logInner, $logWan): bool {
+            $d = wgct_derive($base(), ['i-a']);
+            $set = wgct_pin_set($d, ['i-a' => $logs]);
+            return $set === ['wan' => [], 'inner' => [], 'log' => [
+                    ['tunnel' => 'i-a', 'name' => 'tun_a', 'type' => 'inner_source', 'interface' => 'opt11',
+                     'family' => 'inet46', 'endpoints' => []],
+                    ['tunnel' => 'i-a', 'name' => 'tun_a', 'type' => 'wan_pins', 'interface' => 'opt1',
+                     'family' => 'inet', 'endpoints' => ['198.51.100.10']],
+                ]]
+                && wgct_log_rules($set['log']) === [$logInner, $logWan] && wgct_rules($set, []) === [$logInner, $logWan];
+        }));
+    wgct_check($p, 'log only: a log-only rule matches what its block rule drops: same interface, direction, protocol, source and destination',
+        $safely(function () use ($base, $blocks, $logs): bool {
+            $c = $base();
+            $unresolved = $base();
+            $unresolved['interfaces']['opt1']['enable'] = false;
+            $same = function (array $core) use ($blocks, $logs): bool {
+                $d = wgct_derive($core, ['i-a']);
+                $conditions = function (array $rules): array {
+                    $out = array_map(function (array $r): array {
+                        unset($r['type'], $r['quick'], $r['label'], $r['descr']);
+                        ksort($r);
+                        return $r;
+                    }, $rules);
+                    sort($out);
+                    return $out;
+                };
+                $block = wgct_pin_rules(wgct_pin_set($d, ['i-a' => $blocks]));
+                return count($block) === 2
+                    && $conditions(wgct_log_rules(wgct_pin_set($d, ['i-a' => $logs])['log'])) === $conditions($block);
+            };
+            return $same($c) && $same($unresolved);
+        }));
+    wgct_check($p, 'log only: each rule type of a tunnel has its own mode, and none gives neither rule',
+        $safely(function () use ($base, $logInner, $logWan): bool {
+            $d = wgct_derive($base(), ['i-a']);
+            $types = fn (string $wan, string $inner): array
+                => wgct_rules(wgct_pin_set($d, ['i-a' => ['wan_pins' => $wan, 'inner_source' => $inner]]), []);
+            [$wanRule, $innerRule] = $types('block', 'block');
+            return $types('block', 'log') === [$logInner, $wanRule] && $types('log', 'block') === [$logWan, $innerRule]
+                && $types('none', 'log') === [$logInner] && $types('log', 'none') === [$logWan] && $types('none', 'none') === [];
+        }));
+    wgct_check($p, 'log only: the WAN unresolved => the rule names no interface, so it logs the handshake on every one',
+        $safely(function () use ($base, $logs, $logWan): bool {
+            $c = $base();
+            $c['interfaces']['opt1']['enable'] = false;
+            $set = wgct_pin_set(wgct_derive($c, ['i-a']), ['i-a' => $logs]);
+            $want = array_diff_key($logWan, ['interface' => true, 'interfacenot' => true]);
+            return $set['wan'] === [] && $set['log'][1]['interface'] === ''
+                && wgct_log_rules($set['log'])[1] === array_replace($want, ['label' => md5('wgct-log-wan-i-a--inet')]);
+        }));
+    wgct_check($p, 'log only: two tunnels on one WAN, one set to log => its endpoint is in no block rule, the other\'s keeps its label',
+        $safely(function () use ($twoWans, $blocks, $logs): bool {
+            $c = $twoWans();
+            $c['instances']['i-a']['peers'] = ['p-a'];
+            $set = wgct_pin_set(wgct_derive($c, ['i-a', 'i-b']), ['i-a' => $logs, 'i-b' => $blocks]);
+            $rules = wgct_pin_rules($set);
+            return count($rules) === 2 && $rules[0]['to'] === '198.51.100.30' && $rules[0]['label'] === md5('wgct-pin-wan-opt1-inet')
+                && $rules[1]['interface'] === 'opt12' && !str_contains((string)json_encode($rules), '198.51.100.10')
+                && array_column(wgct_log_rules($set['log']), 'to') === ['198.51.100.10'];
+        }));
+    wgct_check($p, 'log only: a shared endpoint is still blocked by the tunnel that blocks',
+        $safely(function () use ($twoWans, $blocks, $logs): bool {
+            $c = $twoWans();
+            $c['instances']['i-a']['peers'] = ['p-a'];
+            $c['peers']['p-c']['serveraddress'] = '198.51.100.10';
+            $set = wgct_pin_set(wgct_derive($c, ['i-a', 'i-b']), ['i-a' => $logs, 'i-b' => $blocks]);
+            return array_column(wgct_pin_rules($set), 'to') === ['198.51.100.10']
+                && array_column(wgct_log_rules($set['log']), 'to') === ['198.51.100.10'];
+        }));
+    wgct_check($p, 'log only: one rule per WAN and IP version of the tunnel, in the order of tunnel, type, interface and family',
+        $safely(function () use ($twoWans, $logs): bool {
+            $c = $twoWans();
+            $c['peers']['p-6'] = ['name' => 'tun_a_6', 'serveraddress' => '2001:db8::10', 'serverport' => '51820'];
+            $c['instances']['i-a']['peers'] = ['p-b', 'p-6', 'p-a'];
+            $c['routes']['r-6'] = ['network' => '2001:db8::10/128', 'gateway' => 'WAN_A6', 'enabled' => true];
+            $log = wgct_pin_set(wgct_derive($c, ['i-b', 'i-a']), ['i-a' => $logs, 'i-b' => $logs])['log'];
+            return array_map(fn (array $e): string => implode(' ', [$e['tunnel'], $e['type'], $e['interface'], $e['family'],
+                    implode(',', $e['endpoints'])]), $log) === [
+                'i-a inner_source opt11 inet46 ', 'i-a wan_pins opt1 inet 198.51.100.10', 'i-a wan_pins opt1 inet6 2001:db8::10',
+                'i-a wan_pins wan inet 198.51.100.11', 'i-b inner_source opt12 inet46 ', 'i-b wan_pins opt1 inet 198.51.100.30'];
+        }));
+    wgct_check($p, 'log only: another endpoint leaves the label; the labels of two tunnels and two types are distinct, 32 hex digits and no block rule\'s',
+        $safely(function () use ($twoWans, $blocks, $logs): bool {
+            $c = $twoWans();
+            $c['instances']['i-a']['peers'] = ['p-a'];
+            $labels = fn (array $core, array $mode): array
+                => array_column(wgct_rules(wgct_pin_set(wgct_derive($core, ['i-a', 'i-b']), ['i-a' => $mode, 'i-b' => $mode]), []), 'label');
+            $before = $labels($c, $logs);
+            $c['peers']['p-a']['serveraddress'] = '198.51.100.40';
+            $c['routes']['r-a']['network'] = '198.51.100.40/32';
+            return count($before) === 4 && count(array_unique($before)) === 4 && $labels($c, $logs) === $before
+                && preg_grep('/^[0-9a-f]{32}$/D', $before) === $before && array_intersect($before, $labels($c, $blocks)) === [];
+        }));
+    wgct_check($p, 'log only: a name core would not accept never reaches a description: the uuid stands in its place',
+        $safely(function () use ($base, $logs): bool {
+            $descr = function (string $name) use ($base, $logs): array {
+                $c = $base();
+                $c['instances']['i-a']['name'] = $name;
+                return array_column(wgct_log_rules(wgct_pin_set(wgct_derive($c, ['i-a']), ['i-a' => $logs])['log']), 'descr');
+            };
+            $named = fn (string $name): array => [
+                "WireGuard Upstream Tunnels: {$name}: only NATed traffic into the tunnel, log only, blocks nothing",
+                "WireGuard Upstream Tunnels: {$name}: WAN pins, log only, blocks nothing"];
+            return $descr('a"b') === $named('i-a') && $descr("tun_a\nblock all") === $named('i-a') && $descr("tun_a\n") === $named('i-a')
+                && $descr('') === $named('i-a') && $descr(str_repeat('a', 65)) === $named('i-a')
+                && $descr('Tun-1.a_B') === $named('Tun-1.a_B') && $descr(str_repeat('a', 64)) === $named(str_repeat('a', 64));
+        }));
+    wgct_check($p, 'log only: nothing hostile on a hand-built entry reaches a rule',
+        $safely(function () use ($base, $logs): bool {
+            [$inner, $wan] = wgct_pin_set(wgct_derive($base(), ['i-a']), ['i-a' => $logs])['log'];
+            $rules = wgct_log_rules([['interface' => 'opt11;'] + $inner, ['endpoints' => ['198.51.100.10; x']] + $wan,
+                ['interface' => 'opt1;', 'endpoints' => ['x', '198.51.100.10']] + $wan,
+                ['tunnel' => "i-a\" #\n", 'name' => '"'] + $wan]);
+            return count($rules) === 2 && !isset($rules[0]['interface']) && !isset($rules[0]['interfacenot'])
+                && $rules[0]['to'] === '198.51.100.10' && str_contains($rules[1]['descr'], 'Tunnels: i-a: WAN pins');
+        }));
+    wgct_check($p, 'log only: a tunnel both of whose rules only log is not pinned; one that blocks in either type is',
+        $safely(function () use ($base, $logs): bool {
+            $t = wgct_derive($base(), ['i-a'])['tunnels'][0];
+            $render = ['finding' => null, 'pins_from' => 'render', 'rules' => []];
+            return !wgct_pinned($t, ['i-a' => $logs]) && !wgct_pins_in_pf($t, $render, ['i-a' => $logs])
+                && wgct_pinned($t, ['i-a' => ['wan_pins' => 'block'] + $logs])
+                && wgct_pinned($t, ['i-a' => ['inner_source' => 'block'] + $logs])
+                && wgct_pins_in_pf($t, $render, ['i-a' => ['inner_source' => 'block'] + $logs]);
+        }));
+    wgct_check($p, 'log only: a footprint\'s match rules are no pins of the tunnel; its block rules are',
+        $safely(function () use ($base, $blocks, $logs): bool {
+            $d = wgct_derive($base(), ['i-a']);
+            $rules = fn (array $mode): array => wgct_rules(wgct_pin_set($d, ['i-a' => $mode]), wgct_mss_set($d, true));
+            return !wgct_footprint_pinned($d['tunnels'][0], $rules($logs)) && wgct_footprint_pinned($d['tunnels'][0], $rules($blocks));
+        }));
     wgct_check($p, 'pins: (a) not-single-peer with two peers, both bound => a WAN pin for each, the inner block and the MSS clamp',
         $safely(function () use ($base, $twoPeers, $codes, $pinA, $both): bool {
             $d = wgct_derive($twoPeers($base()), ['i-a']);
             $t = $d['tunnels'][0];
             return $codes($t) === ['not-single-peer'] && $t['enforceable'] === false
                 && $t['pins'] === ['wan' => [['198.51.100.10', 'opt1'], ['198.51.100.11', 'wan']], 'inner' => true]
-                && wgct_pin_set($d, true, true) === ['wan' => [$pinA, ['wan_if' => 'wan', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]],
-                                                     'inner' => ['opt11']]
-                && count(wgct_pin_rules(wgct_pin_set($d, true, true))) === 3 && wgct_mss_set($d, true) === $both;
+                && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA, ['wan_if' => 'wan', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]],
+                                                     'inner' => ['opt11'], 'log' => []]
+                && count(wgct_pin_rules(wgct_pin_set($d, wgct_selftest_modes(true, true)))) === 3 && wgct_mss_set($d, true) === $both;
         }));
     wgct_check($p, 'pins: (b) interface-disabled => the WAN pin stays; no inner block and no MSS clamp (core comments both out)',
         $safely(function () use ($base, $codes, $pinA): bool {
@@ -2241,7 +2516,7 @@ function wgct_tunnels_selftest() {
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['interface-disabled']
                 && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => false]
-                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => []] && wgct_mss_set($d, true) === []
+                && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA], 'inner' => [], 'log' => []] && wgct_mss_set($d, true) === []
                 && wgct_clamp_for($d['tunnels'][0], true) === null;
         }));
     wgct_check($p, 'pins: (c) ambiguous-gateway => the WAN pin, the inner block and the MSS clamp stay',
@@ -2250,7 +2525,7 @@ function wgct_tunnels_selftest() {
             $c['gateways']['tun_a_2'] = $gw(['interface' => 'opt11']);
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['ambiguous-gateway'] && $d['tunnels'][0]['enforceable'] === false
-                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => ['opt11']] && wgct_mss_set($d, true) === $both;
+                && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA], 'inner' => ['opt11'], 'log' => []] && wgct_mss_set($d, true) === $both;
         }));
     wgct_check($p, 'pins: (d) unbound => no pin, with or without a blocking finding; the MSS clamp is not a pin and stays',
         $safely(function () use ($base, $twoPeers, $codes, $both): bool {
@@ -2261,8 +2536,8 @@ function wgct_tunnels_selftest() {
             $c2['routes']['r-b']['enabled'] = false;
             $d2 = wgct_derive($c2, ['i-a']);
             return $codes($d['tunnels'][0]) === ['unbound'] && $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false]
-                && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []] && wgct_mss_set($d, true) === $both
-                && $codes($d2['tunnels'][0]) === ['not-single-peer'] && wgct_pin_set($d2, true, true) === ['wan' => [], 'inner' => []];
+                && wgct_pin_set($d, wgct_selftest_modes(true, true)) === WGCT_NO_PINS && wgct_mss_set($d, true) === $both
+                && $codes($d2['tunnels'][0]) === ['not-single-peer'] && wgct_pin_set($d2, wgct_selftest_modes(true, true)) === WGCT_NO_PINS;
         }));
     wgct_check($p, 'pins: (e) disabled instance => no pin, no MSS clamp, even with a blocking finding',
         $safely(function () use ($base, $twoPeers): bool {
@@ -2270,7 +2545,7 @@ function wgct_tunnels_selftest() {
             $c['instances']['i-a']['enabled'] = false;
             $d = wgct_derive($c, ['i-a']);
             return $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false]
-                && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []] && wgct_mss_set($d, true) === [];
+                && wgct_pin_set($d, wgct_selftest_modes(true, true)) === WGCT_NO_PINS && wgct_mss_set($d, true) === [];
         }));
     wgct_check($p, 'pins: (f) a binding via a disabled WAN interface or an unsaved gateway => the interface-less block, per peer',
         $safely(function () use ($base, $twoPeers): bool {
@@ -2281,9 +2556,9 @@ function wgct_tunnels_selftest() {
             $c2['routes']['r-b']['gateway'] = 'NOPE';
             $d2 = wgct_derive($c2, ['i-a']);
             return $d['tunnels'][0]['pins']['wan'] === [['198.51.100.10', '']]
-                && wgct_pin_set($d, true, false)['wan'] === [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]]
+                && wgct_pin_set($d, wgct_selftest_modes(true, false))['wan'] === [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]]
                 && $d2['tunnels'][0]['pins']['wan'] === [['198.51.100.10', 'opt1'], ['198.51.100.11', '']]
-                && wgct_pin_set($d2, true, false)['wan'] === [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
+                && wgct_pin_set($d2, wgct_selftest_modes(true, false))['wan'] === [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
                                                               ['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]];
         }));
     wgct_check($p, 'pins: (k) a hostname, fd00::1, fe80::1 and 198.51.100.10, all bound => only 198.51.100.10 is pinned, nothing throws',
@@ -2298,7 +2573,7 @@ function wgct_tunnels_selftest() {
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['not-single-peer']
                 && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => true]
-                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => ['opt11']];
+                && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA], 'inner' => ['opt11'], 'log' => []];
         }));
     /* the hint names the kept pins only where the tunnel renders one, and only on blocking findings */
     $fixOf = fn (array $t, string $code): string => (string)(array_values(array_filter($t['findings'], fn (array $f): bool => $f['code'] === $code))[0]['fix'] ?? '');
@@ -2307,7 +2582,7 @@ function wgct_tunnels_selftest() {
             $c = $twoPeers($base());
             $c['interfaces']['opt11']['mss'] = '1376';
             $t = wgct_derive($c, ['i-a'])['tunnels'][0];
-            $t = wgct_pin_hint($t, wgct_pinned($t, true, true));
+            $t = wgct_pin_hint($t, wgct_pinned($t, wgct_selftest_modes(true, true)));
             return $fixOf($t, 'not-single-peer') === WGCT_FINDINGS['not-single-peer'][1] . WGCT_PINS_KEPT_HINT
                 && $fixOf($t, 'legacy-mss') === WGCT_FINDINGS['legacy-mss'][1]
                 && strip_tags(WGCT_PINS_KEPT_HINT) === WGCT_PINS_KEPT_HINT && !str_contains(WGCT_PINS_KEPT_HINT, '&');
@@ -2317,7 +2592,7 @@ function wgct_tunnels_selftest() {
             $c = $twoPeers($base());
             $c['routes']['r-a']['enabled'] = false;
             $c['routes']['r-b']['enabled'] = false;
-            $hinted = fn (array $t, bool $wanPins, bool $innerSource): array => wgct_pin_hint($t, wgct_pinned($t, $wanPins, $innerSource));
+            $hinted = fn (array $t, bool $wanPins, bool $innerSource): array => wgct_pin_hint($t, wgct_pinned($t, wgct_selftest_modes($wanPins, $innerSource)));
             $unbound = $hinted(wgct_derive($c, ['i-a'])['tunnels'][0], true, true);
             $off = $hinted(wgct_derive($twoPeers($base()), ['i-a'])['tunnels'][0], false, false);
             $c3 = $base();
@@ -2327,7 +2602,7 @@ function wgct_tunnels_selftest() {
             return $fixOf($unbound, 'not-single-peer') === WGCT_FINDINGS['not-single-peer'][1]
                 && $fixOf($off, 'not-single-peer') === WGCT_FINDINGS['not-single-peer'][1]
                 && $fixOf($innerOnly, 'interface-disabled') === WGCT_FINDINGS['interface-disabled'][1]
-                && !wgct_pinned($t3, false, true) && wgct_pinned($t3, true, false);
+                && !wgct_pinned($t3, wgct_selftest_modes(false, true)) && wgct_pinned($t3, wgct_selftest_modes(true, false));
         }));
     wgct_check($p, 'pins: the view clamp follows the rendered one: kept for a blocked bound tunnel, none for a disabled instance',
         $safely(function () use ($base, $twoPeers): bool {
@@ -2473,7 +2748,7 @@ function wgct_tunnels_selftest() {
     $boundAsFull = function (\SimpleXMLElement $xml) use ($base, $tunnelPart): bool {
         $c = $base();
         $render = wgct_derive(wgct_core_render_snapshot(fn (): array => $tunnelPart($c), $xml), ['i-a']);
-        return wgct_pin_set($render, true, true) === wgct_pin_set(wgct_derive($c, ['i-a']), true, true);
+        return wgct_pin_set($render, wgct_selftest_modes(true, true)) === wgct_pin_set(wgct_derive($c, ['i-a']), wgct_selftest_modes(true, true));
     };
     wgct_check($p, 'routes: a padded network reads trimmed and in lower case, as NetworkField stores it, and binds',
         $safely(function () use ($baseRoute, $boundAsFull): bool {
@@ -2511,13 +2786,13 @@ function wgct_tunnels_selftest() {
             $pinned = 0;
             foreach ($fixtures as $desc => [$c, $managed]) {
                 $full = wgct_derive($c, $managed);
-                if (wgct_pin_set($full, true, true) === ['wan' => [], 'inner' => []]) {
+                if (wgct_pin_set($full, wgct_selftest_modes(true, true)) === WGCT_NO_PINS) {
                     continue;
                 }
                 $pinned++;
                 $snapshot = wgct_core_render_snapshot(fn (): array => $tunnelPart($c), $routesOf($c['routes']));
                 $render = wgct_derive($snapshot, $managed);
-                if (wgct_pin_set($render, true, true) !== wgct_pin_set($full, true, true)
+                if (wgct_pin_set($render, wgct_selftest_modes(true, true)) !== wgct_pin_set($full, wgct_selftest_modes(true, true))
                     || wgct_mss_set($render, true) !== wgct_mss_set($full, true)) {
                     printf("       differs: %s\n", $desc);
                     return false;

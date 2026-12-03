@@ -104,8 +104,9 @@ function wgclienttunnels_configure_do($verbose = false)
 }
 
 /**
- * Rendered enforcement: the MSS clamp, WAN pins and inner-source blocks,
- * derived from the managed tunnels at every filter reload (boot included).
+ * Rendered enforcement: the MSS clamp, WAN pins and inner-source blocks (or
+ * their log-only forms), derived from the managed tunnels at every filter
+ * reload (boot included).
  * The paths are the production ones; wgclienttunnels_firewall_at() takes
  * them as parameters so tests/wgct_hook.php can use temporary ones.
  */
@@ -180,10 +181,12 @@ function wgclienttunnels_firewall_at(string $libDir, string $footprint, string $
 }
 
 /**
- * Register rules with core. The clamp's match rules go before every rule core
- * has (its lowest priority is 1): they decide nothing, but only apply to a
- * packet that reaches them. The pins are blocks, at the top of core's early
- * automatic rules.
+ * Register rules with core. The clamp's match rules, the ones with a scrub, go
+ * before every rule core has (its lowest priority is 1): they decide nothing,
+ * but only apply to a packet that reaches them. The pins go to the top of core's
+ * early automatic rules, the log-only match rules and the blocks at one priority,
+ * where core keeps them in the order given: a log-only rule sees what a block
+ * would.
  *
  * @param \OPNsense\Firewall\Plugin $fw
  * @param list<array>               $rules rule confs (wgct_rules(), or a footprint's)
@@ -191,7 +194,7 @@ function wgclienttunnels_firewall_at(string $libDir, string $footprint, string $
 function wgclienttunnels_register($fw, array $rules): void
 {
     foreach ($rules as $conf) {
-        $fw->registerFilterRule($conf['type'] === 'match' ? 0 : 99999, $conf);
+        $fw->registerFilterRule(isset($conf['scrub']) ? 0 : 99999, $conf);
     }
 }
 
@@ -304,14 +307,18 @@ function wgclienttunnels_read_state_file(string $path, int $maxBytes): ?string
 /**
  * Whether a decoded rule of a footprint is one a render registers: its keys come
  * from the fixed set, its values are strings or bools, its label is 32 hex
- * digits, and it is either a block, or the clamp's match rule, whose scrub holds
- * a max-mss that pf loads and nothing else.
+ * digits, and it is one of three:
+ *  - a block;
+ *  - the clamp's match rule, whose scrub holds a max-mss that pf loads and
+ *    nothing else;
+ *  - a log-only match rule: outbound, logging, not quick, without a scrub, and
+ *    with the source or the destination of the block it stands for.
  *
  * @param mixed $rule
- * @param bool  $clamp accept the clamp's match rule
+ * @param bool  $match accept the two match rules, which 3.14 and older never recorded
  * @return bool
  */
-function wgclienttunnels_footprint_rule(mixed $rule, bool $clamp): bool
+function wgclienttunnels_footprint_rule(mixed $rule, bool $match): bool
 {
     $keys = ['type', 'direction', 'quick', 'log', 'interface', 'interfacenot', 'ipprotocol', 'protocol', 'from',
              'from_not', 'to', 'label', 'descr', 'scrub'];
@@ -326,9 +333,15 @@ function wgclienttunnels_footprint_rule(mixed $rule, bool $clamp): bool
     if (($rule['type'] ?? null) === 'block') {
         return !isset($rule['scrub']);
     }
-    return $clamp && ($rule['type'] ?? null) === 'match' && ($rule['quick'] ?? null) === false
-        && is_string($rule['interface'] ?? null) && $rule['interface'] !== '' && ($rule['protocol'] ?? null) === 'tcp'
-        && is_string($rule['scrub'] ?? null) && preg_match('/^max-mss ([1-9][0-9]{2,4})$/D', $rule['scrub'], $m) === 1
+    if (!$match || ($rule['type'] ?? null) !== 'match' || ($rule['quick'] ?? null) !== false) {
+        return false;
+    }
+    if (!isset($rule['scrub'])) {
+        return ($rule['direction'] ?? null) === 'out' && ($rule['log'] ?? null) === true
+            && ((is_string($rule['from'] ?? null) && $rule['from'] !== '') || (is_string($rule['to'] ?? null) && $rule['to'] !== ''));
+    }
+    return is_string($rule['interface'] ?? null) && $rule['interface'] !== '' && ($rule['protocol'] ?? null) === 'tcp'
+        && is_string($rule['scrub']) && preg_match('/^max-mss ([1-9][0-9]{2,4})$/D', $rule['scrub'], $m) === 1
         && (int)$m[1] <= 65535;
 }
 

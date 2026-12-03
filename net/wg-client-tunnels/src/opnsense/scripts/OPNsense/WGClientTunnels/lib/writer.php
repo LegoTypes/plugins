@@ -1181,29 +1181,8 @@ function wgct_engine_selftest(): int {
         }));
 
     /* nodes stored by an older version: rows with only their instance, a settings node without the new fields */
-    $inConfig = function (string $xml, callable $case): bool {
-        $root = \OPNsense\Core\Config::getInstance()->object();
-        $parent = $root->OPNsense;
-        $added = [];
-        try {
-            $nodes = simplexml_load_string("<x>{$xml}</x>");
-            $target = dom_import_simplexml($parent);
-            foreach ($nodes->children() as $child) {
-                $target->appendChild($target->ownerDocument->importNode(dom_import_simplexml($child), true));
-                $added[] = $child->getName();
-            }
-            return $case($root);
-        } catch (\Throwable $e) {
-            printf("       threw %s: %s\n", get_class($e), $e->getMessage());
-            return false;
-        } finally {
-            foreach (array_reverse($added) as $name) {
-                unset($parent->{$name});
-            }
-        }
-    };
     wgct_check($t, 'engine: a 1.1.0 engine node whose rows hold only their instance reads the default choice for each row',
-        $inConfig('<WGClientTunnelsEngine version="1.1.0">'
+        wgct_selftest_config('<WGClientTunnelsEngine version="1.1.0">'
             . "<tunnels uuid=\"00000e01-0000-4000-8000-000000000e01\"><instance>{$iA}</instance></tunnels>"
             . "<tunnels uuid=\"00000e02-0000-4000-8000-000000000e02\"><instance>{$iD}</instance></tunnels>"
             . '</WGClientTunnelsEngine>', function (\SimpleXMLElement $root) use ($iA, $iD, $default): bool {
@@ -1212,7 +1191,7 @@ function wgct_engine_selftest(): int {
                     && !wgct_engine_pending($root);
             }));
     wgct_check($t, 'engine: a 3.1.0 settings node without the new fields reads wan_pins_enabled and inner_source_enabled as 1',
-        $inConfig('<WGClientTunnels version="3.1.0"><enabled>1</enabled><wan_pins>1</wan_pins></WGClientTunnels>',
+        wgct_selftest_config('<WGClientTunnels version="3.1.0"><enabled>1</enabled><wan_pins>1</wan_pins></WGClientTunnels>',
             function (\SimpleXMLElement $root): bool {
                 $mdl = new \OPNsense\WGClientTunnels\WGClientTunnels();
                 return $mdl->wan_pins_enabled->isEqual('1') && $mdl->inner_source_enabled->isEqual('1')
