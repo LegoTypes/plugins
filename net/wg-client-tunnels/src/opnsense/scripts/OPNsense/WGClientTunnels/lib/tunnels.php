@@ -433,10 +433,14 @@ function wgct_snapshot_validate(array $raw): array {
  * Everything the derivation reads from core config, through models, with the values core would reject removed
  * (wgct_snapshot_validate()).
  *
+ * @param mixed $automatic core's automatic outbound NAT rules, from wgct_automatic_nat_read(), by a caller that shows
+ *                         outbound NAT or its findings. Without it a tunnel only they cover derives as one without
+ *                         outbound NAT, which no other caller looks at: the health mirror, the IPv6 prime and the applies
+ *                         never ask configd for them.
  * @return array see wgct_derive()
  */
-function wgct_core_snapshot() {
-    return wgct_snapshot_validate(wgct_core_read(true));
+function wgct_core_snapshot(mixed $automatic = null) {
+    return wgct_snapshot_validate(wgct_core_read(true, $automatic));
 }
 
 /**
@@ -501,14 +505,15 @@ function wgct_core_read_routes(array &$core, \SimpleXMLElement $root): void {
 }
 
 /**
- * @param bool $context also the models that ask configd while they load (see wgct_core_tunnel_snapshot())
+ * @param bool  $context   also the models that ask configd while they load (see wgct_core_tunnel_snapshot())
+ * @param mixed $automatic with $context, core's automatic outbound NAT rules (see wgct_core_snapshot())
  * @return array the snapshot as read, before wgct_snapshot_validate()
  */
-function wgct_core_read(bool $context): array {
+function wgct_core_read(bool $context, mixed $automatic = null): array {
     $root = Config::getInstance()->object();
     $core = [
         'instances' => [], 'peers' => [], 'interfaces' => [], 'interface_keys' => [], 'routes' => [], 'gateways' => [],
-        'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [], 'aliases' => [],
+        'nat_mode' => wgct_nat_mode($root), 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [], 'aliases' => [],
     ];
     foreach ((new \OPNsense\Wireguard\Server())->servers->server->iterateItems() as $uuid => $s) {
         $core['instances'][$uuid] = [
@@ -558,7 +563,7 @@ function wgct_core_read(bool $context): array {
         ];
     }
     if ($context) {
-        wgct_core_read_context($core, $root);
+        wgct_core_read_context($core, $root, $automatic);
     }
     /* the plugin's route switch (the monitor routes) and core's dpinger defaults, read once here so
      * the derivation stays pure */
@@ -577,10 +582,11 @@ function wgct_core_read(bool $context): array {
 /**
  * The routes, outbound NAT, gateway groups, DNS servers, aliases and forwarders, into $core.
  *
- * @param array             $core the snapshot being read, updated in place
- * @param \SimpleXMLElement $root config.xml
+ * @param array             $core      the snapshot being read, updated in place
+ * @param \SimpleXMLElement $root      config.xml
+ * @param mixed             $automatic core's automatic outbound NAT rules (see wgct_core_snapshot())
  */
-function wgct_core_read_context(array &$core, \SimpleXMLElement $root): void {
+function wgct_core_read_context(array &$core, \SimpleXMLElement $root, mixed $automatic): void {
     foreach ((new \OPNsense\Routes\Route())->route->iterateItems() as $uuid => $r) {
         $core['routes'][$uuid] = [
             'network' => $r->network->getValue(),
@@ -588,15 +594,17 @@ function wgct_core_read_context(array &$core, \SimpleXMLElement $root): void {
             'enabled' => $r->enabled->isEqual('1'),
         ];
     }
+    $sourceNat = [];
     foreach ((new \OPNsense\Firewall\Filter())->snatrules->rule->iterateItems() as $rule) {
-        if ($rule->enabled->isEqual('1')) {
-            $core['snat'][] = [
-                'interface' => $rule->interface->getValue(),
-                'ipprotocol' => $rule->ipprotocol->getValue(),
-                'source' => $rule->source_net->getValue(),
-            ];
-        }
+        $sourceNat[] = [
+            'interface' => $rule->interface->getValue(),
+            'ipprotocol' => $rule->ipprotocol->getValue(),
+            'enabled' => $rule->enabled->getValue(),
+            'nonat' => $rule->nonat->getValue(),
+            'source_net' => $rule->source_net->getValue(),
+        ];
     }
+    $core['snat'] = wgct_nat_rows($root, $sourceNat, $automatic)['rows'];
     foreach ((new \OPNsense\Routing\GatewayGroups())->gateway_group->iterateItems() as $grp) {
         $members = [];
         foreach (['item', 'item2', 'item3', 'item4', 'item5'] as $tier) {
@@ -617,6 +625,150 @@ function wgct_core_read_context(array &$core, \SimpleXMLElement $root): void {
             $core['forwarders'][] = $dot->server->getValue();
         }
     }
+}
+
+/* the outbound NAT modes in which core loads the Source NAT and the legacy Outbound rules (pf.inc, filter.inc), and those
+ * in which it adds automatic ones (filter_auto_source_nat()) */
+const WGCT_NAT_RULE_MODES = ['hybrid', 'advanced'];
+const WGCT_NAT_AUTOMATIC_MODES = ['automatic', 'hybrid'];
+
+/**
+ * The outbound NAT mode, read raw where core's filter reload reads it. Pure.
+ *
+ * @param \SimpleXMLElement $root config.xml
+ * @return string hybrid, advanced, disabled or automatic; none stored and a value core does not know are automatic, as
+ *                on core's Source NAT page (SNatModeField)
+ */
+function wgct_nat_mode(\SimpleXMLElement $root): string {
+    $mode = (string)(wgct_xml_list($root, 'nat', 'outbound', 'mode')[0] ?? '');
+    return in_array($mode, ['hybrid', 'advanced', 'disabled'], true) ? $mode : 'automatic';
+}
+
+/**
+ * The Source NAT rules that translate, with whether the mode loads them: a disabled rule, and one that says "do not
+ * NAT", covers nothing in any mode and has no row. The one meaning of a Source NAT rule that counts, for the rules
+ * stored and for those Create or Edit would leave. Pure.
+ *
+ * @param string                      $mode  wgct_nat_mode()
+ * @param list<array<string, string>> $rules Source NAT rules by the model's field names: interface (a comma list),
+ *                                           ipprotocol, source_net, enabled and nonat, the last two with the model's defaults
+ * @return list<array{interface: string, ipprotocol: string, source: string, loaded: bool, origin: string}>
+ */
+function wgct_source_nat_rows(string $mode, array $rules): array {
+    $rows = [];
+    foreach ($rules as $r) {
+        if (($r['enabled'] ?? '1') === '1' && ($r['nonat'] ?? '0') !== '1') {
+            $rows[] = ['interface' => $r['interface'], 'ipprotocol' => $r['ipprotocol'] ?? 'inet', 'source' => $r['source_net'] ?? 'any',
+                'loaded' => in_array($mode, WGCT_NAT_RULE_MODES, true), 'origin' => 'source_nat'];
+        }
+    }
+    return $rows;
+}
+
+/**
+ * Every outbound NAT rule that translates, with whether core loads it: the Source NAT rules, the legacy Outbound rules
+ * and core's automatic ones. Pure.
+ *  - A legacy rule is read as core's filter reload reads it: an empty or 0 `disabled` or `nonat` is not set. One without
+ *    an `ipprotocol` is IPv4, as core's own export of the legacy rules has it.
+ *  - The automatic rules are IPv4 only, and are never inferred from a gateway: core makes them for an interface whose own
+ *    configuration selects one. They come from core's list, one row per interface with the source `automatic`. That
+ *    list dates from the last filter reload, so in a mode without automatic rules it is not looked at.
+ *
+ * @param \SimpleXMLElement           $root      config.xml
+ * @param list<array<string, string>> $mvcRules  the Source NAT rules (see wgct_source_nat_rows())
+ * @param mixed                       $automatic a JSON boundary: the decoded answer of `configctl filter list
+ *                                               automatic_source_nat`, {"pf": {interface: {source: text}}}; anything else
+ *                                               is no automatic rule
+ * @return array{mode: string, rows: list<array{interface: string, ipprotocol: string, source: string, loaded: bool, origin: string}>}
+ *         origin is source_nat, legacy or automatic
+ */
+function wgct_nat_rows(\SimpleXMLElement $root, array $mvcRules, mixed $automatic): array {
+    $mode = wgct_nat_mode($root);
+    $rows = wgct_source_nat_rows($mode, $mvcRules);
+    foreach (wgct_xml_list($root, 'nat', 'outbound', 'rule') as $r) {
+        if ($r->count() === 0 || !empty((string)$r->disabled) || !empty((string)$r->nonat)) {
+            continue;
+        }
+        $family = (string)$r->ipprotocol;
+        $source = array_filter([(string)$r->source->network, (string)$r->source->address], 'strlen');
+        $rows[] = ['interface' => (string)$r->interface, 'ipprotocol' => $family !== '' ? $family : 'inet',
+            'source' => array_values($source)[0] ?? 'any', 'loaded' => in_array($mode, WGCT_NAT_RULE_MODES, true), 'origin' => 'legacy'];
+    }
+    $listed = is_array($automatic) && in_array($mode, WGCT_NAT_AUTOMATIC_MODES, true) ? ($automatic['pf'] ?? null) : null;
+    foreach (is_array($listed) ? $listed : [] as $opt => $sources) {
+        if (is_array($sources) && $sources !== []) {
+            $rows[] = ['interface' => (string)$opt, 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic'];
+        }
+    }
+    return ['mode' => $mode, 'rows' => $rows];
+}
+
+/**
+ * The outbound NAT on one interface, by IP version. Pure.
+ *
+ * @param list<array{interface: string, ipprotocol: string, source: string, loaded: bool, origin: string}> $rows wgct_nat_rows()
+ * @param string $opt the interface key
+ * @return array{loaded: array{inet: list<string>, inet6: list<string>}, unloaded: array{inet: bool, inet6: bool}}
+ *         the sources of the rules core loads, and whether there are rules it does not
+ */
+function wgct_nat_on(array $rows, string $opt): array {
+    $on = ['loaded' => ['inet' => [], 'inet6' => []], 'unloaded' => ['inet' => false, 'inet6' => false]];
+    foreach ($rows as $r) {
+        if (!in_array($opt, wgct_split_csv($r['interface']), true)) {
+            continue;
+        }
+        foreach (['inet', 'inet6'] as $family) {
+            if ($r['ipprotocol'] !== $family && $r['ipprotocol'] !== 'inet46') {
+                continue;
+            }
+            if ($r['loaded']) {
+                $on['loaded'][$family][] = $r['source'];
+            } else {
+                $on['unloaded'][$family] = true;
+            }
+        }
+    }
+    return $on;
+}
+
+/**
+ * What the list and the previews say where rules exist and the mode keeps core from loading them. Pure.
+ *
+ * @param string $mode wgct_nat_mode(), automatic or disabled
+ */
+function wgct_nat_unloaded_text(string $mode): string {
+    return 'Source NAT rules exist for this tunnel, but outbound NAT is set to ' . ($mode === 'disabled' ? 'Disabled' : 'Automatic')
+        . ', so core does not load them. Set it to Hybrid on Firewall: NAT: Source NAT.';
+}
+
+/**
+ * The IP versions a tunnel carries: those its instance has a tunnel address of, and those a gateway on its interface has.
+ * A hand-built tunnel may have no saved gateway, and several of one family make none of them the tunnel's. Pure.
+ *
+ * @param array $core wgct_core_snapshot()
+ * @param array $t    a derived record
+ * @return list<string> inet, inet6
+ */
+function wgct_tunnel_families(array $core, array $t): array {
+    $carried = array_map('wgct_cidr_family', $core['instances'][$t['uuid']]['tunneladdress'] ?? []);
+    foreach ($core['gateways'] as $g) {
+        if ($t['interface'] !== null && $g['interface'] === $t['interface']) {
+            $carried[] = $g['ipprotocol'];
+        }
+    }
+    return array_values(array_intersect(['inet', 'inet6'], $carried));
+}
+
+/**
+ * The IP versions a tunnel carries without outbound NAT that core loads: what the NAT-only rule would block. Wider than
+ * the nat-missing finding, which a tunnel has only for a family with a gateway. Pure.
+ *
+ * @param array $core wgct_core_snapshot(), read with core's automatic rules
+ * @param array $t    a derived record
+ * @return list<string> inet, inet6
+ */
+function wgct_nat_uncovered(array $core, array $t): array {
+    return array_values(array_filter(wgct_tunnel_families($core, $t), fn (string $family): bool => $t['nat'][$family] === []));
 }
 
 /* the settings model version whose migration (M3_1_0) moves the managed list and the holds into the engine model */
@@ -943,7 +1095,9 @@ function wgct_peer_endpoints(array $core, array $peers, array $pins): array {
  * @param array  $core wgct_core_snapshot()
  * @param string $uuid WireGuard instance UUID
  * @param array  $ctx  indexes built by wgct_derive()
- * @return array derived record; its pins are 'wan' (wgct_peer_pins()), 'inner' (bool) and 'peers' (wgct_peer_endpoints())
+ * @return array derived record; its pins are 'wan' (wgct_peer_pins()), 'inner' (bool) and 'peers' (wgct_peer_endpoints());
+ *               its nat holds the sources of the outbound NAT rules core loads, and nat_unloaded says that there are rules
+ *               on its interface and core loads none
  */
 function wgct_derive_one(array $core, $uuid, array $ctx) {
     $t = [
@@ -951,7 +1105,7 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
         'interface_enabled' => false, 'interface_descr' => '', 'endpoint' => '', 'endpoint_ip' => null, 'endpoint_family' => null, 'bound_wan' => null, 'wan_interface' => null,
         'mtu' => WGCT_DEFAULT_MTU, 'mss' => '',
         'gw4' => null, 'monitor' => '', 'monitor6' => '', 'monitor6_mode' => null, 'gw6' => null, 'ipv6_address' => null, 'ipv6_next_hop' => null,
-        'nat' => ['inet' => [], 'inet6' => []], 'groups' => [], 'findings' => [], 'enforceable' => false,
+        'nat' => ['inet' => [], 'inet6' => []], 'nat_unloaded' => false, 'groups' => [], 'findings' => [], 'enforceable' => false,
         'pins' => ['wan' => [], 'inner' => false, 'peers' => []],
     ];
     $inst = $core['instances'][$uuid] ?? null;
@@ -1077,22 +1231,24 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
         $t['findings'][] = wgct_finding('mtu-too-small', "mtu {$t['mtu']} is below the IPv6 minimum 1280");
     }
 
-    /* outbound NAT on the interface */
-    foreach ($core['snat'] as $rule) {
-        if (!in_array($opt, wgct_split_csv($rule['interface']), true)) {
+    /* outbound NAT on the interface; rules the mode does not load are said once, for both families */
+    $nat = wgct_nat_on($core['snat'], $opt);
+    $t['nat'] = $nat['loaded'];
+    $t['nat_unloaded'] = $nat['loaded'] === ['inet' => [], 'inet6' => []] && in_array(true, $nat['unloaded'], true);
+    $unloaded = false;
+    foreach (['inet' => ['IPv4', $t['gw4']], 'inet6' => ['IPv6', $t['gw6']]] as $family => [$label, $gateway]) {
+        if ($gateway === null || $t['nat'][$family] !== []) {
             continue;
         }
-        foreach (['inet', 'inet6'] as $family) {
-            if ($rule['ipprotocol'] === $family || $rule['ipprotocol'] === 'inet46') {
-                $t['nat'][$family][] = $rule['source'];
-            }
+        if ($nat['unloaded'][$family]) {
+            $unloaded = true;
+        } else {
+            $t['findings'][] = wgct_finding('nat-missing', "no {$label} outbound NAT on {$opt}");
         }
     }
-    if ($t['gw4'] !== null && empty($t['nat']['inet'])) {
-        $t['findings'][] = wgct_finding('nat-missing', 'no IPv4 outbound NAT on ' . $opt);
-    }
-    if ($t['gw6'] !== null && empty($t['nat']['inet6'])) {
-        $t['findings'][] = wgct_finding('nat-missing', 'no IPv6 outbound NAT on ' . $opt);
+    if ($unloaded) {
+        $t['findings'][] = wgct_finding('nat-missing', wgct_nat_unloaded_text($core['nat_mode']),
+            'Hybrid loads these rules beside core\'s automatic ones');
     }
 
     /* each monitor IP must be used for nothing else (the IPv6 monitor included) */
@@ -1582,9 +1738,10 @@ function wgct_tunnels_selftest() {
                 'NO_DEFAULT4' => $gw(['interface' => 'opt10']),
                 'NO_DEFAULT6' => $gw(['interface' => 'opt10', 'ipprotocol' => 'inet6']),
             ],
+            'nat_mode' => 'hybrid',
             'snat' => [
-                ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => 'opt3'],
-                ['interface' => 'opt11', 'ipprotocol' => 'inet6', 'source' => 'opt3'],
+                ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => 'opt3', 'loaded' => true, 'origin' => 'source_nat'],
+                ['interface' => 'opt11', 'ipprotocol' => 'inet6', 'source' => 'opt3', 'loaded' => true, 'origin' => 'source_nat'],
             ],
             'groups' => ['grp_a' => ['tun_a', 'WAN_A'], 'grp_b' => ['WAN_A']],
             'dns_servers' => ['203.0.113.53'],
@@ -2855,6 +3012,141 @@ JSON;
         }));
     $fail += $p['fail'];
     $total += $p['total'];
+
+    /* outbound NAT: what counts is what core loads */
+    $n = ['fail' => 0, 'total' => 0];
+    $natXml = fn (string $mode, string $rules = ''): \SimpleXMLElement => new \SimpleXMLElement('<opnsense><nat><outbound>'
+        . ($mode === '' ? '' : "<mode>{$mode}</mode>") . $rules . '</outbound></nat></opnsense>');
+    $sourceNat = fn (array $o = []): array => $o + ['interface' => 'opt11', 'ipprotocol' => 'inet', 'enabled' => '1', 'nonat' => '0',
+        'source_net' => 'opt3'];
+    $legacy = fn (string $more = '', string $source = '<source><network>opt3</network></source>'): string
+        => "<rule><interface>opt11</interface>{$source}<destination><any>1</any></destination>{$more}</rule>";
+    /* the IPv4 tunnel on opt11 with that NAT; with $both, the dual-stack one */
+    $natted = function (\SimpleXMLElement $root, array $rules = [], mixed $automatic = null, bool $both = false) use ($base): array {
+        $c = $base();
+        $read = wgct_nat_rows($root, $rules, $automatic);
+        $c['nat_mode'] = $read['mode'];
+        $c['snat'] = $read['rows'];
+        if (!$both) {
+            unset($c['gateways']['tun_a-ipv6']);
+            $c['instances']['i-a']['tunneladdress'] = ['192.0.2.2/32'];
+        }
+        return wgct_derive($c, ['i-a'])['tunnels'][0];
+    };
+    /* the tunnel's IPv4 sources, IPv6 sources, nat_unloaded and the details of its nat-missing findings */
+    $natOf = fn (array $t): array => [$t['nat']['inet'], $t['nat']['inet6'], $t['nat_unloaded'],
+        array_column(array_filter($t['findings'], fn (array $f): bool => $f['code'] === 'nat-missing'), 'detail')];
+    $notLoaded = fn (string $mode): string => "Source NAT rules exist for this tunnel, but outbound NAT is set to {$mode}, so core does not load"
+        . ' them. Set it to Hybrid on Firewall: NAT: Source NAT.';
+    $none4 = 'no IPv4 outbound NAT on opt11';
+    $none6 = 'no IPv6 outbound NAT on opt11';
+    $lan = ['pf' => ['opt11' => ['lan' => 'LAN networks', '127.0.0.0/8' => '127.0.0.0/8']]];
+    /* description, tunnel, [IPv4 sources, IPv6 sources, nat_unloaded, nat-missing details] */
+    $natCases = [
+        ['a Source NAT rule, mode hybrid => covered', fn () => $natted($natXml('hybrid'), [$sourceNat()]), [['opt3'], [], false, []]],
+        ['a Source NAT rule, mode advanced => covered', fn () => $natted($natXml('advanced'), [$sourceNat()]), [['opt3'], [], false, []]],
+        ['a Source NAT rule, no mode stored => not loaded', fn () => $natted($natXml(''), [$sourceNat()]), [[], [], true, [$notLoaded('Automatic')]]],
+        ['a Source NAT rule, no nat section at all => not loaded',
+            fn () => $natted(new \SimpleXMLElement('<opnsense/>'), [$sourceNat()]), [[], [], true, [$notLoaded('Automatic')]]],
+        ['a Source NAT rule, mode automatic => not loaded',
+            fn () => $natted($natXml('automatic'), [$sourceNat()]), [[], [], true, [$notLoaded('Automatic')]]],
+        ['a Source NAT rule, mode disabled => not loaded',
+            fn () => $natted($natXml('disabled'), [$sourceNat()]), [[], [], true, [$notLoaded('Disabled')]]],
+        ['a Source NAT rule, a mode core does not know, which its page shows as Automatic => not loaded',
+            fn () => $natted($natXml('other'), [$sourceNat()]), [[], [], true, [$notLoaded('Automatic')]]],
+        ['a rule that says do not NAT, mode hybrid => nothing covers, and nothing waits for the mode',
+            fn () => $natted($natXml('hybrid'), [$sourceNat(['nonat' => '1'])]), [[], [], false, [$none4]]],
+        ['a rule that says do not NAT, mode automatic => setting Hybrid would not help, so the text does not ask for it',
+            fn () => $natted($natXml('automatic'), [$sourceNat(['nonat' => '1'])]), [[], [], false, [$none4]]],
+        ['a disabled rule, mode automatic => as no rule', fn () => $natted($natXml('automatic'), [$sourceNat(['enabled' => '0'])]),
+            [[], [], false, [$none4]]],
+        ['a rule that says do not NAT beside one that does => covered, by that one',
+            fn () => $natted($natXml('hybrid'), [$sourceNat(['nonat' => '1', 'source_net' => 'lan']), $sourceNat()]), [['opt3'], [], false, []]],
+        ['a rule on several interfaces, this one among them => covered; one on opt1 alone does not cover opt11',
+            fn () => $natted($natXml('hybrid'), [$sourceNat(['interface' => 'opt1', 'source_net' => 'lan']),
+                $sourceNat(['interface' => 'opt12,opt11'])]), [['opt3'], [], false, []]],
+        ['a legacy rule without ipprotocol, mode hybrid => IPv4, with its source',
+            fn () => $natted($natXml('hybrid', $legacy()), [], null, true), [['opt3'], [], false, [$none6]]],
+        ['a legacy IPv6 rule and one of both families => each where it applies',
+            fn () => $natted($natXml('advanced', $legacy('<ipprotocol>inet6</ipprotocol>')
+                . $legacy('<ipprotocol>inet46</ipprotocol>', '<source><address>LocalNets</address></source>')), [], null, true),
+            [['LocalNets'], ['opt3', 'LocalNets'], false, []]],
+        ['a legacy rule from any, or without a source => any',
+            fn () => $natted($natXml('hybrid', $legacy('', '<source><any>1</any></source>') . $legacy('', ''))), [['any', 'any'], [], false, []]],
+        ['a legacy rule, mode automatic => not loaded', fn () => $natted($natXml('automatic', $legacy())), [[], [], true, [$notLoaded('Automatic')]]],
+        ['a disabled legacy rule => as no rule', fn () => $natted($natXml('hybrid', $legacy('<disabled>1</disabled>'))), [[], [], false, [$none4]]],
+        ['a legacy rule that says do not NAT => as no rule', fn () => $natted($natXml('hybrid', $legacy('<nonat>1</nonat>'))), [[], [], false, [$none4]]],
+        ['a legacy rule with empty or 0 disabled and nonat => covered: core loads it',
+            fn () => $natted($natXml('hybrid', $legacy('<disabled/><nonat/>') . $legacy('<disabled>0</disabled><nonat>0</nonat>'))),
+            [['opt3', 'opt3'], [], false, []]],
+        ['a childless legacy rule => skipped, as core skips it', fn () => $natted($natXml('hybrid', '<rule/>')), [[], [], false, [$none4]]],
+        ['core\'s automatic rules on the interface, mode automatic => IPv4 covered, shown as automatic; IPv6 not',
+            fn () => $natted($natXml('automatic'), [], $lan, true), [['automatic'], [], false, [$none6]]],
+        ['the automatic rules, mode hybrid, beside a Source NAT rule => both', fn () => $natted($natXml('hybrid'), [$sourceNat()], $lan),
+            [['opt3', 'automatic'], [], false, []]],
+        ['a list of automatic rules left from before the mode became advanced => not counted',
+            fn () => $natted($natXml('advanced'), [], $lan), [[], [], false, [$none4]]],
+        ['automatic rules on the WAN alone, though the tunnel has a saved IPv4 gateway with an address => nothing covers',
+            fn () => $natted($natXml('automatic'), [], ['pf' => ['wan' => ['lan' => 'LAN networks']]]), [[], [], false, [$none4]]],
+        ['automatic rules cover IPv4 and a Source NAT rule for IPv6 is not loaded => IPv6 says so',
+            fn () => $natted($natXml('automatic'), [$sourceNat(['ipprotocol' => 'inet6'])], $lan, true),
+            [['automatic'], [], false, [$notLoaded('Automatic')]]],
+        ['rules of both families that are not loaded => said once',
+            fn () => $natted($natXml('automatic'), [$sourceNat(), $sourceNat(['ipprotocol' => 'inet6'])], null, true),
+            [[], [], true, [$notLoaded('Automatic')]]],
+    ];
+    foreach ($natCases as [$desc, $tunnel, $want]) {
+        $got = null;
+        $ok = $safely(function () use ($tunnel, $natOf, $want, &$got): bool {
+            $got = $natOf($tunnel());
+            return $got === $want;
+        });
+        wgct_check($n, "nat: {$desc}", $ok);
+        if (!$ok) {
+            echo '       ', json_encode($got, JSON_UNESCAPED_SLASHES), "\n";
+        }
+    }
+    wgct_check($n, 'nat: an automatic list that is null, a string, or holds no usable pf entry => no automatic rows and no error',
+        $safely(function () use ($natXml): bool {
+            foreach ([null, '', 'Execute error', 7, [], ['other' => ['opt11' => ['lan' => 'x']]], ['pf' => null], ['pf' => 'x'], ['pf' => []],
+                ['pf' => ['opt11' => 'x', 'opt12' => []]]] as $automatic) {
+                if (wgct_nat_rows($natXml('automatic'), [], $automatic) !== ['mode' => 'automatic', 'rows' => []]) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    wgct_check($n, 'nat: the rows carry where they come from, and the loaded ones of each mode',
+        $safely(fn (): bool => wgct_nat_rows($natXml('hybrid', $legacy()), [$sourceNat(['interface' => 'opt11,opt12'])], $lan) === [
+            'mode' => 'hybrid', 'rows' => [
+                ['interface' => 'opt11,opt12', 'ipprotocol' => 'inet', 'source' => 'opt3', 'loaded' => true, 'origin' => 'source_nat'],
+                ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => 'opt3', 'loaded' => true, 'origin' => 'legacy'],
+                ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic'],
+            ]]));
+    /* the families a tunnel carries: by a tunnel address or a gateway on its interface */
+    $carried = function (array $addresses, array $gateways, array $snat) use ($base, $gw): array {
+        $c = $base();
+        unset($c['gateways']['tun_a'], $c['gateways']['tun_a-ipv6']);
+        $c['gateways'] += array_map(fn (string $family): array => $gw(['interface' => 'opt11', 'ipprotocol' => $family]), $gateways);
+        $c['instances']['i-a']['tunneladdress'] = $addresses;
+        $c['snat'] = $snat;
+        $t = wgct_derive($c, ['i-a'])['tunnels'][0];
+        return [wgct_tunnel_families($c, $t), wgct_nat_uncovered($c, $t),
+            in_array('nat-missing', array_column($t['findings'], 'code'), true)];
+    };
+    $row4 = ['interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => 'opt3', 'loaded' => true, 'origin' => 'source_nat'];
+    wgct_check($n, 'nat: a tunnel address alone, no gateway and no NAT => IPv4 carried and uncovered, without the finding',
+        $safely(fn (): bool => $carried(['192.0.2.2/32'], [], []) === [['inet'], ['inet'], false]));
+    wgct_check($n, 'nat: a family is carried by its gateway alone too, and by several of one family',
+        $safely(fn (): bool => $carried([], ['g4' => 'inet'], []) === [['inet'], ['inet'], true]
+            && $carried([], ['g4' => 'inet', 'g4b' => 'inet'], []) === [['inet'], ['inet'], false]
+            && $carried(['192.0.2.2/32'], ['g6' => 'inet6'], [$row4]) === [['inet', 'inet6'], ['inet6'], true]));
+    wgct_check($n, 'nat: covered families are not listed; a rule that is not loaded covers none; a tunnel with neither address nor gateway carries none',
+        $safely(fn (): bool => $carried(['192.0.2.2/32'], [], [$row4]) === [['inet'], [], false]
+            && $carried(['192.0.2.2/32'], [], [['loaded' => false] + $row4]) === [['inet'], ['inet'], false]
+            && $carried(['x:y/64'], [], []) === [[], [], false]));
+    $fail += $n['fail'];
+    $total += $n['total'];
 
     /* what a request may name: a uuid, and a gateway name no command line reads as an option */
     $r = ['fail' => 0, 'total' => 0];

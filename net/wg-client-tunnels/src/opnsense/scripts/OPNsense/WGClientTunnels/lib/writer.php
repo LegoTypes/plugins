@@ -108,11 +108,13 @@ function wgct_wireguard_enabled(): bool {
 /**
  * Everything the planners read. Call under Config::lock() in a writer.
  *
+ * @param mixed $automatic core's automatic outbound NAT rules (see wgct_core_snapshot()), read before the lock
+ *                         (wgct_automatic_nat_read()) for a plan that judges the outbound NAT of a tunnel that exists
  * @return array the action snapshot
  */
-function wgct_action_snapshot(): array {
+function wgct_action_snapshot(mixed $automatic = null): array {
     $engine = new \OPNsense\WGClientTunnels\Engine();
-    $core = wgct_core_snapshot();
+    $core = wgct_core_snapshot($automatic);
     $ports = [];
     $instancePubkeys = [];
     foreach ((new \OPNsense\Wireguard\Server())->servers->server->iterateItems() as $uuid => $server) {
@@ -480,8 +482,10 @@ function wgct_rebind_commit(string $uuid, string $wan, string $staleUuid, bool $
  * @return array wgct_result()
  */
 function wgct_adopt_commit(string $uuid, bool $dry): array {
-    return wgct_action_commit(function () use ($uuid, $dry): array {
-        $plan = wgct_plan_adopt(wgct_action_snapshot(), $uuid);
+    /* read before the lock: the preview names the findings the tunnel will have, outbound NAT among them */
+    $automatic = wgct_automatic_nat_read();
+    return wgct_action_commit(function () use ($uuid, $dry, $automatic): array {
+        $plan = wgct_plan_adopt(wgct_action_snapshot($automatic), $uuid);
         if ($plan['errors'] !== []) {
             return ['save' => false, 'result' => wgct_result(['errors' => $plan['errors'], 'dry' => $dry, 'uuid' => $uuid])];
         }
@@ -682,15 +686,20 @@ function wgct_sentinel_commit(bool $dry): array {
  *
  * @param array  $raw  the API form's edit.* or the CLI's JSON
  * @param string $uuid the managed instance
- * @return array{errors: array<string, string>, req: array, swap: ?array{public: array, own_pubkey: string}, secret: array{privkey: string, psk: string}, notes: list<string>, own_addresses: array{ifconfig: array<mixed>, prefix_files: list<string>}|null}
+ * @return array{errors: array<string, string>, req: array, swap: ?array{public: array, own_pubkey: string}, secret: array{privkey: string, psk: string}, notes: list<string>, own_addresses: array{ifconfig: array<mixed>, prefix_files: list<string>}|null, automatic_nat: mixed}
  */
 function wgct_edit_prepare(#[\SensitiveParameter] array $raw, string $uuid): array {
     $in = wgct_edit_request($raw, $uuid);
-    $prep = ['errors' => $in['errors'], 'req' => $in['req'], 'swap' => null, 'secret' => ['privkey' => '', 'psk' => ''], 'notes' => [], 'own_addresses' => null];
+    $prep = ['errors' => $in['errors'], 'req' => $in['req'], 'swap' => null, 'secret' => ['privkey' => '', 'psk' => ''], 'notes' => [], 'own_addresses' => null,
+        'automatic_nat' => null];
     /* the firewall's own addresses, only when there may be something to check: a new IPv6 monitor, or IPv6 requested
      * on (whether that turns IPv6 on needs the snapshot, which prepare does not take; the planner checks only then) */
     if ($prep['errors'] === [] && ($prep['req']['monitor6'] !== null || $prep['req']['ipv6'] === true)) {
         $prep['own_addresses'] = wgct_own_addresses_read();
+    }
+    /* core's automatic outbound NAT rules, which are IPv4: only a change of the IPv4 sources asks what is left without them */
+    if ($prep['errors'] === [] && $prep['req']['nat']['inet'] !== null) {
+        $prep['automatic_nat'] = wgct_automatic_nat_read();
     }
     if (trim($in['text']) === '') {
         return $prep;
@@ -878,7 +887,7 @@ function wgct_edit_replayed(array $plan): array {
  * @return array wgct_plan_edit()
  */
 function wgct_edit_plan_current(#[\SensitiveParameter] array $prep): array {
-    $snap = wgct_snapshot_own_networks(wgct_action_snapshot(), $prep['own_addresses']);
+    $snap = wgct_snapshot_own_networks(wgct_action_snapshot($prep['automatic_nat']), $prep['own_addresses']);
     $pending = wgct_apply_pending_record($prep['req']['uuid'])['mode'] ?? null;
     return wgct_plan_edit($snap, wgct_refs_snapshot($snap['core']['groups']), $prep['req'], wgct_edit_swap_state($snap, $prep), $pending);
 }

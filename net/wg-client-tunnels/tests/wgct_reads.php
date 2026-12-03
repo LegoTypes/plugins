@@ -35,6 +35,10 @@
  * Raw-config casts ($root->..., $if->..., array keys) match none of them. A mapped file or function that cannot
  * be found is a failure, so the test cannot pass by looking at nothing.
  *
+ * It also guards who may ask configd: nothing in the filter hook's and freshness's library chain runs a configd action,
+ * and core's automatic outbound NAT rules are asked for only by the functions of READS_AUTOMATIC_NAT, in a writer before
+ * its commit takes the config lock. So neither the health mirror nor the prime asks for them.
+ *
  * Known limits: a foreach whose header is split across lines binds no variable, and the brace counter does not skip
  * braces inside strings or comments.
  *
@@ -49,6 +53,17 @@ const READS_MAP = [
     ['mvc', 'app/controllers/OPNsense/WGClientTunnels/Api/TunnelsController.php', ['choices']],
     ['mvc', 'app/models/OPNsense/WGClientTunnels/Engine.php', ['managedList', 'setManaged', 'ruleChoices', 'setRuleChoice', 'choiceOf', 'holdRows']],
     ['mvc', 'app/models/OPNsense/WGClientTunnels/Migrations/M3_1_0.php', ['run']],
+];
+
+/* the library files the filter hook and freshness load (render.php and what it requires) */
+const READS_HOOK_CHAIN = ['lib/addr.php', 'lib/tunnels.php', 'lib/rules.php', 'lib/render.php'];
+
+/* the functions that may ask for core's automatic outbound NAT rules, none of which holds a lock there */
+const READS_AUTOMATIC_NAT = [
+    ['scripts', 'lib/view.php', 'wgct_tunnel_view'],
+    ['scripts', 'lib/writer.php', 'wgct_edit_prepare'],
+    ['scripts', 'lib/writer.php', 'wgct_adopt_commit'],
+    ['mvc', 'app/controllers/OPNsense/WGClientTunnels/Api/TunnelsController.php', 'editFormAction'],
 ];
 
 /**
@@ -72,6 +87,15 @@ function reads_body(string $text, string $name): ?array
         }
     }
     return null;
+}
+
+/**
+ * @return string the file's text without its comment lines (each starts with a slash and a star, or with a star), ''
+ *                when it cannot be read
+ */
+function reads_code(string $file): string
+{
+    return is_readable($file) ? (string)preg_replace('~^\s*/?\*.*$~m', '', (string)file_get_contents($file)) : '';
 }
 
 /**
@@ -142,5 +166,45 @@ if ($sites === []) {
 } else {
     $failed++;
 }
+/* who asks configd */
+$asks = [];
+foreach (READS_HOOK_CHAIN as $rel) {
+    $code = reads_code("{$dirs['scripts']}/$rel");
+    if ($code === '' || preg_match('/configdp?(?:Run|Stream)\(|new\s+[\\\\\w]*Backend\b|\bwgct_automatic_nat_read\(/', $code) === 1) {
+        $asks[] = $rel;
+    }
+}
+$total++;
+$failed += $asks === [] ? 0 : 1;
+echo $asks === [] ? '[PASS]' : '[FAIL]', ' reads: nothing the filter hook or freshness loads runs a configd action',
+    $asks === [] ? '' : ' (' . implode(', ', $asks) . ')', "\n";
+
+$call = '/(?<!function )\bwgct_automatic_nat_read\(/';
+$allowed = 0;
+$late = [];
+foreach (READS_AUTOMATIC_NAT as [$dir, $rel, $name]) {
+    $body = reads_body(reads_code("{$dirs[$dir]}/$rel"), $name)[1] ?? '';
+    $at = preg_match($call, $body, $m, PREG_OFFSET_CAPTURE) === 1 ? $m[0][1] : null;
+    $commit = strpos($body, 'wgct_action_commit(');
+    if ($at === null || ($commit !== false && $commit < $at)) {
+        $late[] = $name;
+    }
+    $allowed += (int)preg_match_all($call, $body);
+}
+$calls = 0;
+foreach ([$dirs['scripts'], "{$dirs['mvc']}/app/controllers/OPNsense/WGClientTunnels",
+    "{$dirs['mvc']}/app/models/OPNsense/WGClientTunnels"] as $dir) {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if ($file->getExtension() === 'php') {
+            $calls += (int)preg_match_all($call, reads_code($file->getPathname()));
+        }
+    }
+}
+$total++;
+$ok = $late === [] && $calls === $allowed;
+$failed += $ok ? 0 : 1;
+echo $ok ? '[PASS]' : '[FAIL]', ' reads: core\'s automatic outbound NAT rules are asked for only where no lock is held',
+    $ok ? '' : " ($calls calls, $allowed of them allowed; missing or after the commit: " . implode(', ', $late) . ')', "\n";
+
 printf("reads: %d/%d passed\n", $total - $failed, $total);
 exit($failed === 0 ? 0 : 1);
