@@ -133,14 +133,23 @@ wf_register_suite('contract', function (): int {
         . "    \$cache_data = serialize(\$mode);\n";
     $wInc = "killbypid('/var/run/gateway_watcher.pid', 'HUP');\n'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,\n";
     wf_check($t, '(w2) watcher contract: core as pinned has no drift; each line gone, or a file unreadable, is named',
-        wf_contract_watcher($wScript, $wInc) === []
-        && wf_contract_watcher(str_replace('SIGHUP', 'SIGUSR1', $wScript), $wInc) === ['gateway_watcher.php no longer re-reads the configuration on SIGHUP']
-        && wf_contract_watcher(str_replace('forceReload', 'reload', $wScript), $wInc) === ['gateway_watcher.php no longer re-reads the configuration on SIGHUP']
-        && wf_contract_watcher($wScript, str_replace("'HUP'", "'TERM'", $wInc)) === ['dpinger.inc no longer signals the gateway watcher with HUP by /var/run/gateway_watcher.pid']
-        && wf_contract_watcher($wScript, str_replace('force_down', 'forced', $wInc)) === ['dpinger.inc no longer reads force_down from the configuration at each status read']
-        && wf_contract_watcher(str_replace('serialize($mode)', 'json_encode($mode)', $wScript), $wInc)
+        wf_contract_watcher($wScript, $wInc, null) === []
+        && wf_contract_watcher(str_replace('SIGHUP', 'SIGUSR1', $wScript), $wInc, null) === ['gateway_watcher.php no longer re-reads the configuration on SIGHUP']
+        && wf_contract_watcher(str_replace('forceReload', 'reload', $wScript), $wInc, null) === ['gateway_watcher.php no longer re-reads the configuration on SIGHUP']
+        && wf_contract_watcher($wScript, str_replace("'HUP'", "'TERM'", $wInc), null) === ['dpinger.inc no longer signals the gateway watcher with HUP by /var/run/gateway_watcher.pid']
+        && wf_contract_watcher($wScript, str_replace('force_down', 'forced', $wInc), null) === ['dpinger.inc no longer reads force_down from the configuration at each status read']
+        && wf_contract_watcher(str_replace('serialize($mode)', 'json_encode($mode)', $wScript), $wInc, null)
             === ['gateway_watcher.php no longer records each gateway\'s status as it reads it']
-        && wf_contract_watcher(null, null) === ['gateway_watcher.php unreadable', 'dpinger.inc unreadable']);
+        && wf_contract_watcher(null, null, null) === ['gateway_watcher.php unreadable', 'dpinger.inc unreadable']);
+    $line = "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,";
+    $wInc27 = "killbypid('/var/run/gateway_watcher.pid', 'HUP');\nreturn (new OPNsense\\System\\StaticRoute())->getMonitorStatus();\n";
+    wf_check($t, '(w2b) the watcher contract holds on a core whose status code is in StaticRoute.php, and names that file\'s drift',
+        wf_contract_watcher($wScript, $wInc, null) === []
+        && wf_contract_watcher($wScript, $wInc27, $line) === []
+        && wf_contract_watcher($wScript, $wInc27, 'x') === ['StaticRoute.php no longer reads force_down from the configuration at each status read']
+        && wf_contract_watcher($wScript, $wInc27, null) === ['StaticRoute.php unreadable']
+        && wf_contract_watcher($wScript, "killbypid('/var/run/gateway_watcher.pid', 'HUP');\n", $line)
+            === ['dpinger.inc no longer reads force_down from the configuration at each status read']);
     $w = wf_contract_log(['judging' => [], 'command' => [], 'tailscale' => [], 'removal' => [], 'names' => [],
         'watcher' => ['dpinger.inc unreadable']], '');
     wf_check($t, '(w3) log: a watcher-only drift is logged once, saying every hold and release restarts the monitors',

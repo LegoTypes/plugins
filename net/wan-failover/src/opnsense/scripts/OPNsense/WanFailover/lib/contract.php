@@ -134,15 +134,18 @@ function wf_contract_routes_fallback(array $removal): bool
  * What a hold or release relies on to bring core in step without restarting a monitor (wf_force_down_resync()):
  * core's gateway watcher re-reads the configuration on SIGHUP and records each gateway's status as it then reads
  * it, core itself signals it so by its pid file, and core reads force_down from the configuration whenever it reads
- * a gateway's status. A drift here blocks nothing: the apply then runs core's full routing reconfigure, which
+ * a gateway's status: in dpinger.inc itself up to 26.7, in StaticRoute.php, which dpinger.inc asks, from 27.1. A
+ * drift here blocks nothing: the apply then runs core's full routing reconfigure, which
  * restarts every monitor.
  *
  * @param ?string $watcherScript core's gateway_watcher.php (WF_CORE_WATCHER_SCRIPT), null when unreadable
  * @param ?string $dpingerInc core's dpinger.inc (WF_CORE_DPINGER_INC), null when unreadable
+ * @param ?string $staticRoute core's StaticRoute.php (WF_CORE_STATIC_ROUTE), null when unreadable or not there
  * @return list<string>
  */
-function wf_contract_watcher(?string $watcherScript, ?string $dpingerInc): array
+function wf_contract_watcher(?string $watcherScript, ?string $dpingerInc, ?string $staticRoute): array
 {
+    $statusLine = "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,";
     $p = [];
     if ($watcherScript === null) {
         $p[] = 'gateway_watcher.php unreadable';
@@ -162,8 +165,14 @@ function wf_contract_watcher(?string $watcherScript, ?string $dpingerInc): array
         if (!str_contains($dpingerInc, "killbypid('/var/run/gateway_watcher.pid', 'HUP');")) {
             $p[] = 'dpinger.inc no longer signals the gateway watcher with HUP by /var/run/gateway_watcher.pid';
         }
-        if (!str_contains($dpingerInc, "'status' => !empty(\$gwitem['force_down']) ? 'force_down' : \$gwstatus,")) {
-            $p[] = 'dpinger.inc no longer reads force_down from the configuration at each status read';
+        if (!str_contains($dpingerInc, $statusLine)) {
+            if (!str_contains($dpingerInc, 'return (new OPNsense\System\StaticRoute())->getMonitorStatus();')) {
+                $p[] = 'dpinger.inc no longer reads force_down from the configuration at each status read';
+            } elseif ($staticRoute === null) {
+                $p[] = 'StaticRoute.php unreadable';
+            } elseif (!str_contains($staticRoute, $statusLine)) {
+                $p[] = 'StaticRoute.php no longer reads force_down from the configuration at each status read';
+            }
         }
     }
     return $p;
