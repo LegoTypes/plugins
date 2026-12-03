@@ -104,6 +104,15 @@ const WGCT_FINDINGS = [
  */
 const WGCT_PIN_PRIORITY = 99999;
 
+/*
+ * The priority of the MSS clamp's match rules: before core's first rule (priority 1). A match rule decides nothing, but
+ * it only applies to a packet that reaches it, and a quick rule before it would end the evaluation first.
+ */
+const WGCT_CLAMP_PRIORITY = 0;
+
+/* the largest max-mss pf takes: one above it would fail the load of core's whole ruleset */
+const WGCT_MAX_MSS = 65535;
+
 /* the pf anchor name for the MSS clamp lines */
 const WGCT_MSS_ANCHOR = 'wgclienttunnels_mss';
 
@@ -441,10 +450,10 @@ function wgct_core_tunnel_snapshot(): array {
 }
 
 /**
- * What the pins and MSS lines read: the tunnels' part (wgct_core_read(false)) with the routes read raw
+ * What the pins and the MSS clamp read: the tunnels' part (wgct_core_read(false)) with the routes read raw
  * (wgct_core_read_routes()). The filter hook and freshness derive from it, so neither waits on configd: core's Routes
  * model asks it while it loads. Outbound NAT, gateway groups, aliases, DNS servers and forwarders stay empty; derived
- * from it, a tunnel's pins and MSS lines are as from the whole snapshot.
+ * from it, a tunnel's pins and MSS clamp are as from the whole snapshot.
  *
  * @param (callable(): array)|null $tunnelRead the tunnels' part as read, before wgct_snapshot_validate(); default
  *                                             wgct_core_read(false)
@@ -912,7 +921,7 @@ function wgct_peer_pins(array $core, array $peers, array $ctx): array {
 function wgct_derive_one(array $core, $uuid, array $ctx) {
     $t = [
         'uuid' => $uuid, 'name' => '', 'enabled' => false, 'device' => '', 'interface' => null,
-        'interface_descr' => '', 'endpoint' => '', 'endpoint_ip' => null, 'endpoint_family' => null, 'bound_wan' => null, 'wan_interface' => null,
+        'interface_enabled' => false, 'interface_descr' => '', 'endpoint' => '', 'endpoint_ip' => null, 'endpoint_family' => null, 'bound_wan' => null, 'wan_interface' => null,
         'mtu' => WGCT_DEFAULT_MTU, 'mss' => '',
         'gw4' => null, 'monitor' => '', 'monitor6' => '', 'monitor6_mode' => null, 'gw6' => null, 'ipv6_address' => null, 'ipv6_next_hop' => null,
         'nat' => ['inet' => [], 'inet6' => []], 'groups' => [], 'findings' => [], 'enforceable' => false,
@@ -972,6 +981,7 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
     }
     $t['interface'] = $opt;
     $if = $core['interfaces'][$opt];
+    $t['interface_enabled'] = $if['enable'];
     $t['interface_descr'] = $if['descr'];
     /* core maps only enabled interfaces for the filter (filter.lib.inc), so a
      * rule on a disabled one is rendered commented out: its pins could never
@@ -1329,15 +1339,16 @@ function wgct_pin_rules(array $pinSet) {
 }
 
 /**
- * Whether a tunnel's device gets the MSS clamp: an enabled instance whose
- * valid wgN device has an interface assignment, which gives its MTU, whatever its findings. The clamp is not a
- * pin, so a tunnel with no binding route gets it too. Pure.
+ * Whether a tunnel gets the MSS clamp: an enabled instance whose valid wgN device has an enabled interface
+ * assignment, which gives its MTU, whatever its findings. Core comments out a rule on a disabled interface, so a clamp
+ * there would be wanted but never be in pf. The clamp is not a pin, so a tunnel with no binding route gets it
+ * too. Pure.
  *
  * @param array $t derived record
  * @return bool
  */
 function wgct_mss_applies(array $t): bool {
-    return $t['enabled'] && $t['interface'] !== null && wgct_valid_wg_device($t['device']);
+    return $t['enabled'] && $t['interface'] !== null && $t['interface_enabled'] && wgct_valid_wg_device($t['device']);
 }
 
 /**
@@ -1374,12 +1385,10 @@ function wgct_mss_lines(array $derived, $mssClamp) {
 }
 
 /**
- * The MSS clamp values shown in the GUI/CLI for one tunnel, mirroring
- * wgct_mss_lines()'s limits exactly: v4 only when the MTU is at least 576,
- * v6 only when the tunnel has an IPv6 address and the MTU is at least 1280.
- * Null altogether -- not an array of two nulls -- when the clamp switch is
- * off or wgct_mss_applies() is false, since nothing would be rendered for
- * it either way.
+ * One tunnel's MSS clamp, as rendered and as shown in the GUI/CLI: the MTU less the IP and TCP headers. IPv4 only when
+ * the MTU is at least 576, IPv6 only when the tunnel has an IPv6 address and the MTU is at least 1280 (a smaller one
+ * is mtu-too-small), and neither above WGCT_MAX_MSS. Null altogether -- not an array of two nulls -- when the clamp
+ * switch is off or wgct_mss_applies() is false. Pure.
  *
  * @param array $t        derived tunnel record
  * @param bool  $mssClamp the mss_clamp switch
@@ -1389,10 +1398,67 @@ function wgct_clamp_for(array $t, bool $mssClamp): ?array {
     if (!$mssClamp || !wgct_mss_applies($t)) {
         return null;
     }
+    $mtu = (int)$t['mtu'];
     return [
-        'v4' => $t['mtu'] >= 576 ? $t['mtu'] - 40 : null,
-        'v6' => ($t['ipv6_address'] !== null && $t['mtu'] >= 1280) ? $t['mtu'] - 60 : null,
+        'v4' => $mtu >= 576 && $mtu - 40 <= WGCT_MAX_MSS ? $mtu - 40 : null,
+        'v6' => $t['ipv6_address'] !== null && $mtu >= 1280 && $mtu - 60 <= WGCT_MAX_MSS ? $mtu - 60 : null,
     ];
+}
+
+/**
+ * The MSS clamps to render, in a stable order. Pure.
+ *
+ * @param array $derived  wgct_derive()
+ * @param bool  $mssClamp the mss_clamp switch
+ * @return list<array{interface: string, family: string, max_mss: int}> sorted by interface, then family
+ */
+function wgct_mss_set(array $derived, bool $mssClamp): array {
+    $set = [];
+    foreach ($derived['tunnels'] as $t) {
+        $clamp = wgct_clamp_for($t, $mssClamp);
+        if ($clamp === null || !wgct_valid_interface_key($t['interface'])) {
+            continue;
+        }
+        foreach (['inet' => $clamp['v4'], 'inet6' => $clamp['v6']] as $family => $mss) {
+            if ($mss !== null) {
+                $set[] = ['interface' => $t['interface'], 'family' => $family, 'max_mss' => $mss];
+            }
+        }
+    }
+    usort($set, fn (array $a, array $b): int => [$a['interface'], $a['family']] <=> [$b['interface'], $b['family']]);
+    return $set;
+}
+
+/**
+ * registerFilterRule() confs for an MSS set: a match rule per family and interface, in both directions, because the
+ * segment size a LAN host uses is set by the SYN-ACK arriving inbound on the tunnel. The label names the value too, so
+ * pf still holding an older clamp reads as missing to freshness. Pure.
+ *
+ * @param list<array{interface: string, family: string, max_mss: int}> $mssSet wgct_mss_set()
+ * @return list<array> rule confs
+ */
+function wgct_clamp_rules(array $mssSet): array {
+    $rules = [];
+    foreach ($mssSet as $m) {
+        $rules[] = [
+            'type' => 'match', 'direction' => 'any', 'quick' => false, 'interface' => $m['interface'],
+            'ipprotocol' => $m['family'], 'protocol' => 'tcp', 'scrub' => 'max-mss ' . $m['max_mss'],
+            'label' => md5("wgct-mss-{$m['interface']}-{$m['family']}-{$m['max_mss']}"),
+            'descr' => "WireGuard Upstream Tunnels: lowers the TCP MSS on this tunnel to {$m['max_mss']}; it allows and blocks nothing",
+        ];
+    }
+    return $rules;
+}
+
+/**
+ * Every rule the plugin registers with core: the MSS clamp's, then the pins'. Pure.
+ *
+ * @param array $pinSet wgct_pin_set()
+ * @param list<array{interface: string, family: string, max_mss: int}> $mssSet wgct_mss_set()
+ * @return list<array> rule confs
+ */
+function wgct_rules(array $pinSet, array $mssSet): array {
+    return array_merge(wgct_clamp_rules($mssSet), wgct_pin_rules($pinSet));
 }
 
 /**
@@ -1763,20 +1829,46 @@ function wgct_tunnels_selftest() {
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: filter rule confs for the WAN pin and the inner-source block\n", $ok ? 'PASS' : 'FAIL');
 
-    $ok = wgct_mss_lines($d, true) === [
-        'match on wg1 inet proto tcp all scrub (max-mss 1336)',
-        'match on wg1 inet6 proto tcp all scrub (max-mss 1316)',
+    $ok = wgct_mss_set($d, true) === [
+        ['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336],
+        ['interface' => 'opt11', 'family' => 'inet6', 'max_mss' => 1316],
     ];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] render: MSS lines both families, both directions\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] render: the MSS clamp for both families\n", $ok ? 'PASS' : 'FAIL');
+
+    $ok = wgct_clamp_rules([['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336]]) === [[
+        'type' => 'match', 'direction' => 'any', 'quick' => false, 'interface' => 'opt11', 'ipprotocol' => 'inet',
+        'protocol' => 'tcp', 'scrub' => 'max-mss 1336', 'label' => md5('wgct-mss-opt11-inet-1336'),
+        'descr' => 'WireGuard Upstream Tunnels: lowers the TCP MSS on this tunnel to 1336; it allows and blocks nothing',
+    ]] && wgct_clamp_rules([]) === [];
+    $fail += $ok ? 0 : 1; $total++;
+    printf("[%s] render: the filter rule conf of a clamp, its label naming the interface, the family and the value\n", $ok ? 'PASS' : 'FAIL');
+
+    $set = wgct_mss_set($d, true);
+    $pinSet = wgct_pin_set($d, true, true);
+    $ok = wgct_rules($pinSet, $set) === array_merge(wgct_clamp_rules($set), wgct_pin_rules($pinSet))
+        && count(wgct_rules($pinSet, $set)) === 4;
+    $fail += $ok ? 0 : 1; $total++;
+    printf("[%s] render: every rule the plugin registers is the clamp's, then the pins'\n", $ok ? 'PASS' : 'FAIL');
+
+    /* a restored configuration can hold any MTU, and a max-mss above 65535 would fail core's whole ruleset load */
+    $c = $base();
+    $c['interfaces']['opt11']['mtu'] = '70000';
+    $high = wgct_derive($c, ['i-a']);
+    $c['interfaces']['opt11']['mtu'] = '65575';
+    $edge = wgct_mss_set(wgct_derive($c, ['i-a']), true);
+    $ok = wgct_mss_set($high, true) === [] && wgct_clamp_for($high['tunnels'][0], true) === ['v4' => null, 'v6' => null]
+        && array_column($edge, 'max_mss') === [65535, 65515];
+    $fail += $ok ? 0 : 1; $total++;
+    printf("[%s] render: an MTU of 70000 gives no clamp; at 65575 the IPv4 value is 65535\n", $ok ? 'PASS' : 'FAIL');
 
     $c = $base();
     $c['instances']['i-a']['tunneladdress'] = ['192.0.2.2/32'];
     unset($c['gateways']['tun_a-ipv6']);
-    $ok = wgct_mss_lines(wgct_derive($c, ['i-a']), true) === ['match on wg1 inet proto tcp all scrub (max-mss 1336)']
-        && wgct_mss_lines($d, false) === [];
+    $ok = wgct_mss_set(wgct_derive($c, ['i-a']), true) === [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336]]
+        && wgct_mss_set($d, false) === [];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] render: IPv4-only tunnel => one line; clamp off => none\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] render: IPv4-only tunnel => one clamp; clamp off => none\n", $ok ? 'PASS' : 'FAIL');
 
     /* a disabled WAN gateway (but its interface still up) is not "unresolvable": wan_interface stays set */
     $c = $base();
@@ -1837,26 +1929,26 @@ function wgct_tunnels_selftest() {
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: two tunnels sharing an endpoint => the endpoint is de-duplicated\n", $ok ? 'PASS' : 'FAIL');
 
-    /* an interface MTU override feeds the MSS lines too */
+    /* an interface MTU override feeds the MSS clamp too */
     $c = $base();
     $c['interfaces']['opt11']['mtu'] = '1300';
-    $ok = wgct_mss_lines(wgct_derive($c, ['i-a']), true) === [
-        'match on wg1 inet proto tcp all scrub (max-mss 1260)',
-        'match on wg1 inet6 proto tcp all scrub (max-mss 1240)',
+    $ok = wgct_mss_set(wgct_derive($c, ['i-a']), true) === [
+        ['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1260],
+        ['interface' => 'opt11', 'family' => 'inet6', 'max_mss' => 1240],
     ];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] render: mtu-override MTU feeds the MSS lines\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] render: mtu-override MTU feeds the MSS clamp\n", $ok ? 'PASS' : 'FAIL');
 
-    /* MTU below the IPv4 minimum => no MSS lines at all, mtu-too-small raised */
+    /* MTU below the IPv4 minimum => no MSS clamp at all, mtu-too-small raised */
     $c = $base();
     $c['instances']['i-a']['mtu'] = '500';
     $d5 = wgct_derive($c, ['i-a']);
     $t5 = $d5['tunnels'][0];
     $codes5 = array_map(function ($f) { return $f['code']; }, $t5['findings']);
     $ok = in_array('mtu-too-small', $codes5, true) && $t5['enforceable'] === true
-        && wgct_mss_lines($d5, true) === [];
+        && wgct_mss_set($d5, true) === [];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] render: MTU below the IPv4 minimum => no MSS lines, mtu-too-small raised\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] render: MTU below the IPv4 minimum => no MSS clamp, mtu-too-small raised\n", $ok ? 'PASS' : 'FAIL');
 
     /* MTU below the IPv6 minimum but above the IPv4 one, with an IPv6 address => only the IPv4 line, mtu-too-small raised */
     $c = $base();
@@ -1865,11 +1957,11 @@ function wgct_tunnels_selftest() {
     $t6 = $d6['tunnels'][0];
     $codes6 = array_map(function ($f) { return $f['code']; }, $t6['findings']);
     $ok = in_array('mtu-too-small', $codes6, true)
-        && wgct_mss_lines($d6, true) === ['match on wg1 inet proto tcp all scrub (max-mss 960)'];
+        && wgct_mss_set($d6, true) === [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 960]];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] render: MTU below the IPv6 minimum, IPv6 address present => only the IPv4 MSS line, mtu-too-small raised\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] render: MTU below the IPv6 minimum, IPv6 address present => only the IPv4 clamp, mtu-too-small raised\n", $ok ? 'PASS' : 'FAIL');
 
-    /* wgct_clamp_for: the per-tunnel clamp shown in the GUI/CLI, mirroring wgct_mss_lines() */
+    /* wgct_clamp_for: the per-tunnel clamp shown in the GUI/CLI, which wgct_mss_set() renders */
     $ok = wgct_clamp_for($d['tunnels'][0], true) === ['v4' => 1336, 'v6' => 1316];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] clamp_for: healthy tunnel, clamp on => v4 and v6 clamps\n", $ok ? 'PASS' : 'FAIL');
@@ -2027,10 +2119,10 @@ function wgct_tunnels_selftest() {
     $d = wgct_derive($c, ['i-a']);
     $ok = $c['instances']['i-a']['instance'] === '' && $d['tunnels'][0]['device'] === '' && $findingFor($c, 'instance number')
         && !wgct_derive($c, ['i-a'])['tunnels'][0]['enforceable']
-        && wgct_mss_lines($d, true) === [] && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []]
+        && wgct_mss_set($d, true) === [] && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []]
         && wgct_route_lines($d, true, true) === ['state|on'];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] values: instance \"1\\nblock all\" => device '', finding, no MSS line, no pin, no route line\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] values: instance \"1\\nblock all\" => device '', finding, no MSS clamp, no pin, no route line\n", $ok ? 'PASS' : 'FAIL');
     $raw = $base();
     $raw['instances']['i-a']['instance'] = '';
     $c = $invalidOf($raw);
@@ -2122,10 +2214,10 @@ function wgct_tunnels_selftest() {
     $d = wgct_derive($invalidOf($base()), ['i-a']);
     $d['tunnels'][0]['device'] = "wg1\nblock all";
     $d['tunnels'][0]['interface'] = 'opt11;';
-    $ok = wgct_mss_lines($d, true) === [] && wgct_route_lines($d, true, true) === ['state|on']
+    $ok = wgct_mss_set($d, true) === [] && wgct_route_lines($d, true, true) === ['state|on']
         && wgct_pin_set($d, true, true)['inner'] === [];
     $fail += $ok ? 0 : 1; $total++;
-    printf("[%s] values: a hostile device or interface key on a derived record => no MSS line, route line or inner pin\n", $ok ? 'PASS' : 'FAIL');
+    printf("[%s] values: a hostile device or interface key on a derived record => no MSS clamp, route line or inner pin\n", $ok ? 'PASS' : 'FAIL');
     $d = wgct_derive($invalidOf($base()), ['i-a']);
     $d['tunnels'][0]['gw4'] = 'tun a';
     $e = wgct_derive($invalidOf($base()), ['i-a']);
@@ -2141,8 +2233,8 @@ function wgct_tunnels_selftest() {
     $d = wgct_derive($invalidOf($base()), ['i-a']);
     $d['tunnels'][0]['mtu'] = '1376 -x';
     $d['tunnels'][0]['pins']['wan'][0][1] = 'opt1;';
-    $ok = wgct_mss_lines($d, true) === ['match on wg1 inet proto tcp all scrub (max-mss 1336)',
-                                        'match on wg1 inet6 proto tcp all scrub (max-mss 1316)']
+    $ok = wgct_mss_set($d, true) === [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336],
+                                        ['interface' => 'opt11', 'family' => 'inet6', 'max_mss' => 1316]]
         && wgct_pin_set($d, true, false)['wan'] === [['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]];
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] values: a non-numeric MTU is cast, and a hostile WAN interface key pins fail-closed\n", $ok ? 'PASS' : 'FAIL');
@@ -2158,7 +2250,7 @@ function wgct_tunnels_selftest() {
             return false;
         }
     };
-    $both = ['match on wg1 inet proto tcp all scrub (max-mss 1336)', 'match on wg1 inet6 proto tcp all scrub (max-mss 1316)'];
+    $both = [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336], ['interface' => 'opt11', 'family' => 'inet6', 'max_mss' => 1316]];
     $pinA = ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']];
     /* a second peer, 198.51.100.11, bound by its own /32 to WAN_B on the wan interface */
     $twoPeers = function (array $c) use ($gw): array {
@@ -2176,16 +2268,17 @@ function wgct_tunnels_selftest() {
                 && $t['pins'] === ['wan' => [['198.51.100.10', 'opt1'], ['198.51.100.11', 'wan']], 'inner' => true]
                 && wgct_pin_set($d, true, true) === ['wan' => [$pinA, ['wan_if' => 'wan', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]],
                                                      'inner' => ['opt11']]
-                && count(wgct_pin_rules(wgct_pin_set($d, true, true))) === 3 && wgct_mss_lines($d, true) === $both;
+                && count(wgct_pin_rules(wgct_pin_set($d, true, true))) === 3 && wgct_mss_set($d, true) === $both;
         }));
-    wgct_check($p, 'pins: (b) interface-disabled => the WAN pin stays, no inner block (core comments it out), the MSS clamp stays',
-        $safely(function () use ($base, $codes, $pinA, $both): bool {
+    wgct_check($p, 'pins: (b) interface-disabled => the WAN pin stays; no inner block and no MSS clamp (core comments both out)',
+        $safely(function () use ($base, $codes, $pinA): bool {
             $c = $base();
             $c['interfaces']['opt11']['enable'] = false;
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['interface-disabled']
                 && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => false]
-                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => []] && wgct_mss_lines($d, true) === $both;
+                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => []] && wgct_mss_set($d, true) === []
+                && wgct_clamp_for($d['tunnels'][0], true) === null;
         }));
     wgct_check($p, 'pins: (c) ambiguous-gateway => the WAN pin, the inner block and the MSS clamp stay',
         $safely(function () use ($base, $gw, $codes, $pinA, $both): bool {
@@ -2193,7 +2286,7 @@ function wgct_tunnels_selftest() {
             $c['gateways']['tun_a_2'] = $gw(['interface' => 'opt11']);
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['ambiguous-gateway'] && $d['tunnels'][0]['enforceable'] === false
-                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => ['opt11']] && wgct_mss_lines($d, true) === $both;
+                && wgct_pin_set($d, true, true) === ['wan' => [$pinA], 'inner' => ['opt11']] && wgct_mss_set($d, true) === $both;
         }));
     wgct_check($p, 'pins: (d) unbound => no pin, with or without a blocking finding; the MSS clamp is not a pin and stays',
         $safely(function () use ($base, $twoPeers, $codes, $both): bool {
@@ -2204,16 +2297,16 @@ function wgct_tunnels_selftest() {
             $c2['routes']['r-b']['enabled'] = false;
             $d2 = wgct_derive($c2, ['i-a']);
             return $codes($d['tunnels'][0]) === ['unbound'] && $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false]
-                && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []] && wgct_mss_lines($d, true) === $both
+                && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []] && wgct_mss_set($d, true) === $both
                 && $codes($d2['tunnels'][0]) === ['not-single-peer'] && wgct_pin_set($d2, true, true) === ['wan' => [], 'inner' => []];
         }));
-    wgct_check($p, 'pins: (e) disabled instance => no pin, no MSS line, even with a blocking finding',
+    wgct_check($p, 'pins: (e) disabled instance => no pin, no MSS clamp, even with a blocking finding',
         $safely(function () use ($base, $twoPeers): bool {
             $c = $twoPeers($base());
             $c['instances']['i-a']['enabled'] = false;
             $d = wgct_derive($c, ['i-a']);
             return $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false]
-                && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []] && wgct_mss_lines($d, true) === [];
+                && wgct_pin_set($d, true, true) === ['wan' => [], 'inner' => []] && wgct_mss_set($d, true) === [];
         }));
     wgct_check($p, 'pins: (f) a binding via a disabled WAN interface or an unsaved gateway => the interface-less block, per peer',
         $safely(function () use ($base, $twoPeers): bool {
@@ -2272,10 +2365,9 @@ function wgct_tunnels_selftest() {
                 && $fixOf($innerOnly, 'interface-disabled') === WGCT_FINDINGS['interface-disabled'][1]
                 && !wgct_pinned($t3, false, true) && wgct_pinned($t3, true, false);
         }));
-    wgct_check($p, 'pins: the view clamp follows the MSS lines: kept for a blocked bound tunnel, none for a disabled instance',
-        $safely(function () use ($base): bool {
-            $c = $base();
-            $c['interfaces']['opt11']['enable'] = false;
+    wgct_check($p, 'pins: the view clamp follows the rendered one: kept for a blocked bound tunnel, none for a disabled instance',
+        $safely(function () use ($base, $twoPeers): bool {
+            $c = $twoPeers($base());
             $c2 = $base();
             $c2['instances']['i-a']['enabled'] = false;
             return wgct_clamp_for(wgct_derive($c, ['i-a'])['tunnels'][0], true) === ['v4' => 1336, 'v6' => 1316]
@@ -2450,7 +2542,7 @@ function wgct_tunnels_selftest() {
         }
         return $xml;
     };
-    wgct_check($p, 'render: the render snapshot derives the same pins and MSS lines as the full snapshot',
+    wgct_check($p, 'render: the render snapshot derives the same pins and MSS clamp as the full snapshot',
         $safely(function () use ($fixtures, $tunnelPart, $routesOf): bool {
             $pinned = 0;
             foreach ($fixtures as $desc => [$c, $managed]) {
@@ -2462,7 +2554,7 @@ function wgct_tunnels_selftest() {
                 $snapshot = wgct_core_render_snapshot(fn (): array => $tunnelPart($c), $routesOf($c['routes']));
                 $render = wgct_derive($snapshot, $managed);
                 if (wgct_pin_set($render, true, true) !== wgct_pin_set($full, true, true)
-                    || wgct_mss_lines($render, true) !== wgct_mss_lines($full, true)) {
+                    || wgct_mss_set($render, true) !== wgct_mss_set($full, true)) {
                     printf("       differs: %s\n", $desc);
                     return false;
                 }

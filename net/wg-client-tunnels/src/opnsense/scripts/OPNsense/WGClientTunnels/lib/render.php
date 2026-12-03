@@ -1255,6 +1255,12 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] render_firewall: pins sit in core's early automatic band (sort_order digit %s), after its own early rules\n", $ok ? 'PASS' : 'FAIL', $band);
 
+    /* the clamp is a match rule without quick, so it must stand before every quick rule: core's lowest priority is 1 */
+    $ok = WGCT_CLAMP_PRIORITY === 0 && substr(sprintf('%06d', WGCT_CLAMP_PRIORITY), 0, 1) === '0';
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] render_firewall: the clamp sits before core's first rule, in the same band as the pins\n", $ok ? 'PASS' : 'FAIL');
+
     /* case 2: $wanted throws => anchor is kept (registered before $wanted()
      * runs), no rules, failed with the message */
     $fw = $makeFw();
