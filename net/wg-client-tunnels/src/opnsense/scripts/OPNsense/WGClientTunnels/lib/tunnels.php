@@ -764,7 +764,8 @@ function wgct_dpinger_defaults(mixed $raw): array {
  *
  * @param array $core    wgct_core_snapshot()
  * @param array $managed WireGuard instance UUIDs the plugin manages, in order
- * @return array ['tunnels' => [record, ...], 'global' => [finding, ...]]
+ * @return array ['tunnels' => [record, ...], 'global' => [finding, ...], 'interfaces' => list<string>], interfaces the
+ *               key of every interface of the configuration
  */
 function wgct_derive(array $core, array $managed) {
     $canon = fn (string $a): string => wgct_canon_ip_zoned($a) ?? $a;
@@ -802,7 +803,7 @@ function wgct_derive(array $core, array $managed) {
     if (!empty($core['invalid'])) {
         $global[] = wgct_finding('core-value-invalid', 'ignored: ' . implode(', ', $core['invalid']));
     }
-    return ['tunnels' => $tunnels, 'global' => $global];
+    return ['tunnels' => $tunnels, 'global' => $global, 'interfaces' => array_map('strval', array_keys($core['interfaces']))];
 }
 
 /**
@@ -915,12 +916,34 @@ function wgct_peer_pins(array $core, array $peers, array $ctx): array {
 }
 
 /**
+ * An instance's peers, and which of them have a WAN pin: a peer without one has no binding route, or a server address
+ * that cannot be pinned, and its handshakes may leave by any WAN. A uuid no peer has any more is left out. Pure.
+ *
+ * @param array        $core  wgct_core_snapshot()
+ * @param list<string> $peers the instance's peer uuids
+ * @param list<array{0: string, 1: string}> $pins wgct_peer_pins() of those, or none where nothing is pinned
+ * @return list<array{endpoint: ?string, pinned: bool}> endpoint is canonical, null when it cannot be pinned
+ *         (wgct_endpoint_ip())
+ */
+function wgct_peer_endpoints(array $core, array $peers, array $pins): array {
+    $pinned = array_column($pins, 0);
+    $endpoints = [];
+    foreach ($peers as $uuid) {
+        if (isset($core['peers'][$uuid])) {
+            $ip = wgct_endpoint_ip($core['peers'][$uuid]['serveraddress']);
+            $endpoints[] = ['endpoint' => $ip, 'pinned' => $ip !== null && in_array($ip, $pinned, true)];
+        }
+    }
+    return $endpoints;
+}
+
+/**
  * One managed tunnel. Pure.
  *
  * @param array  $core wgct_core_snapshot()
  * @param string $uuid WireGuard instance UUID
  * @param array  $ctx  indexes built by wgct_derive()
- * @return array derived record
+ * @return array derived record; its pins are 'wan' (wgct_peer_pins()), 'inner' (bool) and 'peers' (wgct_peer_endpoints())
  */
 function wgct_derive_one(array $core, $uuid, array $ctx) {
     $t = [
@@ -929,7 +952,7 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
         'mtu' => WGCT_DEFAULT_MTU, 'mss' => '',
         'gw4' => null, 'monitor' => '', 'monitor6' => '', 'monitor6_mode' => null, 'gw6' => null, 'ipv6_address' => null, 'ipv6_next_hop' => null,
         'nat' => ['inet' => [], 'inet6' => []], 'groups' => [], 'findings' => [], 'enforceable' => false,
-        'pins' => ['wan' => [], 'inner' => false],
+        'pins' => ['wan' => [], 'inner' => false, 'peers' => []],
     ];
     $inst = $core['instances'][$uuid] ?? null;
     if ($inst === null) {
@@ -975,6 +998,7 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
     if ($t['enabled'] && wgct_valid_wg_device($t['device'])) {
         $t['pins']['wan'] = wgct_peer_pins($core, $inst['peers'], $ctx);
     }
+    $t['pins']['peers'] = wgct_peer_endpoints($core, $inst['peers'], $t['pins']['wan']);
 
     /* everything else hangs off the interface assignment */
     $opt = $ctx['opt_by_device'][$t['device']] ?? null;
@@ -2506,7 +2530,8 @@ JSON;
             $d = wgct_derive($twoPeers($base()), ['i-a']);
             $t = $d['tunnels'][0];
             return $codes($t) === ['not-single-peer'] && $t['enforceable'] === false
-                && $t['pins'] === ['wan' => [['198.51.100.10', 'opt1'], ['198.51.100.11', 'wan']], 'inner' => true]
+                && $t['pins'] === ['wan' => [['198.51.100.10', 'opt1'], ['198.51.100.11', 'wan']], 'inner' => true, 'peers' => [
+                    ['endpoint' => '198.51.100.10', 'pinned' => true], ['endpoint' => '198.51.100.11', 'pinned' => true]]]
                 && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA, ['wan_if' => 'wan', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]],
                                                      'inner' => ['opt11'], 'log' => []]
                 && count(wgct_pin_rules(wgct_pin_set($d, wgct_selftest_modes(true, true)))) === 3 && wgct_mss_set($d, true) === $both;
@@ -2517,7 +2542,8 @@ JSON;
             $c['interfaces']['opt11']['enable'] = false;
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['interface-disabled']
-                && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => false]
+                && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => false,
+                                                 'peers' => [['endpoint' => '198.51.100.10', 'pinned' => true]]]
                 && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA], 'inner' => [], 'log' => []] && wgct_mss_set($d, true) === []
                 && wgct_clamp_for($d['tunnels'][0], true) === null;
         }));
@@ -2537,7 +2563,8 @@ JSON;
             $c2 = $twoPeers($c);
             $c2['routes']['r-b']['enabled'] = false;
             $d2 = wgct_derive($c2, ['i-a']);
-            return $codes($d['tunnels'][0]) === ['unbound'] && $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false]
+            return $codes($d['tunnels'][0]) === ['unbound']
+                && $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false, 'peers' => [['endpoint' => '198.51.100.10', 'pinned' => false]]]
                 && wgct_pin_set($d, wgct_selftest_modes(true, true)) === WGCT_NO_PINS && wgct_mss_set($d, true) === $both
                 && $codes($d2['tunnels'][0]) === ['not-single-peer'] && wgct_pin_set($d2, wgct_selftest_modes(true, true)) === WGCT_NO_PINS;
         }));
@@ -2546,7 +2573,8 @@ JSON;
             $c = $twoPeers($base());
             $c['instances']['i-a']['enabled'] = false;
             $d = wgct_derive($c, ['i-a']);
-            return $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false]
+            return $d['tunnels'][0]['pins'] === ['wan' => [], 'inner' => false, 'peers' => [
+                    ['endpoint' => '198.51.100.10', 'pinned' => false], ['endpoint' => '198.51.100.11', 'pinned' => false]]]
                 && wgct_pin_set($d, wgct_selftest_modes(true, true)) === WGCT_NO_PINS && wgct_mss_set($d, true) === [];
         }));
     wgct_check($p, 'pins: (f) a binding via a disabled WAN interface or an unsaved gateway => the interface-less block, per peer',
@@ -2574,8 +2602,28 @@ JSON;
             $c['routes']['r-l'] = ['network' => 'fe80::1/128', 'gateway' => 'WAN_A6', 'enabled' => true];
             $d = wgct_derive($c, ['i-a']);
             return $codes($d['tunnels'][0]) === ['not-single-peer']
-                && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => true]
+                && $d['tunnels'][0]['pins'] === ['wan' => [['198.51.100.10', 'opt1']], 'inner' => true, 'peers' => [
+                    ['endpoint' => null, 'pinned' => false], ['endpoint' => null, 'pinned' => false],
+                    ['endpoint' => null, 'pinned' => false], ['endpoint' => '198.51.100.10', 'pinned' => true]]]
                 && wgct_pin_set($d, wgct_selftest_modes(true, true)) === ['wan' => [$pinA], 'inner' => ['opt11'], 'log' => []];
+        }));
+    wgct_check($p, 'pins: peers are those the configuration has, also without an interface; a deleted instance has none',
+        $safely(function () use ($base): bool {
+            $c = $base();
+            $c['instances']['i-a']['peers'] = ['p-gone', 'p-a'];
+            unset($c['interfaces']['opt11']);
+            $d = wgct_derive($c, ['i-a', 'i-gone']);
+            return array_column($d['tunnels'], 'pins') === [
+                ['wan' => [['198.51.100.10', 'opt1']], 'inner' => false, 'peers' => [['endpoint' => '198.51.100.10', 'pinned' => true]]],
+                ['wan' => [], 'inner' => false, 'peers' => []],
+            ];
+        }));
+    wgct_check($p, 'derive: beside the tunnels and the global findings, every interface key of the configuration, enabled or not',
+        $safely(function () use ($base): bool {
+            $c = $base();
+            $c['interfaces']['opt1']['enable'] = false;
+            $d = wgct_derive($c, []);
+            return array_keys($d) === ['tunnels', 'global', 'interfaces'] && $d['interfaces'] === ['wan', 'opt1', 'opt11'];
         }));
     /* the hint names the kept pins only where the tunnel renders one, and only on blocking findings */
     $fixOf = fn (array $t, string $code): string => (string)(array_values(array_filter($t['findings'], fn (array $f): bool => $f['code'] === $code))[0]['fix'] ?? '');

@@ -48,7 +48,7 @@ $ipv6Routes = $mdl->ipv6_routes->isEqual('1');
 try {
     $derived = $enabled && $ipv6Routes
         ? wgct_derive(wgct_core_tunnel_snapshot(), wgct_managed())
-        : ['tunnels' => [], 'global' => []];
+        : ['tunnels' => [], 'global' => [], 'interfaces' => []];
 } catch (\RuntimeException $e) {
     /* the managed list cannot be read (a pending migration's unreadable 3.7_1 list): nothing on stdout, so wgct.sh
        changes no route and logs this failure once */
