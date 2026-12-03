@@ -41,6 +41,7 @@ use OPNsense\Core\Backend;
 use OPNsense\Core\Config;
 
 require_once __DIR__ . '/tunnels.php';
+require_once __DIR__ . '/rules.php';
 require_once __DIR__ . '/wgconf.php';
 require_once __DIR__ . '/refs.php';
 require_once __DIR__ . '/actions.php';
@@ -48,6 +49,7 @@ require_once __DIR__ . '/edit.php';
 require_once __DIR__ . '/mtu.php';
 require_once __DIR__ . '/apply.php';
 require_once __DIR__ . '/mirror.php';
+require_once __DIR__ . '/render.php';
 
 /**
  * Forget the per-process field caches, so the next model built sees what was
@@ -161,6 +163,8 @@ function wgct_action_snapshot(mixed $automatic = null): array {
         'instance_pubkeys' => $instancePubkeys,
         /* an IPv6 gateway Create or Edit adds forced down is recorded as the mirror's hold, taken in this boot */
         'boot_id' => \OPNsense\WGClientTunnels\Engine::liveBootId(),
+        'rule_switches' => wgct_rule_switches(new \OPNsense\WGClientTunnels\WGClientTunnels()),
+        'rule_choices' => $engine->ruleChoices(),
     ];
 }
 
@@ -216,7 +220,7 @@ function wgct_own_addresses_read(): ?array {
 /**
  * wgct_locked_commit() for an action. $mutate returns ['save' => bool,
  * 'result' => wgct_result()]. Unless it saved, config is re-read. Every
- * action writer (Create, Edit, Remove, Rebind, Adopt, Stop managing, the sentinel, a dry run
+ * action writer (Create, Edit, Remove, Rebind, Adopt, the rule choices, Stop managing, the sentinel, a dry run
  * of each included) comes through here, so here, under the lock, an action
  * refuses while a migration is pending: the engine model
  * it writes does not hold the managed list and the holds as this version reads them yet.
@@ -382,7 +386,7 @@ function wgct_write_create(array $plan, #[\SensitiveParameter] array $secret): a
     wgct_reset_field_caches();
 
     $engine = new \OPNsense\WGClientTunnels\Engine();
-    $engine->setManaged(array_merge($engine->managedList(), [$uuid]));
+    wgct_engine_add($engine, $uuid, $plan['choice']);
     wgct_add_start_holds($engine, $plan['holds'], $added);
     $errors = wgct_model_errors($engine, 'plugin');
     if ($errors !== []) {
@@ -390,6 +394,17 @@ function wgct_write_create(array $plan, #[\SensitiveParameter] array $secret): a
     }
     $engine->serializeToConfig();
     return ['errors' => [], 'uuid' => $uuid];
+}
+
+/**
+ * Add an instance at the end of the managed list, with its rule choice. The rows that are there keep theirs.
+ *
+ * @param string $uuid   an instance the plugin does not manage
+ * @param array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}} $choice
+ */
+function wgct_engine_add(\OPNsense\WGClientTunnels\Engine $engine, string $uuid, array $choice): void {
+    $engine->setManaged([...$engine->managedList(), $uuid]);
+    $engine->setRuleChoice($uuid, $choice);
 }
 
 /**
@@ -424,7 +439,7 @@ function wgct_create_commit(#[\SensitiveParameter] array $prep, bool $dry): arra
             return ['save' => false, 'result' => wgct_result(['errors' => ['general' => implode('; ', $written['errors'])], 'changes' => $changes, 'dry' => $dry])];
         }
         return ['save' => !$dry, 'result' => wgct_result([
-            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $changes, 'uuid' => $written['uuid'],
+            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $changes, 'notices' => $plan['notices'], 'uuid' => $written['uuid'],
             'gateways' => array_column($plan['gateways'], 'name'), 'steps' => WGCT_CREATE_APPLY_STEPS,
         ])];
     }, 'create ' . $prep['req']['name']);
@@ -440,11 +455,12 @@ function wgct_create_commit(#[\SensitiveParameter] array $prep, bool $dry): arra
  * `interface routes configure` (which ends with its own filter reload), then
  * `wireguard restart` so the tunnel handshakes again on the new route.
  *
+ * @param mixed $automatic wgct_automatic_nat_read(), read before any lock: the notices speak of the tunnel's outbound NAT
  * @return array wgct_result()
  */
-function wgct_rebind_commit(string $uuid, string $wan, string $staleUuid, bool $dry): array {
-    return wgct_action_commit(function () use ($uuid, $wan, $staleUuid, $dry): array {
-        $plan = wgct_plan_rebind(wgct_action_snapshot(), $uuid, $wan, $staleUuid);
+function wgct_rebind_commit(string $uuid, string $wan, string $staleUuid, bool $dry, mixed $automatic): array {
+    return wgct_action_commit(function () use ($uuid, $wan, $staleUuid, $dry, $automatic): array {
+        $plan = wgct_plan_rebind(wgct_action_snapshot($automatic), $uuid, $wan, $staleUuid);
         if ($plan['errors'] !== []) {
             return ['save' => false, 'result' => wgct_result(['errors' => $plan['errors'], 'changes' => $plan['changes'], 'dry' => $dry, 'uuid' => $uuid])];
         }
@@ -469,7 +485,7 @@ function wgct_rebind_commit(string $uuid, string $wan, string $staleUuid, bool $
             $routes->serializeToConfig();
         }
         return ['save' => !$dry, 'result' => wgct_result([
-            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'uuid' => $uuid,
+            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'notices' => $plan['notices'], 'uuid' => $uuid,
             'gateways' => $plan['gateways'], 'steps' => wgct_rebind_apply_steps($uuid),
             'route_todos' => $plan['delete'] !== null ? [$plan['delete']['uuid'] => $plan['delete']['network']] : [],
         ])];
@@ -477,20 +493,33 @@ function wgct_rebind_commit(string $uuid, string $wan, string $staleUuid, bool $
 }
 
 /**
- * Adopt's config write: the uuid joins the engine model's managed list. No routing change.
+ * Rebind, in the order of every action that changes routing (wgct_routing_action()).
  *
  * @return array wgct_result()
  */
-function wgct_adopt_commit(string $uuid, bool $dry): array {
+function wgct_rebind_action(string $uuid, string $wan, string $staleUuid, bool $dry): array {
+    /* read before the gateway lock */
+    $automatic = wgct_automatic_nat_read();
+    return wgct_routing_action(fn (): array => wgct_rebind_commit($uuid, $wan, $staleUuid, $dry, $automatic), $dry);
+}
+
+/**
+ * Adopt's config write: the uuid joins the engine model's managed list with its rule choice, in one save. No routing change.
+ *
+ * @param array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}} $choice
+ * @return array wgct_result()
+ */
+function wgct_adopt_commit(string $uuid, array $choice, bool $dry): array {
     /* read before the lock: the preview names the findings the tunnel will have, outbound NAT among them */
     $automatic = wgct_automatic_nat_read();
-    return wgct_action_commit(function () use ($uuid, $dry, $automatic): array {
-        $plan = wgct_plan_adopt(wgct_action_snapshot($automatic), $uuid);
+    return wgct_action_commit(function () use ($uuid, $choice, $dry, $automatic): array {
+        $snap = wgct_action_snapshot($automatic);
+        $plan = wgct_plan_adopt($snap, $uuid, $choice, $snap['rule_switches']);
         if ($plan['errors'] !== []) {
             return ['save' => false, 'result' => wgct_result(['errors' => $plan['errors'], 'dry' => $dry, 'uuid' => $uuid])];
         }
         $engine = new \OPNsense\WGClientTunnels\Engine();
-        $engine->setManaged($plan['managed']);
+        wgct_engine_add($engine, $uuid, $plan['choice']);
         $errors = wgct_model_errors($engine, 'plugin');
         if ($errors !== []) {
             return ['save' => false, 'result' => wgct_result(['errors' => $errors, 'dry' => $dry, 'uuid' => $uuid])];
@@ -499,9 +528,117 @@ function wgct_adopt_commit(string $uuid, bool $dry): array {
             $engine->serializeToConfig();
         }
         return ['save' => !$dry, 'result' => wgct_result([
-            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'uuid' => $uuid,
+            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'notices' => $plan['notices'], 'uuid' => $uuid,
         ])];
     }, 'adopt ' . $uuid);
+}
+
+/**
+ * Adopt, then the tunnel's rule rows: in a dry run as they are to be after the adoption, before any reload; once saved as pf
+ * holds them after the reconcile, which asks for the filter reload that loads them.
+ *
+ * @param array<string, string> $words rule type => one of WGCT_RULE_WORDS; a type without a word has both boxes on
+ * @return array wgct_result()
+ */
+function wgct_adopt_action(string $uuid, array $words, bool $dry): array {
+    $choice = wgct_rule_with_words(wgct_rule_default(), $words);
+    $result = wgct_config_action(fn (): array => wgct_adopt_commit($uuid, $choice, $dry), $dry);
+    return wgct_with_rule_rows($result, fn (): array => wgct_rule_rows_now(wgct_core_render_snapshot(), $uuid, $dry ? $words : [],
+        wgct_pf_rule_lines()));
+}
+
+/**
+ * The rule choices' config write: the tunnel's row alone, and nothing when the words say what is stored. No pending record is
+ * marked: should the reload fail, freshness sees that pf and the configuration differ.
+ *
+ * @param array<string, string> $words rule type => one of WGCT_RULE_WORDS or WGCT_RULE_KEEP
+ * @return array wgct_result()
+ */
+function wgct_rules_commit(string $uuid, array $words, bool $dry): array {
+    /* read before the lock: the NAT-only notice depends on the tunnel's outbound NAT */
+    $automatic = wgct_automatic_nat_read();
+    return wgct_action_commit(function () use ($uuid, $words, $dry, $automatic): array {
+        $snap = wgct_action_snapshot($automatic);
+        $plan = wgct_plan_rules($snap, $uuid, $words, $snap['rule_switches']);
+        if ($plan['errors'] !== []) {
+            return ['save' => false, 'result' => wgct_result(['errors' => $plan['errors'], 'dry' => $dry, 'uuid' => $uuid])];
+        }
+        if ($plan['types'] === []) {
+            return ['save' => false, 'result' => wgct_result(['ok' => true, 'dry' => $dry, 'uuid' => $uuid])];
+        }
+        $engine = new \OPNsense\WGClientTunnels\Engine();
+        $engine->setRuleChoice($uuid, $plan['choice']);
+        $errors = wgct_model_errors($engine, 'plugin');
+        if ($errors !== []) {
+            return ['save' => false, 'result' => wgct_result(['errors' => $errors, 'dry' => $dry, 'uuid' => $uuid])];
+        }
+        if (!$dry) {
+            $engine->serializeToConfig();
+        }
+        return ['save' => !$dry, 'result' => wgct_result([
+            'ok' => true, 'saved' => !$dry, 'dry' => $dry, 'changes' => $plan['changes'], 'notices' => $plan['notices'],
+            'rule_types' => $plan['types'], 'uuid' => $uuid, 'steps' => [['filter reload', []]],
+        ])];
+    }, 'firewall rules of ' . $uuid);
+}
+
+/**
+ * Change a managed tunnel's rule choices: the save, one filter reload, then what pf holds. No gateway lock, and no tunnel
+ * restarts.
+ *
+ * @param array<string, string> $words rule type => one of WGCT_RULE_WORDS or WGCT_RULE_KEEP
+ * @return array wgct_result(): rules are the rows after the reload, in a dry run those to be, before any reload
+ */
+function wgct_rules_action(string $uuid, array $words, bool $dry): array {
+    $result = wgct_filter_action(fn (): array => wgct_rules_commit($uuid, $words, $dry));
+    $pfLines = null;
+    $repaired = false;
+    $result = wgct_with_rule_rows($result, function () use ($uuid, $words, $dry, &$pfLines, &$repaired): array {
+        $pfLines = wgct_pf_rule_lines();
+        $repaired = wgct_enforces(wgct_wanted_render());
+        return wgct_rule_rows_now(wgct_core_render_snapshot(), $uuid, $dry ? $words : [], $pfLines);
+    });
+    $unloaded = $result['saved'] ? wgct_rules_unloaded($result['rules'], $result['rule_types'], $pfLines, $repaired) : null;
+    if ($unloaded !== null) {
+        /* a failed reload is the reason, and is said already */
+        $result['errors'] += ['apply' => $unloaded];
+    }
+    return $result;
+}
+
+/**
+ * A managed tunnel's rule rows. Reads only, and asks configd for nothing.
+ *
+ * @return array wgct_result()
+ */
+function wgct_rules_show(string $uuid): array {
+    if (wgct_migration_pending()) {
+        return wgct_result(['errors' => [WGCT_MIGRATION_PENDING], 'uuid' => $uuid]);
+    }
+    $core = wgct_core_render_snapshot();
+    $refusal = wgct_rules_refusal(wgct_managed(), $core, $uuid);
+    if ($refusal !== null) {
+        return wgct_result(['errors' => [$refusal], 'uuid' => $uuid]);
+    }
+    return wgct_with_rule_rows(wgct_result(['ok' => true, 'uuid' => $uuid]),
+        fn (): array => wgct_rule_rows_now($core, $uuid, [], wgct_pf_rule_lines()));
+}
+
+/**
+ * A tunnel's rule rows by the configuration as it is now, with the words of a request on top. An instance that is not managed
+ * yet reads as it will once adopted. No lock is held: pf is read for it.
+ *
+ * @param array                 $core    wgct_core_render_snapshot(): the rows follow what the filter hook renders
+ * @param array<string, string> $words   rule type => one of WGCT_RULE_WORDS or WGCT_RULE_KEEP, none for the choice as stored
+ * @param list<string>|null     $pfLines wgct_pf_rule_lines()
+ * @return list<array> wgct_rule_rows()
+ */
+function wgct_rule_rows_now(array $core, string $uuid, array $words, ?array $pfLines): array {
+    $managed = array_values(array_unique([...wgct_managed(), $uuid]));
+    $choices = wgct_rule_choices();
+    $choices[$uuid] = wgct_rule_with_words($choices[$uuid] ?? wgct_rule_default(), $words);
+    $switches = wgct_rule_switches(new \OPNsense\WGClientTunnels\WGClientTunnels());
+    return wgct_rule_rows(wgct_derive($core, $managed), $uuid, $switches, $choices, $pfLines);
 }
 
 /**
@@ -1261,6 +1398,16 @@ function wgct_engine_selftest(): int {
             $removed = $engine->ruleChoices() === [$iA => $logPins, $iUpper => $offInner];
             $engine->setManaged([$iUpper, $iA]);
             return $added && $removed && $engine->ruleChoices() === [$iUpper => $offInner, $iA => $logPins];
+        }));
+    wgct_check($t, 'engine: the Create and Adopt commits store the choice on the new row and leave the others\' alone',
+        $onModel(function ($engine) use ($iA, $iUpper, $iD, $iX, $default, $logPins, $offInner): bool {
+            $engine->setManaged([$iA, $iUpper]);
+            $engine->setRuleChoice($iA, $logPins);
+            $before = [$iA => $logPins, $iUpper => $default];
+            wgct_engine_add($engine, $iD, $offInner);
+            $added = $engine->ruleChoices() === $before + [$iD => $offInner] && $engine->managedList() === [$iA, $iUpper, $iD];
+            wgct_engine_add($engine, $iX, $default);
+            return $added && $engine->ruleChoices() === $before + [$iD => $offInner, $iX => $default];
         }));
     wgct_check($t, 'engine: setRuleChoice for an unmanaged instance throws and changes nothing',
         $onModel(function ($engine) use ($iA, $iX, $default, $logPins): bool {

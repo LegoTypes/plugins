@@ -41,7 +41,7 @@ require_once __DIR__ . '/rules.php';
 require_once __DIR__ . '/selftest.php';
 
 const WGCT_CLI_USAGE = <<<'TXT'
-Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit, remove, rebind, adopt,
+Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit, remove, rebind, adopt, rules,
                                                              stop-managing, ensure-sentinel)
   The options stand before COMMAND. Every word after COMMAND is its argument, whatever it starts with.
   list                                managed tunnels, and WireGuard instances the plugin does not manage
@@ -51,7 +51,10 @@ Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit
   edit                                edit a managed tunnel from a JSON request on stdin: uuid and only what changes (see the README)
   remove UUID                         remove a managed tunnel and everything it owns
   rebind UUID WAN [STALE_ROUTE_UUID]  bind an unbound tunnel to WAN, optionally deleting a stale route
-  adopt UUID                          manage an existing WireGuard instance
+  adopt UUID [WAN_PINS NAT_ONLY]      manage an existing WireGuard instance; the words set its two firewall rule types, WAN pins
+                                      and Only NATed traffic into tunnels: block (the rule blocks), log (it only logs) or off
+                                      (the plugin writes none); both or neither, block without them
+  rules UUID [WAN_PINS NAT_ONLY]      show a managed tunnel's two rule types, or set them: block, log, off, or keep (as it is)
   stop-managing UUID                  stop managing a tunnel and keep it: the inverse of adopt
   ensure-sentinel                     check the default-route exclusion: create or repair the NO_DEFAULT4/NO_DEFAULT6 gateways
   measure-mtu WAN ENDPOINT            measure the tunnel MTU for WAN -> ENDPOINT
@@ -64,16 +67,28 @@ Usage: tunnel.php [--json] [--dry] COMMAND [ARGUMENT ...]   (--dry: create, edit
        tunnel.php --selftest               the self-tests; --selftest takes no other argument
 TXT;
 /* the write actions, whose --dry validates and writes nothing; any other command refuses --dry */
-const WGCT_CLI_DRY_COMMANDS = ['create', 'edit', 'remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel'];
+const WGCT_CLI_DRY_COMMANDS = ['create', 'edit', 'remove', 'rebind', 'adopt', 'rules', 'stop-managing', 'ensure-sentinel'];
 const WGCT_CLI_OTHER_COMMANDS = ['list', 'status', 'reconcile', 'measure-mtu', 'apply', 'release-holds'];
 /* every command, and the most arguments it takes after its name */
 const WGCT_CLI_ARGUMENTS = [
     'list' => 0, 'status' => 0, 'reconcile' => 0, 'create' => 0, 'edit' => 0, 'ensure-sentinel' => 0, 'release-holds' => 0,
-    'remove' => 1, 'adopt' => 1, 'stop-managing' => 1, 'measure-mtu' => 2, 'apply' => 2, 'rebind' => 3,
+    'remove' => 1, 'stop-managing' => 1, 'measure-mtu' => 2, 'apply' => 2, 'rebind' => 3, 'adopt' => 3, 'rules' => 3,
 ];
 
 /* the word a notice's line starts with, by its level */
 const WGCT_CLI_NOTICE_WORDS = ['block' => 'BLOCKED', 'warn' => 'WARNING', 'info' => 'NOTE'];
+
+/* what a rule row says of its state and of the reason beside it (wgct_rule_rows()) */
+const WGCT_CLI_RULE_STATES = ['blocking' => 'blocking', 'partial' => 'blocking, but not for every peer', 'log' => 'log only',
+    'pending' => 'not loaded yet', 'none' => 'no rule'];
+const WGCT_CLI_RULE_REASONS = [
+    'shared-endpoint' => 'another tunnel with the same endpoint blocks', 'plugin-off' => 'the plugin is disabled', 'option-off' => 'off in Settings',
+    'left-to-you' => 'left to you', 'tunnel-off' => 'the tunnel is disabled', 'unbound' => 'not bound to a WAN, use rebind',
+    'endpoint-unsupported' => 'its peer has no IP address the plugin supports', 'not-single-peer' => 'it has no single peer to bind to a WAN',
+    'not-assigned' => 'no interface is assigned', 'interface-off' => 'its interface is disabled',
+];
+/* who holds a rule at log only (wgct_rule_held_by()) */
+const WGCT_CLI_RULE_HOLDERS = ['settings' => 'Enabled in Settings', 'tunnel' => "the tunnel's own"];
 
 /**
  * tunnel.php's arguments, read by position. Pure.
@@ -168,6 +183,26 @@ function wgct_cli_apply_mode(array $arguments): ?string {
 }
 
 /**
+ * The words `adopt UUID [WAN_PINS NAT_ONLY]` and `rules UUID [WAN_PINS NAT_ONLY]` hand on: both or neither. configd fills the
+ * slots a caller leaves out with empty words, and it fills every slot of its action, so to adopt two empty words are none,
+ * and to rules, which shows with the uuid alone, they are no words it takes. Pure.
+ *
+ * @param string       $command   adopt or rules
+ * @param list<string> $arguments the command's arguments after the uuid, at most two
+ * @return array{words: ?array<string, string>, error: ?string} words by rule type, null when there are none and with an error
+ */
+function wgct_cli_rule_words(string $command, array $arguments): array {
+    if ($arguments === [] || ($command === 'adopt' && $arguments === ['', ''])) {
+        return ['words' => null, 'error' => null];
+    }
+    $allowed = $command === 'rules' ? [...WGCT_RULE_WORDS, WGCT_RULE_KEEP] : WGCT_RULE_WORDS;
+    if (count($arguments) !== count(WGCT_RULE_TYPES) || array_diff($arguments, $allowed) !== []) {
+        return ['words' => null, 'error' => "{$command} takes both WAN_PINS and NAT_ONLY or neither, each " . wgct_rule_word_list($allowed)];
+    }
+    return ['words' => array_combine(WGCT_RULE_TYPES, $arguments), 'error' => null];
+}
+
+/**
  * @param list<string> $args argv without the script name
  * @return int exit code
  */
@@ -239,10 +274,24 @@ function wgct_cli_main(array $args): int {
                 $uuid = wgct_cli_uuid($arguments[0] ?? '');
                 $wan = $arguments[1] ?? '';
                 $stale = ($arguments[2] ?? '') === '' ? '' : wgct_cli_uuid($arguments[2]);
-                return wgct_cli_emit(wgct_routing_action(fn (): array => wgct_rebind_commit($uuid, $wan, $stale, $dry), $dry), $json);
+                return wgct_cli_emit(wgct_rebind_action($uuid, $wan, $stale, $dry), $json);
             case 'adopt':
+            case 'rules':
                 $uuid = wgct_cli_uuid($arguments[0] ?? '');
-                return wgct_cli_emit(wgct_config_action(fn (): array => wgct_adopt_commit($uuid, $dry), $dry), $json);
+                ['words' => $words, 'error' => $refusal] = wgct_cli_rule_words($cmd, array_slice($arguments, 1));
+                if ($refusal === null && $cmd === 'rules' && $words === null && $dry) {
+                    $refusal = 'rules UUID only shows; --dry previews a change, so it needs WAN_PINS and NAT_ONLY';
+                }
+                if ($refusal !== null) {
+                    return wgct_cli_emit(wgct_result(['errors' => ['general' => $refusal], 'dry' => $dry, 'uuid' => $uuid]), $json);
+                }
+                if ($cmd === 'adopt') {
+                    return wgct_cli_emit(wgct_adopt_action($uuid, $words ?? [], $dry), $json);
+                }
+                if ($words === null) {
+                    return wgct_cli_emit(wgct_rules_show($uuid), $json, true);
+                }
+                return wgct_cli_emit(wgct_rules_action($uuid, $words, $dry), $json);
             case 'stop-managing':
                 $uuid = wgct_cli_uuid($arguments[0] ?? '');
                 return wgct_cli_emit(wgct_stop_action($uuid, $dry), $json);
@@ -265,11 +314,12 @@ function wgct_cli_main(array $args): int {
         $msg = wgct_redact(get_class($e) . ': ' . $e->getMessage(), $secrets);
         wgct_log(LOG_ERR, '[' . WGCT_ACTION_LOG_TAG . "] {$cmd} failed: {$msg}");
         /*
-         * wgct_cli_uuid() and wgct_apply_mode_steps() (an unknown apply mode)
-         * are the only things that throw InvalidArgumentException, and both
-         * run before any writer or step is called: that failure can never
-         * follow a save, so any "after the save" footer would be misleading
-         * there. Everything else reaches
+         * Only a check of what was asked for throws InvalidArgumentException:
+         * wgct_cli_uuid(), wgct_apply_mode_steps() (an unknown apply mode) and
+         * the rule words and rows, all of them before any save or step
+         * (wgct_with_rule_rows() catches what comes after one). That failure
+         * can never follow a save, so any "after the save" footer would be
+         * misleading there. Everything else reaches
          * here from inside or after an action function, which may have
          * already saved. A dry run saves nothing either.
          */
@@ -319,11 +369,32 @@ function wgct_cli_uuid(string $value): string {
 }
 
 /**
- * @param array $r    wgct_result()
- * @param bool  $json one JSON object instead of text
+ * A rule row as a line: the type, its boxes, its state with the reason or who holds it, and its rules' IDs. Pure.
+ *
+ * @param array{type: string, create: bool, enabled: bool, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool}>} $row
+ *        one of wgct_rule_rows()
+ */
+function wgct_cli_rule_line(array $row): string {
+    $line = WGCT_RULE_LABELS[$row['type']] . ': ' . wgct_rule_boxes_text($row) . '; ' . WGCT_CLI_RULE_STATES[$row['state']];
+    if ($row['reason'] !== '') {
+        $line .= ': ' . WGCT_CLI_RULE_REASONS[$row['reason']];
+    }
+    if ($row['held_by'] !== []) {
+        $line .= ' (held by ' . implode(' and ', array_map(fn (string $by): string => WGCT_CLI_RULE_HOLDERS[$by], $row['held_by'])) . ')';
+    }
+    foreach ($row['ids'] as $id) {
+        $line .= "; rule {$id['id']}" . ($id['loaded'] ? '' : ' (not loaded)');
+    }
+    return $line;
+}
+
+/**
+ * @param array $r     wgct_result()
+ * @param bool  $json  one JSON object instead of text
+ * @param bool  $shows the command was only asked to show, so there is no word on changes
  * @return int 0 when there are no errors (always 0 with --json)
  */
-function wgct_cli_emit(array $r, bool $json): int {
+function wgct_cli_emit(array $r, bool $json, bool $shows = false): int {
     if ($json) {
         echo json_encode($r, JSON_UNESCAPED_SLASHES), "\n";
         return 0;
@@ -334,8 +405,14 @@ function wgct_cli_emit(array $r, bool $json): int {
     foreach ($r['notices'] as $notice) {
         echo '  ', WGCT_CLI_NOTICE_WORDS[$notice['level']], " {$notice['text']}\n";
     }
+    foreach ($r['rules'] as $row) {
+        echo '  ', wgct_cli_rule_line($row), "\n";
+    }
     foreach ($r['errors'] as $key => $message) {
         printf("ERROR%s: %s\n", is_string($key) && $key !== 'general' ? " ({$key})" : '', $message);
+    }
+    if ($shows) {
+        return $r['errors'] === [] ? 0 : 1;
     }
     if ($r['ok'] && !$r['saved'] && $r['errors'] === [] && $r['changes'] === [] && $r['after'] === []) {
         echo "nothing to change\n";
@@ -741,8 +818,36 @@ function wgct_cli_own_selftest(): int {
     $code = wgct_cli_emit(wgct_result(['ok' => true, 'dry' => true, 'changes' => ['a change'], 'notices' => [$notice('block'), $notice('warn'), $notice('info')]]), false);
     wgct_check($t, 'cli: each notice is a line after the changes, with its level',
         (string)ob_get_clean() === "  a change\n  BLOCKED the text\n  WARNING the text\n  NOTE the text\nDRY RUN - validated, nothing written\n" && $code === 0);
-    wgct_check($t, 'cli: --dry is taken by create, edit, remove, rebind, adopt, stop-managing and ensure-sentinel',
-        array_filter(['create', 'edit', 'remove', 'rebind', 'adopt', 'stop-managing', 'ensure-sentinel'], fn (string $c): bool => !wgct_cli_takes_dry($c)) === []);
+    $row = fn (array $over = []): array => $over + ['type' => 'wan_pins', 'create' => true, 'enabled' => true, 'mode' => 'block', 'held_by' => [],
+        'state' => 'blocking', 'reason' => '', 'ids' => []];
+    $emit = function (array $over, bool $shows = false): string {
+        ob_start();
+        wgct_cli_emit(wgct_result($over), false, $shows);
+        return (string)ob_get_clean();
+    };
+    $id = str_repeat('a1', 16);
+    $shown = [$row(['ids' => [['id' => $id, 'loaded' => true, 'shared' => true]]]),
+        $row(['type' => 'inner_source', 'enabled' => false, 'mode' => 'log', 'state' => 'log', 'held_by' => ['settings', 'tunnel'],
+            'ids' => [['id' => $id, 'loaded' => false, 'shared' => false]]])];
+    wgct_check($t, 'cli: rules shows a line per rule type with its boxes, its state, who holds it at log only and its rules, and no "nothing to change"',
+        $emit(['ok' => true, 'rules' => $shown], true) === "  WAN pins: Create on, Enabled on; blocking; rule {$id}\n"
+            . "  Only NATed traffic into tunnels: Create on, Enabled off; log only (held by Enabled in Settings and the tunnel's own); rule {$id} (not loaded)\n");
+    wgct_check($t, 'cli: a rule type without a rule says why, one that waits for a reload says so',
+        $emit(['ok' => true, 'rules' => [$row(['create' => false, 'mode' => 'none', 'state' => 'none', 'reason' => 'left-to-you'])]], true)
+            === "  WAN pins: Create off, Enabled on; no rule: left to you\n"
+        && $emit(['ok' => true, 'rules' => [$row(['state' => 'pending'])]], true) === "  WAN pins: Create on, Enabled on; not loaded yet\n");
+    wgct_check($t, 'cli: every state and every reason a row can have has its text',
+        array_diff(['blocking', 'partial', 'log', 'pending', 'none'], array_keys(WGCT_CLI_RULE_STATES)) === []
+        && array_diff(['shared-endpoint', 'plugin-off', 'option-off', 'left-to-you', 'tunnel-off', 'unbound', 'endpoint-unsupported', 'not-single-peer',
+            'not-assigned', 'interface-off'], array_keys(WGCT_CLI_RULE_REASONS)) === []);
+    wgct_check($t, 'cli: a saved or dry-run change of the rules shows the rows after the changes',
+        str_starts_with($emit(['ok' => true, 'dry' => true, 'changes' => ['a change'], 'rules' => $shown]), "  a change\n  WAN pins: ")
+        && str_ends_with($emit(['ok' => true, 'dry' => true, 'changes' => ['a change'], 'rules' => $shown]), "DRY RUN - validated, nothing written\n")
+        && str_ends_with($emit(['ok' => true, 'saved' => true, 'changes' => ['a change'], 'rules' => $shown]), "APPLIED\n"));
+    wgct_check($t, 'cli: words that change nothing say so',
+        str_ends_with($emit(['ok' => true, 'rules' => $shown]), "nothing to change\n"));
+    wgct_check($t, 'cli: --dry is taken by create, edit, remove, rebind, adopt, rules, stop-managing and ensure-sentinel',
+        array_filter(['create', 'edit', 'remove', 'rebind', 'adopt', 'rules', 'stop-managing', 'ensure-sentinel'], fn (string $c): bool => !wgct_cli_takes_dry($c)) === []);
     wgct_check($t, 'cli: --dry is refused, not ignored, by apply, reconcile, list, status, measure-mtu and release-holds',
         array_filter(WGCT_CLI_OTHER_COMMANDS, 'wgct_cli_takes_dry') === [] && count(WGCT_CLI_OTHER_COMMANDS) === 6
         && in_array('release-holds', WGCT_CLI_OTHER_COMMANDS, true));
@@ -816,7 +921,7 @@ function wgct_cli_own_selftest(): int {
         && $error(['']) === 'unknown command ' && $error(['-json', 'list']) === 'unknown command -json');
     $dryApply = wgct_cli_parse(['--json', '--dry', 'apply', $lower]);
     wgct_check($t, 'parse: --dry on a command without a dry run is refused, and the refusal says it was a dry run',
-        $dryApply['error'] === '--dry applies to the write actions only (create, edit, remove, rebind, adopt, stop-managing, ensure-sentinel); apply has no dry run'
+        $dryApply['error'] === '--dry applies to the write actions only (create, edit, remove, rebind, adopt, rules, stop-managing, ensure-sentinel); apply has no dry run'
         && $dryApply['dry'] === true && $dryApply['json'] === true
         && array_filter(WGCT_CLI_OTHER_COMMANDS, fn (string $c): bool => $error(['--dry', $c]) === null) === []
         && array_filter(WGCT_CLI_DRY_COMMANDS, fn (string $c): bool => $error(['--dry', $c]) !== null) === []);
@@ -850,14 +955,39 @@ function wgct_cli_own_selftest(): int {
     $actionFile = '/usr/local/opnsense/service/conf/actions.d/actions_wgclienttunnels.conf';
     $conf = is_readable($actionFile) ? (string)file_get_contents($actionFile) : '';
     $actions = wgct_cli_selftest_actions($conf);
-    wgct_check($t, 'parse: the installed action file runs tunnel.php from twelve actions, each with --json before its command',
-        array_keys($actions) === ['apply', 'apply_mode', 'remove', 'remove_dry', 'rebind', 'adopt', 'adopt_dry', 'stop_managing',
-            'stop_managing_dry', 'ensure_sentinel', 'ensure_sentinel_dry', 'measure_mtu']
+    wgct_check($t, 'parse: the installed action file runs tunnel.php from fifteen actions, each with --json before its command',
+        array_keys($actions) === ['apply', 'apply_mode', 'remove', 'remove_dry', 'rebind', 'adopt', 'adopt_dry', 'rules', 'set_rules',
+            'set_rules_dry', 'stop_managing', 'stop_managing_dry', 'ensure_sentinel', 'ensure_sentinel_dry', 'measure_mtu']
         && array_filter($actions, fn (array $a): bool => ($a['words'][0] ?? '') !== '--json') === []);
     wgct_check($t, 'parse: the two actions of Stop managing run stop-managing, one of them with --dry, and only wheel and the web server may call them',
         ($actions['stop_managing']['words'] ?? []) === ['--json', 'stop-managing']
         && ($actions['stop_managing_dry']['words'] ?? []) === ['--json', '--dry', 'stop-managing']
         && preg_match_all('/^\[stop_managing(?:_dry)?\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 2);
+    wgct_check($t, 'parse: the actions of the rule boxes: rules shows with the uuid alone, set_rules and adopt take both words, each with a dry run, and only wheel and the web server may call them',
+        ($actions['rules'] ?? null) === ['words' => ['--json', 'rules'], 'slots' => 1, 'parameters' => '%s']
+        && ($actions['set_rules'] ?? null) === ['words' => ['--json', 'rules'], 'slots' => 3, 'parameters' => '%s %s %s']
+        && ($actions['set_rules_dry'] ?? null) === ['words' => ['--json', '--dry', 'rules'], 'slots' => 3, 'parameters' => '%s %s %s']
+        && ($actions['adopt'] ?? null) === ['words' => ['--json', 'adopt'], 'slots' => 3, 'parameters' => '%s %s %s']
+        && ($actions['adopt_dry'] ?? null) === ['words' => ['--json', '--dry', 'adopt'], 'slots' => 3, 'parameters' => '%s %s %s']
+        && preg_match_all('/^\[(?:rules|set_rules(?:_dry)?|adopt(?:_dry)?)\]\n(?:(?!\[).*\n)*?allowed_groups:wheel,wwwonly$/m', $conf) === 5);
+    /* the words after the uuid */
+    $words = fn (string ...$args): array => wgct_cli_rule_words($args[0], array_slice(wgct_cli_parse($args)['arguments'], 1));
+    $both = fn (string $pins, string $inner): array => ['words' => ['wan_pins' => $pins, 'inner_source' => $inner], 'error' => null];
+    $fails = fn (string ...$args): bool => wgct_cli_parse($args)['error'] === null && $words(...$args)['error'] !== null && $words(...$args)['words'] === null;
+    wgct_check($t, 'cli: adopt UUID has no words, so every box is on; the empty words configd fills its slots with are none either',
+        $words('adopt', $lower) === ['words' => null, 'error' => null] && $words('adopt', $lower, '', '') === ['words' => null, 'error' => null]);
+    wgct_check($t, 'cli: adopt and rules take both words, WAN pins first; keep is a word of rules alone',
+        $words('adopt', $lower, 'log', 'off') === $both('log', 'off') && $words('rules', $lower, 'block', 'log') === $both('block', 'log')
+        && $words('rules', $lower, 'keep', 'off') === $both('keep', 'off') && $fails('adopt', $lower, 'keep', 'off') && $fails('adopt', $lower, 'log', 'keep'));
+    wgct_check($t, 'cli: one word alone is refused, also when the other one is empty',
+        $fails('adopt', $lower, 'log') && $fails('adopt', $lower, 'log', '') && $fails('adopt', $lower, '', 'log')
+        && $fails('rules', $lower, 'log') && $fails('rules', $lower, 'log', '') && $fails('rules', $lower, '', 'log'));
+    wgct_check($t, 'cli: a word that is none of them is refused, --dry among them, which is never read as an option after the command',
+        $fails('adopt', $lower, '--dry', 'log') && $fails('adopt', $lower, 'log', '--dry') && $fails('adopt', $lower, '--dry')
+        && $fails('rules', $lower, '--dry', '--dry') && $fails('rules', $lower, 'Block', 'log') && $fails('rules', $lower, "log\n", 'log')
+        && wgct_cli_parse(['adopt', $lower, '--dry', 'log'])['dry'] === false);
+    wgct_check($t, 'cli: rules UUID shows the rows, and empty words, which configd fills in for set_rules, are refused and never read as that',
+        $words('rules', $lower) === ['words' => null, 'error' => null] && $fails('rules', $lower, '', ''));
     foreach ($actions as $action => ['words' => $words, 'slots' => $slots, 'parameters' => $parameters]) {
         $isDry = in_array('--dry', $words, true);
         $command = $words === [] ? '' : $words[count($words) - 1];

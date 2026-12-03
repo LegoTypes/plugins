@@ -27,8 +27,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * WireGuard upstream tunnels from the command line:
- * [--json] [--dry] list|status|reconcile|create|edit|remove|rebind|adopt|stop-managing|ensure-sentinel|measure-mtu|apply|
- * release-holds [ARGUMENT ...], or --selftest with no other argument. The options stand before the command, and every word after
+ * [--json] [--dry] list|status|reconcile|create|edit|remove|rebind|adopt|rules|stop-managing|ensure-sentinel|measure-mtu|
+ * apply|release-holds [ARGUMENT ...], or --selftest with no other argument. The options stand before the command, and every word after
  * the command is its argument. See lib/cli.php. The legacy includes are for Remove's interface_reset().
  */
 

@@ -37,9 +37,10 @@ use OPNsense\Core\Backend;
  * done in-process, because only they may see a private key;
  * each then runs the keyless configd action `wgclienttunnels apply_mode`.
  * Every other action runs in its own process through configd, with uuids,
- * gateway names and addresses as its only parameters, each checked here
+ * gateway names, addresses and rule words as its only parameters, each checked here
  * before configd is called: a uuid by wgct_valid_uuid(), a WAN name by
- * wgct_request_gateway_name(), which also refuses a leading "-". Every POST
+ * wgct_request_gateway_name(), which also refuses a leading "-", and the rule
+ * words by wgct_rule_request(). Every POST
  * action that writes, measures or previews (dry) refuses a read-only user
  * first, before it reads the dry flag.
  */
@@ -211,7 +212,7 @@ class TunnelsController extends ApiControllerBase
         $ok = ($apply['ok'] ?? false) === true && $applyErrors === [];
         return [
             'status' => $ok ? 'ok' : 'failed', 'result' => 'saved', 'ok' => $ok,
-            'saved' => true, 'uuid' => $result['uuid'], 'changes' => $result['changes'],
+            'saved' => true, 'uuid' => $result['uuid'], 'changes' => $result['changes'], 'notices' => $result['notices'],
             'apply' => $apply['apply'] ?? [], 'after' => $apply['after'] ?? [], 'errors' => $applyErrors,
         ];
     }
@@ -361,6 +362,10 @@ class TunnelsController extends ApiControllerBase
         return wgct_configd_json('wgclienttunnels rebind', [$uuid, $wan, $stale], 300);
     }
 
+    /**
+     * Adopt: {rules: {wan_pins: WORD, inner_source: WORD}, dry: 1}, WORD being block, log or off, and dry a preview. A rule
+     * type that is not posted has both boxes on. The reply's rules are the tunnel's rule rows.
+     */
     public function adoptAction(string $uuid = ''): array
     {
         if (!$this->request->isPost()) {
@@ -375,10 +380,53 @@ class TunnelsController extends ApiControllerBase
         if ($dry === null) {
             return ['status' => 'failed', 'ok' => false, 'errors' => ['dry must be 1 (preview) or omitted/0 (run for real)']];
         }
-        if ($dry) {
-            return wgct_configd_json('wgclienttunnels adopt_dry', [$uuid], 120);
+        $rules = wgct_rule_request($this->request->getPost('rules'), 'block');
+        if ($rules['error'] !== null) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => [$rules['error']]];
         }
-        return wgct_configd_json('wgclienttunnels adopt', [$uuid], 120);
+        return wgct_configd_json($dry ? 'wgclienttunnels adopt_dry' : 'wgclienttunnels adopt', [$uuid, ...array_values($rules['words'])], 120);
+    }
+
+    /**
+     * A managed tunnel's firewall rules: per rule type what its boxes are set to and what pf holds (wgct_rule_rows()), in
+     * the reply's rules.
+     */
+    public function rulesAction(string $uuid = ''): array
+    {
+        require_once self::LIB . '/apply.php';
+        if (!wgct_valid_uuid($uuid)) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => ['not a tunnel uuid']];
+        }
+        return wgct_configd_json('wgclienttunnels rules', [$uuid], 120);
+    }
+
+    /**
+     * Change a managed tunnel's rule choices: {rules: {wan_pins: WORD, inner_source: WORD}, dry: 1} as for Adopt. A rule
+     * type that is not posted stays as it is stored.
+     */
+    public function setRulesAction(string $uuid = ''): array
+    {
+        if (!$this->request->isPost()) {
+            return ['status' => 'failed', 'result' => 'failed'];
+        }
+        $this->throwReadOnly();
+        require_once self::LIB . '/apply.php';
+        if (!wgct_valid_uuid($uuid)) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => ['not a tunnel uuid']];
+        }
+        $dry = wgct_dry_flag($this->request->getPost('dry'));
+        if ($dry === null) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => ['dry must be 1 (preview) or omitted/0 (run for real)']];
+        }
+        $rules = wgct_rule_request($this->request->getPost('rules'), WGCT_RULE_KEEP);
+        if ($rules['error'] !== null) {
+            return ['status' => 'failed', 'ok' => false, 'errors' => [$rules['error']]];
+        }
+        $params = [$uuid, ...array_values($rules['words'])];
+        if ($dry) {
+            return wgct_configd_json('wgclienttunnels set_rules_dry', $params, 120);
+        }
+        return wgct_configd_json('wgclienttunnels set_rules', $params, 300);
     }
 
     /**

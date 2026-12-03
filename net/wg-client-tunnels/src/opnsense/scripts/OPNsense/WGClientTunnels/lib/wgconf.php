@@ -36,6 +36,7 @@
 
 require_once __DIR__ . '/addr.php';
 require_once __DIR__ . '/tunnels.php';
+require_once __DIR__ . '/rules.php';
 require_once __DIR__ . '/selftest.php';
 
 /* core's gateway names stop at 32 characters and the IPv6 gateway adds "-ipv6" */
@@ -46,7 +47,10 @@ const WGCT_TUNNEL_MTU_MIN = 1280;
 const WGCT_TUNNEL_MTU_MAX = 1420;
 const WGCT_KEEPALIVE = '25';
 /* the Create request's keys: the API form's create.<key> and the CLI's JSON */
-const WGCT_CREATE_FIELDS = ['config', 'name', 'peer_label', 'wan', 'monitor', 'monitor6', 'ipv6', 'unique', 'mtu', 'template', 'nat4', 'nat6'];
+const WGCT_CREATE_FIELDS = ['config', 'name', 'peer_label', 'wan', 'monitor', 'monitor6', 'ipv6', 'unique', 'mtu', 'template', 'nat4', 'nat6',
+    'pins_create', 'pins_enabled', 'inner_create', 'inner_enabled'];
+/* the request's fields of each rule type's two boxes, Create and Enabled */
+const WGCT_CREATE_RULE_FIELDS = ['wan_pins' => ['pins_create', 'pins_enabled'], 'inner_source' => ['inner_create', 'inner_enabled']];
 
 /**
  * The planners call this, not the request functions, so a value that did not change is never judged.
@@ -211,7 +215,7 @@ function wgct_parse_wgquick(#[\SensitiveParameter] string $text): array {
 }
 
 /**
- * A yes/no request value (ipv6, unique). Fail closed: absent/null means "the
+ * A yes/no request value (ipv6, unique, the rule boxes). Fail closed: absent/null means "the
  * default", true/'1'/1 yes, false/'0'/0 no; anything else -- '', "false",
  * "yes", 2, an array -- is invalid, never read as either side. Pure.
  *
@@ -241,9 +245,10 @@ function wgct_request_flag(mixed $v): array {
  *                           (absent = the planner's default: ipv6 on exactly when the
  *                           config has an IPv6 address, unique addressing then);
  *                           mtu: int or digits ('' or absent = measure);
- *                           nat4/nat6: list of strings or a comma-separated string
+ *                           nat4/nat6: list of strings or a comma-separated string;
+ *                           the rule boxes (WGCT_CREATE_RULE_FIELDS): see wgct_request_flag(), absent = on
  * @param bool  $mtuRequired the API requires an MTU; the CLI measures one when absent
- * @return array{errors: array<string, string>, req: array{name: string, peer_label: string, wan: string, monitor: string, monitor6: string, ipv6: ?bool, unique: ?bool, mtu: ?int, template: string, nat: array{inet: list<string>, inet6: list<string>}}, text: string}
+ * @return array{errors: array<string, string>, req: array{name: string, peer_label: string, wan: string, monitor: string, monitor6: string, ipv6: ?bool, unique: ?bool, mtu: ?int, template: string, nat: array{inet: list<string>, inet6: list<string>}, choice: array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}}, text: string}
  */
 function wgct_create_request(#[\SensitiveParameter] array $raw, bool $mtuRequired): array {
     $errors = [];
@@ -305,6 +310,10 @@ function wgct_create_request(#[\SensitiveParameter] array $raw, bool $mtuRequire
     }
     $ipv6 = $flag('ipv6');
     $unique = $flag('unique');
+    $choice = [];
+    foreach (WGCT_CREATE_RULE_FIELDS as $type => [$create, $enabled]) {
+        $choice[$type] = ['create' => $flag($create) ?? true, 'enabled' => $flag($enabled) ?? true];
+    }
     if ($mtu !== null && ($mtu < WGCT_TUNNEL_MTU_MIN || $mtu > WGCT_TUNNEL_MTU_MAX)) {
         $errors['mtu'] = sprintf('%d to %d', WGCT_TUNNEL_MTU_MIN, WGCT_TUNNEL_MTU_MAX);
     } elseif ($mtu === null && $mtuRequired && !isset($errors['mtu'])) {
@@ -317,6 +326,7 @@ function wgct_create_request(#[\SensitiveParameter] array $raw, bool $mtuRequire
             'ipv6' => $ipv6, 'unique' => $unique,
             'mtu' => $mtu, 'template' => $str('template'),
             'nat' => ['inet' => $list('nat4'), 'inet6' => $list('nat6')],
+            'choice' => $choice,
         ],
         'text' => $text,
     ];
@@ -449,7 +459,8 @@ function wgct_wgconf_selftest(): int {
     wgct_check($t, 'request: API form strings => typed request',
         $r['errors'] === [] && $r['text'] === $base
         && $r['req'] === ['name' => 'tun_c', 'peer_label' => '', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'monitor6' => '2001:db8:ffff::12', 'ipv6' => true, 'unique' => false,
-                          'mtu' => 1376, 'template' => '', 'nat' => ['inet' => ['opt3', 'TailscaleNetworks'], 'inet6' => []]]);
+                          'mtu' => 1376, 'template' => '', 'nat' => ['inet' => ['opt3', 'TailscaleNetworks'], 'inet6' => []],
+                          'choice' => wgct_rule_default()]);
 
     $json = ['config' => $base, 'name' => 'tun_c', 'wan' => 'WAN_A', 'monitor' => '203.0.113.12', 'nat4' => ['opt3', ' ', 7]];
     $r = wgct_create_request($json, false);
@@ -486,6 +497,24 @@ function wgct_wgconf_selftest(): int {
         wgct_check($t, "request: a malformed flag ({$label}) is refused on both fields, never defaulted",
             array_keys($r['errors']) === ['ipv6', 'unique'] && $r['req']['ipv6'] === null && $r['req']['unique'] === null);
     }
+
+    /* the boxes of the two rule types */
+    $boxes = fn (array $fields): array => wgct_create_request($json + $fields, false);
+    $on = ['create' => true, 'enabled' => true];
+    wgct_check($t, 'request: the rule boxes absent or null => every box on',
+        $boxes([])['req']['choice'] === wgct_rule_default() && $boxes([])['errors'] === []
+        && $boxes(array_fill_keys(['pins_create', 'pins_enabled', 'inner_create', 'inner_enabled'], null))['req']['choice'] === wgct_rule_default());
+    wgct_check($t, 'request: pins_enabled 0 => WAN pins are log only, the NAT-only rule stays on',
+        $boxes(['pins_enabled' => '0'])['req']['choice'] === ['wan_pins' => ['create' => true, 'enabled' => false], 'inner_source' => $on]
+        && $boxes(['pins_enabled' => false])['req']['choice'] === $boxes(['pins_enabled' => '0'])['req']['choice']);
+    wgct_check($t, 'request: each box sets its own choice, Enabled also beside a Create that is off',
+        $boxes(['pins_create' => '0'])['req']['choice'] === ['wan_pins' => ['create' => false, 'enabled' => true], 'inner_source' => $on]
+        && $boxes(['inner_create' => '0', 'inner_enabled' => '0', 'pins_create' => '1'])['req']['choice']
+            === ['wan_pins' => $on, 'inner_source' => ['create' => false, 'enabled' => false]]);
+    $r = $boxes(['pins_create' => 'maybe', 'pins_enabled' => 'maybe', 'inner_create' => '', 'inner_enabled' => ['1']]);
+    wgct_check($t, 'request: a malformed rule box is a field error on that box, never a default',
+        array_keys($r['errors']) === ['pins_create', 'pins_enabled', 'inner_create', 'inner_enabled']
+        && array_diff(array_keys($r['errors']), WGCT_CREATE_FIELDS) === []);
 
     $cases = [
         ['name of 28 characters', ['name' => str_repeat('a', 28)], 'name'],
