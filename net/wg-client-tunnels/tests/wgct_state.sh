@@ -224,11 +224,11 @@ $PHP -d log_errors=0 "$FRESH" --dry > "$T/f4b.out" 2>&1
 check "freshness --dry is at 'current' before the planted error file" "$(grep -c 'reason: current' "$T/f4b0.out")" 1
 check "a nobody-owned rules.debug.error with a future mtime leaves freshness at 'current'" "$(grep -c 'reason: current' "$T/f4b.out")" 1
 
-# A symlink at the hand-off path is never written through. A monitor change on the
-# dummy tunnel hands off the old monitor's kernel host route; the save happens before the hand-off, so the
-# error is reported with the new monitor already stored, and a second edit puts the old one back. The symlink
-# itself may be gone by then (the failed edit still runs the routes step, which consumes hand-off files), so
-# only its target is checked.
+# A symlink at the hand-off path is never written through (a core with StaticRoute::claim(), 27.1, gets no file there
+# and the edit succeeds). A monitor change on the dummy tunnel hands off the old monitor's kernel host route; the save
+# happens before the hand-off, so the error is reported with the new monitor already stored, and a second edit puts the
+# old one back. The symlink itself may be gone by then (the failed edit still runs the routes step, which consumes
+# hand-off files), so only its target is checked.
 UUID=$($PHP -d log_errors=0 "$TUNNEL" --json list | $PHP -d log_errors=0 -r '$d = json_decode(stream_get_contents(STDIN), true); foreach ($d["tunnels"] as $t) { if ($t["name"] === "rehearse") { echo $t["uuid"]; } }')
 OLDMON=$($PHP -d log_errors=0 "$TUNNEL" --json list | $PHP -d log_errors=0 -r '$d = json_decode(stream_get_contents(STDIN), true); foreach ($d["tunnels"] as $t) { if ($t["name"] === "rehearse") { echo $t["monitor"]; } }')
 GWUUID=$($PHP -d log_errors=0 -r '$x = simplexml_load_file("/conf/config.xml"); foreach ($x->OPNsense->Gateways->gateway_item as $g) { if ((string)$g->name === "rehearse") { echo $g["uuid"]; } }')
@@ -240,7 +240,12 @@ if [ -n "$UUID" ] && [ -n "$OLDMON" ] && [ -n "$GWUUID" ]; then
     NEWMON=198.51.100.3
     [ "$OLDMON" = "$NEWMON" ] && NEWMON=198.51.100.4
     echo "{\"uuid\":\"$UUID\",\"monitor\":\"$NEWMON\"}" | $PHP -d log_errors=0 "$TUNNEL" --json edit > "$T/f8.out" 2>&1
-    check "the edit reports the route hand-off file that already exists" "$(grep -c 'route hand-off file already exists' "$T/f8.out")" 1
+    if grep -qsF 'public static function claim(' /usr/local/opnsense/mvc/app/library/OPNsense/System/StaticRoute.php; then
+        check "the edit hands the old monitor's route to core's claim, with no error" \
+            "$(grep -c '"errors":\[\]' "$T/f8.out") $(grep -c 'route hand-off file' "$T/f8.out")" "1 0"
+    else
+        check "the edit reports the route hand-off file that already exists" "$(grep -c 'route hand-off file already exists' "$T/f8.out")" 1
+    fi
     check "the symlink's target is unchanged" "$(cat "$T/f8.target")" harmless
     cleanup_planted
     echo "{\"uuid\":\"$UUID\",\"monitor\":\"$OLDMON\"}" | $PHP -d log_errors=0 "$TUNNEL" --json edit > "$T/f8r.out" 2>&1
