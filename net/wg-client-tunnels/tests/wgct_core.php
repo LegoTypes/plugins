@@ -58,7 +58,7 @@ wgct_check($t, 'core: WireGuard\'s enable flag reads as the configuration holds 
     wgct_wireguard_enabled() === ($enabled !== [] && (string)$enabled[0] === '1'));
 
 /* a clamp rule through core's own rule class, as a filter reload builds it: wg1 is opt11's device, opt12 has none */
-$map = ['opt11' => ['if' => 'wg1', 'descr' => 'TUNA']];
+$map = ['opt11' => ['if' => 'wg1', 'descr' => 'TUNA'], 'lan' => ['if' => 'igc0', 'descr' => 'LAN']];
 $gateways = [];
 $clamp = function (string $opt, string $family, int $mss) use (&$map, &$gateways): array {
     $conf = wgct_clamp_rules([['interface' => $opt, 'family' => $family, 'max_mss' => $mss]])[0];
@@ -102,43 +102,140 @@ wgct_check($t, 'core: a log-only rule\'s line matches what its block rule\'s lin
     $conditions($lines($blocks)) === [$logWan, $logAnywhere, $logInner]);
 
 /* outbound NAT through core's own rule class and model, as a filter reload builds it: a rule has a row exactly when core
- * makes a nat line of it, on the same device and IP version */
+ * makes a line of it that is no comment, and the row says what the line does: nat or no nat, on the same device and for
+ * the same IP version. A line without a version is for both, unless the addresses in it are of one ($literal) */
 $natXml = new \SimpleXMLElement('<opnsense><nat><outbound><mode>hybrid</mode></outbound></nat></opnsense>');
 $lineOf = fn (array $conf): string => trim((string)new \OPNsense\Firewall\SNatRule($map, $conf));
-$agree = fn (string $line, array $rows, string $family): bool => $rows === []
-    ? preg_match('/^(#|no nat )/m', $line) === 1
-    : count($rows) === 1 && $rows[0]['loaded']
-        && str_starts_with($line, 'nat on wg1 ' . ($family === '' ? '' : "{$family} ") . 'from any ');
+$agree = function (string $line, array $rows, ?string $literal = null): bool {
+    if (preg_match('/^#/m', $line) === 1) {
+        return $rows === [];
+    }
+    return preg_match('/^(no )?nat on wg1 (inet6? )?from /', $line, $m) === 1 && count($rows) === 1 && $rows[0]['loaded']
+        && $rows[0]['nonat'] === (($m[1] ?? '') !== '')
+        && $rows[0]['ipprotocol'] === (trim($m[2] ?? '') ?: ($literal ?? 'inet46'));
+};
+$legacyConf = fn (\SimpleXMLElement $rule): array => \OPNsense\Core\Config::getInstance()->toArray(null, $rule);
+$legacyXml = fn (string $rule): \SimpleXMLElement => new \SimpleXMLElement(
+    "<opnsense><nat><outbound><mode>hybrid</mode><rule><interface>opt11</interface>{$rule}</rule></outbound></nat></opnsense>");
+$any = '<source><any>1</any></source><destination><any>1</any></destination>';
 $wrong = [];
-foreach (['' => [1, ''], '<ipprotocol>inet</ipprotocol>' => [1, 'inet'], '<ipprotocol>inet6</ipprotocol>' => [1, 'inet6'],
-    '<disabled>1</disabled>' => [0, ''], '<disabled/>' => [1, ''], '<disabled>0</disabled>' => [1, ''], '<nonat>1</nonat>' => [0, ''],
-    '<nonat/>' => [1, ''], '<nonat>0</nonat>' => [1, '']] as $more => [$want, $family]) {
-    $root = new \SimpleXMLElement('<opnsense><nat><outbound><mode>hybrid</mode><rule><interface>opt11</interface>'
-        . "<source><any>1</any></source><destination><any>1</any></destination>{$more}</rule></outbound></nat></opnsense>");
-    $line = $lineOf(\OPNsense\Core\Config::getInstance()->toArray(null, $root->nat->outbound->rule));
-    $rows = wgct_nat_rows($root, [], null)['rows'];
-    if (count($rows) !== $want || !$agree($line, $rows, $family)) {
-        $wrong[] = "{$more}: {$line}";
+foreach ([$any => null, "{$any}<ipprotocol/>" => null, "{$any}<ipprotocol>inet</ipprotocol>" => null, "{$any}<ipprotocol>inet6</ipprotocol>" => null,
+    "{$any}<disabled>1</disabled>" => null, "{$any}<disabled/>" => null, "{$any}<disabled>0</disabled>" => null,
+    "{$any}<nonat>1</nonat>" => null, "{$any}<nonat/>" => null, "{$any}<nonat>0</nonat>" => null,
+    "{$any}<nonat>1</nonat><target>192.0.2.2</target>" => null,
+    '<source><network>lan</network></source><destination><any>1</any></destination>' => null,
+    '<source><network>192.0.2.0/24</network></source><destination><any>1</any></destination>' => 'inet',
+    '<source><network>2001:db8:5::/64</network></source><destination><any>1</any></destination>' => 'inet6',
+    '<source><network>lan</network></source><destination><address>2001:db8::7</address></destination>' => 'inet6',
+    "{$any}<target>192.0.2.2</target>" => 'inet',
+    "{$any}<target>other-subnet</target><targetip>2001:db8::8</targetip><targetip_subnet>125</targetip_subnet>" => 'inet6'] as $rule => $literal) {
+    $root = $legacyXml($rule);
+    $line = $lineOf($legacyConf($root->nat->outbound->rule));
+    if (!$agree($line, wgct_nat_rows($root, [], null)['rows'], $literal)) {
+        $wrong[] = "{$rule}: {$line}";
     }
 }
-wgct_check($t, 'core: a legacy Outbound rule has a row exactly when core loads it as a nat line', $wrong === []);
-$stored = [];
-foreach ([[1, 'inet', []], [1, 'inet6', ['ipprotocol' => 'inet6']], [0, '', ['enabled' => '0']],
-    [0, '', ['nonat' => '1']]] as [$want, $family, $fields]) {
-    $node = (new \OPNsense\Firewall\Filter())->snatrules->rule->Add();
-    $node->setNodes($fields + ['interface' => 'opt11', 'source_net' => 'any']);
-    $line = $lineOf($node->serialize());
-    $stringFields = [];
-    foreach (['interface', 'ipprotocol', 'enabled', 'nonat', 'source_net'] as $field) {
-        $stringFields[$field] = $node->$field->getValue();
+wgct_check($t, 'core: a legacy Outbound rule has a row exactly when core loads it, for the IP version of its line', $wrong === []);
+
+/* a Source NAT rule in the model, and as the snapshot reads it. One model for every case, emptied in between: loading it
+ * asks configd, and waits for it where there is none */
+$snat = (new \OPNsense\Firewall\Filter())->snatrules->rule;
+$fill = function (array $rules) use ($snat): void {
+    foreach (array_keys(iterator_to_array($snat->iterateItems())) as $uuid) {
+        $snat->del($uuid);
     }
-    $rows = wgct_nat_rows($natXml, [$stringFields], null)['rows'];
-    if (count($rows) !== $want || !$agree($line, $rows, $family)) {
+    foreach ($rules as $uuid => $fields) {
+        $snat->Add(is_string($uuid) ? $uuid : null)->setNodes($fields + ['interface' => 'opt11', 'source_net' => 'any']);
+    }
+};
+$natFields = ['interface', 'ipprotocol', 'enabled', 'nonat', 'source_net', 'source_not', 'source_port', 'destination_net',
+    'destination_not', 'destination_port', 'protocol', 'tagged', 'sequence'];
+$asRead = function (iterable $nodes) use ($natFields): array {
+    $rules = [];
+    foreach ($nodes as $uuid => $node) {
+        foreach ($natFields as $field) {
+            $rules[$uuid][$field] = $node->$field->getValue();
+        }
+    }
+    return $rules;
+};
+$stored = [];
+foreach ([[], ['ipprotocol' => 'inet6'], ['enabled' => '0'], ['nonat' => '1'], ['nonat' => '1', 'ipprotocol' => 'inet6']] as $fields) {
+    $fill([$fields]);
+    $line = $lineOf($snat->sortedBy(['sequence'])[0]->serialize());
+    if (!$agree($line, wgct_nat_rows($natXml, $asRead($snat->iterateItems()), null)['rows'])) {
         $stored[] = json_encode($fields) . ": {$line}";
     }
 }
-wgct_check($t, 'core: a Source NAT rule has a row exactly when core loads it as a nat line', $stored === []);
-foreach (array_merge($wrong, $stored) as $line) {
+wgct_check($t, 'core: a Source NAT rule has a row exactly when core loads it, for the IP version of its line', $stored === []);
+
+/* the order: core sorts the Source NAT rules by sequence, and those of one sequence by uuid. Then the first line that
+ * takes a LAN's traffic decides, as in pf, and the plugin's verdict has to be the same */
+$sequences = [];
+foreach (['a0000000-0000-4000-8000-000000000001' => '100', '10000000-0000-4000-8000-000000000002' => '100',
+    '9b000000-0000-4000-8000-000000000003' => '100', '1e500000-0000-4000-8000-000000000004' => '100',
+    '00900000-0000-4000-8000-000000000005' => '100', '0a000000-0000-4000-8000-000000000006' => '1000',
+    'ff000000-0000-4000-8000-000000000007' => '20', '00000000-0000-4000-8000-000000000008' => '999999',
+    '20000000-0000-4000-8000-000000000009' => '9'] as $uuid => $sequence) {
+    $sequences[$uuid] = ['sequence' => $sequence];
+}
+for ($i = 0; $i < 40; $i++) {
+    $sequences[] = ['sequence' => (string)(100 * ($i % 3 + 1))];
+}
+$fill($sequences);
+$cores = array_map(fn ($node): string => $node->getAttributes()['uuid'], $snat->sortedBy(['sequence']));
+wgct_check($t, 'core: the Source NAT rules are in core\'s order, those of one sequence included',
+    function_exists('wgct_source_nat_order')
+    && count($cores) === 49 && array_map('strval', array_keys(wgct_source_nat_order($asRead($snat->iterateItems())))) === $cores);
+
+$new = $snat->Add();
+$new->setNodes(['interface' => 'opt11', 'source_net' => 'lan']);
+$last = $snat->sortedBy(['sequence'])[49] ?? null;
+wgct_check($t, 'core: a Source NAT rule added without a sequence, as Create and Edit add one, comes after all others',
+    $last !== null && $last->getAttributes()['uuid'] === $new->getAttributes()['uuid']);
+
+$automatic = ['pf' => ['opt11' => ['lan' => 'LAN networks', '127.0.0.0/8' => '127.0.0.0/8']]];
+$legacyLan = '<source><network>lan</network></source><destination><any>1</any></destination><ipprotocol>inet</ipprotocol>';
+$noNat = ['nonat' => '1', 'source_net' => 'any'];
+$fromLan = ['source_net' => 'lan'];
+$order = [];
+/* description => [Source NAT rules by sequence, legacy rule or '', with the automatic rules] */
+foreach ([
+    'everything, then automatic (no nat decides)' => [[100 => $noNat], '', true],
+    'everything, then Source NAT' => [[100 => $noNat, 200 => $fromLan], '', false],
+    'Source NAT, then everything' => [[200 => $noNat, 100 => $fromLan], '', false],
+    'everything, then legacy' => [[100 => $noNat], $legacyLan, false],
+    'legacy everything, then automatic' => [[], "{$any}<nonat>1</nonat>", true],
+    'legacy everything after Source NAT' => [[100 => $fromLan], "{$any}<nonat>1</nonat>", true],
+    'the same source, then Source NAT' => [[100 => ['nonat' => '1'] + $fromLan, 200 => $fromLan], '', false],
+    'the same source, then automatic' => [[100 => ['nonat' => '1'] + $fromLan], '', true],
+    'disabled everything, then automatic' => [[100 => ['enabled' => '0'] + $noNat], '', true],
+    'IPv6 everything, then automatic' => [[100 => ['ipprotocol' => 'inet6'] + $noNat], '', true],
+    'negated any, then Source NAT' => [[100 => ['source_not' => '1', 'destination_not' => '1'] + $noNat, 200 => $fromLan], '', false],
+    'TCP alone, then Source NAT' => [[100 => ['protocol' => 'TCP'] + $noNat, 200 => $fromLan], '', false],
+    'one destination, then Source NAT' => [[100 => ['destination_net' => '192.0.2.0/24'] + $noNat, 200 => $fromLan], '', false],
+    'one tag, then Source NAT' => [[100 => ['tagged' => 'voip'] + $noNat, 200 => $fromLan], '', false],
+] as $desc => [$rules, $legacyRule, $withAutomatic]) {
+    $fill(array_map(fn (int $sequence, array $fields): array => $fields + ['sequence' => (string)$sequence], array_keys($rules), $rules));
+    $root = $legacyRule === '' ? $natXml : $legacyXml($legacyRule);
+    /* core's priorities: 50 the Source NAT rules (pf.inc), 100 the legacy ones, 200 the automatic ones (filter.inc) */
+    $natLines = array_map(fn ($node): string => $lineOf($node->serialize()), $snat->sortedBy(['sequence']));
+    if ($legacyRule !== '') {
+        $natLines[] = $lineOf($legacyConf($root->nat->outbound->rule));
+    }
+    foreach ($withAutomatic ? array_keys($automatic['pf']['opt11']) : [] as $network) {
+        $natLines[] = $lineOf(['destination' => ['any' => true], 'interface' => 'opt11', 'ipprotocol' => 'inet', 'source' => ['network' => $network]]);
+    }
+    /* the first line for IPv4 from the LAN to anywhere, in any protocol */
+    $first = array_values(preg_grep('/^(no )?nat on wg1 (inet )?from (any|\(igc0:network\)) to any( ->|$)/', $natLines))[0] ?? 'no nat';
+    $read = wgct_nat_rows($root, $asRead($snat->iterateItems()), $withAutomatic ? $automatic : null);
+    $verdict = wgct_nat_on($read['rows'], 'opt11')['loaded']['inet'] !== [];
+    if ($verdict !== str_starts_with($first, 'nat ')) {
+        $order[] = "{$desc}: the plugin says " . ($verdict ? 'covered' : 'not covered') . "\n      |   " . implode("\n      |   ", $natLines);
+    }
+}
+wgct_check($t, 'core: a LAN\'s traffic is covered exactly when the first of core\'s lines that takes it is a nat line', $order === []);
+foreach (array_merge($wrong, $stored, $order) as $line) {
     echo "      | {$line}\n";
 }
 
