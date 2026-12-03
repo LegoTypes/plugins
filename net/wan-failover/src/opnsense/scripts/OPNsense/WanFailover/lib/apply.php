@@ -51,26 +51,87 @@ require_once __DIR__ . '/planner.php';
  *    change once it has re-read the configuration. A name the snapshot has no monitor reading for is waited for too.
  *  - absent: the WANs with no running monitor (no socket, or no live dpinger): nothing can show the change, and only
  *    core's full routing reconfigure starts their monitor again.
- * A WAN whose monitor is silent (core prints "~": just started, or its sends fail, as on a link that is down) is in
- * neither: the watcher records no status for it, and core reads its flag from the configuration.
+ *  - nodata: the holds among the WANs without a reading, their monitor absent or silent (core prints "~": just
+ *    started, or its sends fail, as on a link that is down). The watcher skips these and keeps what it last recorded,
+ *    and core takes that record over the saved force_down (wf_watcher_forget()).
+ * A silent WAN is in neither wait nor absent: the watcher has nothing to show for it.
  *
  * @param array<string, bool> $changes gateway name => the force_down saved
  * @param array<string, array> $wans wf_snapshot()'s wans
- * @return array{wait: array<string, bool>, absent: list<string>}
+ * @return array{wait: array<string, bool>, absent: list<string>, nodata: list<string>}
  */
 function wf_watcher_plan(array $changes, array $wans): array
 {
     $wait = [];
     $absent = [];
+    $nodata = [];
     foreach ($changes as $name => $down) {
         $w = $wans[$name] ?? [];
-        if (array_key_exists('sock_age', $w) && $w['sock_age'] === null) {
+        $gone = array_key_exists('sock_age', $w) && $w['sock_age'] === null;
+        if ($down && ($gone || !empty($w['tilde']))) {
+            $nodata[] = (string)$name;
+        }
+        if ($gone) {
             $absent[] = (string)$name;
         } elseif (empty($w['tilde'])) {
             $wait[(string)$name] = (bool)$down;
         }
     }
-    return ['wait' => $wait, 'absent' => $absent];
+    return ['wait' => $wait, 'absent' => $absent, 'nodata' => $nodata];
+}
+
+/**
+ * The held WANs core's gateway watcher still has as up.
+ *
+ * @param array{watcher: callable(): array<string, string>} $io
+ * @param list<string> $held
+ * @return list<string>
+ */
+function wf_watcher_up(array $io, array $held): array
+{
+    $seen = ($io['watcher'])();
+    return array_values(array_filter($held, fn (string $n): bool => isset($seen[$n]) && !str_contains($seen[$n], 'down')));
+}
+
+/**
+ * Make core's gateway watcher forget what it last recorded for a held WAN whose monitor has no reading. For such a WAN
+ * return_gateways_status() answers the watcher's record, not the saved force_down, so one whose monitor went before it
+ * read any loss (a link gone and routing reconfigured) stays up to the gateway groups, and their rules keep sending
+ * new connections to it, for as long as its link is down. Nothing but a restart clears a record, so the watcher, and no
+ * monitor, is restarted through core's own service action; without a record core reads the flag.
+ *
+ * The caller holds the gateway lock, and it is kept until the new record is whole: the restarted watcher takes every
+ * gateway for down, then finds it up and raises one alarm for all of them, which must be dropped, as core's alarm hook
+ * may kill states of gateways that never changed. The caller's replay then applies what did.
+ *
+ * @param array{configd: callable(string, list<string>): string, watcher: callable(): array<string, string>,
+ *              status: callable(): array<string, string>, sleep: callable(int): int, log: callable(string, int=): void} $io
+ * @param list<string> $held the held WANs that may have such a record; nothing is done when none has
+ */
+function wf_watcher_forget(array $io, array $held): void
+{
+    $up = wf_watcher_up($io, $held);
+    if ($up === []) {
+        return;
+    }
+    $names = implode(',', $up);
+    ($io['log'])("core's gateway watcher still has {$names} as up: it is restarted, so the gateway groups leave {$names}");
+    ($io['configd'])('service restart', ['dpinger', ':watcher:']);
+    for ($i = 0; ; $i++) {
+        $seen = ($io['watcher'])();
+        $first = array_filter(($io['status'])(), fn (string $st, string $n): bool
+            => ($seen[$n] ?? '') === 'down' && !str_contains($st, 'down'), ARRAY_FILTER_USE_BOTH);
+        if ($seen !== [] && $first === [] && wf_watcher_up(['watcher' => fn (): array => $seen], $up) === []) {
+            break;
+        }
+        if ($i >= WF_WATCHER_RESTART_SECONDS) {
+            ($io['log'])("core's gateway watcher did not record every gateway within " . WF_WATCHER_RESTART_SECONDS
+                . " s of its restart: the gateway groups may keep {$names}", LOG_WARNING);
+            break;
+        }
+        ($io['sleep'])(1);
+    }
+    ($io['sleep'])(WF_WATCHER_ALARM_SECONDS);
 }
 
 /**
@@ -86,16 +147,20 @@ function wf_watcher_plan(array $changes, array $wans): array
  *  - the configuration changed outside the engine ($foreign: a backup restored or a revision reverted, which may
  *    change any gateway field);
  *  - the package is being removed, and its actions with it.
+ * Before either ends, a hold the watcher cannot show is cleared from its record (wf_watcher_forget()): before the full
+ * reconfigure, because that restarts every monitor, and a watcher started after it would have no record for any of them.
  *
  * @param array{configd: callable(string, list<string>): string, watcher: callable(): array<string, string>,
- *              sleep: callable(int): int, log: callable(string, int=): void} $io
- * @param array{wait: array<string, bool>, absent: list<string>} $plan wf_watcher_plan()
+ *              status: callable(): array<string, string>, sleep: callable(int): int, log: callable(string, int=): void} $io
+ * @param array{wait: array<string, bool>, absent: list<string>, nodata: list<string>} $plan wf_watcher_plan()
  * @param list<string> $drift the watcher contract's drift (wf_contract_watcher())
  * @return bool false when the full reconfigure ran and answered "failed"
  */
 function wf_force_down_resync(array $io, array $plan, array $drift, bool $foreign, bool $removal): bool
 {
     $why = null;
+    $shown = false;
+    $unshown = $plan['nodata'];
     if ($foreign || $removal) {
         /* the full reconfigure, by rule: nothing to say */
     } elseif ($drift !== []) {
@@ -109,19 +174,26 @@ function wf_force_down_resync(array $io, array $plan, array $drift, bool $foreig
                 $seen = ($io['watcher'])();
                 $pending = array_keys(array_filter($plan['wait'], fn (bool $down, string $n): bool
                     => !isset($seen[$n]) || ($seen[$n] === 'force_down') !== $down, ARRAY_FILTER_USE_BOTH));
-                if ($pending === []) {
-                    return true;
-                }
-                if ($i >= WF_WATCHER_CONFIRM_SECONDS) {
+                $shown = $pending === [];
+                if ($shown || $i >= WF_WATCHER_CONFIRM_SECONDS) {
                     break;
                 }
                 ($io['sleep'])(1);
             }
-            $why = 'the gateway watcher did not show ' . implode(',', $pending) . ' as saved within '
-                . WF_WATCHER_CONFIRM_SECONDS . ' s';
+            if (!$shown) {
+                $why = 'the gateway watcher did not show ' . implode(',', $pending) . ' as saved within '
+                    . WF_WATCHER_CONFIRM_SECONDS . ' s';
+                $unshown = array_merge($unshown, array_filter($pending, fn (string $n): bool => $plan['wait'][$n]));
+            }
         } else {
             $why = 'gateway watcher not reloaded (' . ($reply === '' ? 'no reply' : $reply) . ')';
         }
+    }
+    if (!$removal) {
+        wf_watcher_forget($io, $unshown);
+    }
+    if ($shown) {
+        return true;
     }
     if ($why !== null) {
         ($io['log'])("{$why}: full routing reconfigure instead");
@@ -221,9 +293,22 @@ function wf_apply(array $plan, array $state, array $snap, array $io): array
     if ($replay !== []) {
         /* an apply resumed after a crash runs no re-sync of its own, and the crash may have come before the first
          * one: the watcher is told again, which costs nothing when it already knows */
-        if (!$removal && ($plan['redo_apply'] !== [] || $plan['redo_replay'] !== [])
-            && ($snap['contract']['watcher'] ?? []) === []) {
+        $redo = array_merge($plan['redo_apply'], $plan['redo_replay']);
+        if (!$removal && $redo !== [] && ($snap['contract']['watcher'] ?? []) === []) {
             ($io['configd'])('wanfailover watcher_reload', []);
+        }
+        /* nor may the crash have left a held WAN in the watcher's record as up */
+        $up = $removal ? [] : wf_watcher_up($io, wf_watcher_plan(array_fill_keys(array_intersect($redo, $plan['held_now']), true),
+            $snap['wans'])['nodata']);
+        if ($up !== [] && ($io['gw_lock'])()) {
+            try {
+                wf_watcher_forget($io, $up);
+            } finally {
+                ($io['gw_unlock'])();
+            }
+        } elseif ($up !== []) {
+            $log("core's gateway watcher still has " . implode(',', $up) . ' as up, and the gateway lock is busy: the gateway '
+                . 'groups may keep ' . implode(',', $up));
         }
         sort($replay);
         $want = [];

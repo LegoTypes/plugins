@@ -137,6 +137,8 @@ function wf_contract_routes_fallback(array $removal): bool
  * a gateway's status: in dpinger.inc itself up to 26.7, in StaticRoute.php, which dpinger.inc asks, from 27.1. A
  * drift here blocks nothing: the apply then runs core's full routing reconfigure, which
  * restarts every monitor.
+ * REMOVE WITH 26.7: dpinger.inc's own status line is no longer looked for; the delegation to StaticRoute.php and that file's line
+ * stay.
  *
  * @param ?string $watcherScript core's gateway_watcher.php (WF_CORE_WATCHER_SCRIPT), null when unreadable
  * @param ?string $dpingerInc core's dpinger.inc (WF_CORE_DPINGER_INC), null when unreadable
