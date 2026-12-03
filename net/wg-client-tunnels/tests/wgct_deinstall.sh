@@ -234,10 +234,13 @@ release_wan_b() {
 settled() {
     settle 90 || { FAIL=$((FAIL + 1)); echo "[FAIL] a run was still in flight 90 s later (line $1)"; }
 }
-# held_by_tick: wait (at most 10 s) until the tick started in the background holds health.lock
+# held_by_tick: wait (at most 10 s) until the tick started in the background waits for the gateway lock, which it opens
+# only once it holds health.lock. Seen in its open files: a probe that took health.lock, even for an instant, could meet
+# the tick's own attempt, which does not wait, and the tick would skip
 held_by_tick() {
     n=0
-    while [ "$n" -lt 100 ] && kill -0 "$TICK" 2> /dev/null && /usr/local/bin/flock -n "$RUN/health.lock" true; do
+    while [ "$n" -lt 100 ] && kill -0 "$TICK" 2> /dev/null \
+        && ! procstat -h -f "$TICK" 2> /dev/null | grep -q 'filter_reload_gateway[.]lock'; do
         sleep 0.1
         n=$((n + 1))
     done

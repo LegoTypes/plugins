@@ -264,7 +264,8 @@ switch ($argv[1]) {
 PHPEOF
 
 # lists.php BEFORE AFTER: "same" when both lists match once `held` and the per-tunnel fields added since (`pins` and
-# `pinned` by 3.8, `interface_enabled` by 3.15) are set aside, then each `held`
+# `pinned` by 3.8, `interface_enabled` by 3.15) are set aside, and from BEFORE, which 3.7_1's own code lists, its
+# render-failed finding: it cannot read the render record 3.15 writes. Then each `held`
 cat > "$T/lists.php" <<'PHPEOF'
 <?php
 $a = json_decode((string)file_get_contents($argv[1]), true);
@@ -282,6 +283,7 @@ $strip = function (array $list): array {
     }
     return $list;
 };
+$a['global'] = array_values(array_filter($a['global'] ?? [], fn (array $f): bool => ($f['code'] ?? '') !== 'render-failed'));
 $a = $strip($a);
 $b = $strip($b);
 echo $a === $b && $a['tunnels'] !== [] ? 'same' : 'different', "\n", json_encode($ha), "\n", json_encode($hb), "\n";
