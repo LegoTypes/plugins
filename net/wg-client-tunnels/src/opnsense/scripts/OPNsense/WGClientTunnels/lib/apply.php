@@ -640,9 +640,9 @@ function wgct_with_rule_rows(array $result, callable $rows): array {
  * @return ?string null when pf holds it
  */
 function wgct_rules_unloaded(array $rows, array $types, ?array $pfLines, bool $repaired): ?string {
-    $pending = array_filter($rows, fn (array $row): bool => $row['state'] === 'pending' && in_array($row['type'], $types, true));
+    $waiting = array_filter($rows, fn (array $row): bool => in_array($row['state'], WGCT_RULE_WAITING_STATES, true) && in_array($row['type'], $types, true));
     return match (true) {
-        $pending === [] => null,
+        $waiting === [] => null,
         $pfLines === null => 'saved, but pf could not be read, so it is not known whether the new rules are loaded; show the rules again to see',
         $pfLines === [] => 'saved, but packet filtering is turned off (Firewall: Settings: Advanced), so no rule is loaded until it is on',
         $repaired => 'saved, but pf does not hold the new rules yet; the plugin asks for another reload by itself',
@@ -1939,7 +1939,7 @@ function wgct_apply_selftest(): int {
     $off = $says($inState('pending', 'pending'), ['wan_pins'], []);
     wgct_check($t, 'rules: packet filtering turned off => said, as no reload can load a rule then', $off !== null && str_contains($off, 'packet filtering is turned off')
         && !str_contains($off, 'by itself') && $says($inState('none', 'none'), ['wan_pins'], []) === null);
-    $unread = $says($inState('pending', 'pending'), ['inner_source'], null);
+    $unread = $says($inState('unknown', 'unknown'), ['inner_source'], null);
     wgct_check($t, 'rules: pf could not be read => not known whether the rules are loaded, and no claim that they are not',
         $unread !== null && str_contains($unread, 'could not be read') && !str_contains($unread, 'does not hold'));
     wgct_check($t, 'rules: the rows join a result; a failure to read them after a save is noted and the result stays, before a save it fails the command',

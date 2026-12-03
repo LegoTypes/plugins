@@ -237,6 +237,22 @@
             return $.map(errors, function (m) { return $('<div class="alert alert-danger"/>').text(m); });
         }
 
+        /* Did a save's reply get lost, so that nothing tells whether it was saved? A refusal of the API's own has a title
+         * (core's UserException: a read-only user) and comes before any save */
+        function replyLost(r, status) {
+            return status !== 'success' && !(r && r.errorTitle);
+        }
+
+        /* the errors of a save that did not go through, or perhaps did */
+        function saveErrors(r, status, lostText) {
+            var alerts = errorAlerts(errorList(r, status));
+            if (replyLost(r, status)) {
+                alerts.push($('<div class="alert alert-warning"/>').text(lostText
+                    || "{{ lang._('The change may have been saved all the same. Reload the page to see what is stored before you try again.') }}"));
+            }
+            return alerts;
+        }
+
         /* where a notice's page link leads, or '' for a notice without one (actions.php wgct_notice()) */
         function noticeHref(page, id) {
             if (!Object.prototype.hasOwnProperty.call(pageNames, page)) {
@@ -268,10 +284,11 @@
             return list;
         }
 
-        function resultBody(r, status) {
+        /* alerts: what is shown for the errors, when that is more than the errors themselves */
+        function resultBody(r, status, alerts) {
             var body = $('<div/>');
             var errors = errorList(r, status);
-            body.append(errorAlerts(errors));
+            body.append(alerts || errorAlerts(errors));
             var lines = errors.length && !(r && 'changes' in r) ? [] : resultLines(r);
             if (lines.length) {
                 body.append($('<pre/>').text(lines.join('\n')));
@@ -288,7 +305,18 @@
             });
         }
 
-        /* applyUuid/applyName: the uuid and name of a tunnel that is saved (Create, or an earlier Apply); when
+        /* what could not be read or previewed, so nothing was saved */
+        function showFailure(title, r, status) {
+            BootstrapDialog.show({
+                type: BootstrapDialog.TYPE_DANGER,
+                title: title,
+                message: resultBody(r, status),
+                buttons: [{label: "{{ lang._('Close') }}", action: function (d) { d.close(); }}]
+            });
+        }
+
+        /* The outcome of a save, or of an Apply.
+         * applyUuid/applyName: the uuid and name of a tunnel that is saved (Create, or an earlier Apply); when
          * its apply did not complete, the dialog offers "Apply again" -- the finding apply-pending
          * stays until one completes. applyName is the tunnel's own name, never the dialog title
          * (a title like "Rebind NAME" must not become the next dialog's "Apply Rebind NAME"). */
@@ -302,7 +330,8 @@
                     action: function (d) { d.close(); runApply(applyUuid, applyName); }
                 });
             }
-            var body = resultBody(r, status);
+            var body = resultBody(r, status, saveErrors(r, status, applyUuid
+                ? "{{ lang._('The apply may still be running. The finding apply-pending stays in the list until it is complete.') }}" : ''));
             if (r && r.saved === true && failed) {
                 /* the config write happened even though something after it did not finish -- never let
                  * that read as a lost change. The wording follows what the dialog actually
@@ -393,6 +422,7 @@
             log: "{{ lang._('Log only') }}",
             'log shared-endpoint': "{{ lang._('Log only, though another enforced tunnel blocks one of its endpoints') }}",
             pending: "{{ lang._('Not loaded yet') }}",
+            unknown: "{{ lang._('Not known: pf could not be read. Open this again.') }}",
             'none left-to-you': "{{ lang._('None: left to you') }}",
             'none option-off': "{{ lang._('None: off in Settings') }}",
             'none plugin-off': "{{ lang._('None: the plugin is disabled') }}",
@@ -404,9 +434,10 @@
             'none interface-off': "{{ lang._('None: the interface is disabled') }}"
         };
 
-        /* a state this page has no text for is shown as it is, never as another one and never as nothing */
+        /* A state this page has no text for is shown as it is, never as another one and never as nothing. With pf not
+         * read, the reason for having no rule says nothing of what pf holds */
         function ruleStateText(state, reason) {
-            var key = reason ? state + ' ' + reason : String(state);
+            var key = reason && state !== 'unknown' ? state + ' ' + reason : String(state);
             if (Object.prototype.hasOwnProperty.call(ruleStates, key)) {
                 return ruleStates[key];
             }
@@ -414,6 +445,11 @@
                 return "{{ lang._('Still in pf until the next reload') }}";
             }
             return "{{ lang._('Unknown state') }}" + ': ' + key;
+        }
+
+        /* does pf hold what was asked for? Not while the rule waits, nor in a state that is not known */
+        function ruleSettled(row) {
+            return $.inArray(row.state, ['blocking', 'partial', 'log', 'none']) !== -1;
         }
 
         function ruleLabel(type) {
@@ -485,7 +521,7 @@
                 body.append($('<tr/>').append($('<th/>').text(ruleLabel(plain(row.type))), $('<td/>').append(ruleState(row))));
             });
             var node = $('<div/>').append($('<table class="table table-condensed"/>').append(body));
-            if (rows.some(function (row) { return row.state === 'pending'; })) {
+            if (!rows.every(ruleSettled)) {
                 node.append($('<p/>').text("{{ lang._('A rule that is not loaded yet needs a reload of the firewall rules, which can take a moment. Firewall rules on the tunnel\'s row shows when it is loaded.') }}"));
             }
             return node;
@@ -503,20 +539,25 @@
             var box = function (row, name, checked) {
                 return $('<input type="checkbox"/>').attr('aria-label', ruleLabel(plain(row.type)) + ': ' + name).prop('checked', checked === true);
             };
-            /* Enabled is greyed out while Create is off, and keeps its value for when Create comes back on */
+            /* Enabled is greyed out while Create is off, and shows the stored value then, which is what stays (the word
+             * off). With Create on again it shows what was chosen here */
             var settle = function () {
                 $.each(types, function (type, t) {
+                    var create = t.create.prop('checked');
                     t.create.prop('disabled', !enabled);
-                    t.enabled.prop('disabled', !enabled || !t.create.prop('checked'));
+                    t.enabled.prop('checked', create ? t.chosen : t.stored).prop('disabled', !enabled || !create);
                 });
             };
             $.each(rows, function (i, row) {
                 var t = {
                     create: box(row, "{{ lang._('Create') }}", row.create),
                     enabled: box(row, "{{ lang._('Enabled') }}", row.enabled),
+                    stored: row.enabled === true,
+                    chosen: row.enabled === true,
                     state: $('<td/>').append(ruleState(row))
                 };
                 types[row.type] = t;
+                t.enabled.on('change', function () { t.chosen = t.enabled.prop('checked'); });
                 t.create.add(t.enabled).on('change', function () {
                     settle();
                     onChange();
@@ -567,7 +608,7 @@
                     return;
                 }
                 if (errorList(shown, shownStatus).length > 0) {
-                    showResult(title(), shown, shownStatus);
+                    showFailure(title(), shown, shownStatus);
                     return;
                 }
                 var stored = [];  // the rows as last read: what the boxes are compared with
@@ -600,21 +641,22 @@
                         settle();
                     }
                 };
-                /* the save's reply: whether it was saved comes first, as an error after it is no failed save */
+                /* The save's reply: whether it was saved comes first, as an error after it is no failed save. With the
+                 * reply lost, what is stored is not known, so no table is left that says so */
                 var tell = function (r, status) {
                     var errors = errorList(r, status);
                     var saved = !!r && r.saved === true;
                     var rows = (r && r.rules) || [];
                     said.empty();
                     if (saved) {
-                        var loaded = errors.length === 0 && rows.length > 0 && !rows.some(function (row) { return row.state === 'pending'; });
+                        var loaded = errors.length === 0 && rows.length > 0 && rows.every(ruleSettled);
                         said.append($('<div class="alert"/>').addClass(errors.length ? 'alert-warning' : 'alert-success').text(loaded
                             ? "{{ lang._('Saved. The firewall has loaded the rules as shown.') }}" : "{{ lang._('Saved.') }}"));
                     } else if (errors.length === 0) {
                         said.append($('<div class="alert alert-info"/>').text("{{ lang._('Nothing to change.') }}"));
                     }
-                    said.append(errorAlerts(errors), noticeList(r && r.notices));
-                    if (saved || errors.length === 0) {
+                    said.append(saveErrors(r, status), noticeList(r && r.notices));
+                    if (saved || errors.length === 0 || replyLost(r, status)) {
                         render(rows);
                     }
                 };
@@ -642,8 +684,9 @@
                             return;
                         }
                         busy(false);
-                        if (errorList(preview, previewStatus).length > 0) {
-                            tell(preview, previewStatus);
+                        var refusal = errorList(preview, previewStatus);
+                        if (refusal.length > 0) {
+                            said.empty().append(errorAlerts(refusal));
                         } else if ((preview.notices || []).length > 0) {
                             confirmPreview(title(), preview, previewStatus, "{{ lang._('Save') }}", run);
                         } else {
@@ -682,7 +725,7 @@
                     return;
                 }
                 if (errorList(first, firstStatus).length > 0) {
-                    showResult(title(), first, firstStatus);
+                    showFailure(title(), first, firstStatus);
                     return;
                 }
                 var said = $('<div/>').append(noticeList(first.notices));
@@ -743,7 +786,7 @@
                     return;
                 }
                 if (!data || status !== 'success' || data.status !== 'ok') {
-                    showResult("{{ lang._('Upstream tunnels') }}", null, status);
+                    showFailure("{{ lang._('Upstream tunnels') }}", null, status);
                     return;
                 }
                 options = data;
@@ -1023,12 +1066,9 @@
                         return;
                     }
                     handleFormValidation('frm_dialogCreate', (status === 'success' && r && r.validations) || {});
-                    var box = $('#wgct-create-errors').empty();
-                    $.each(errorList(r, status), function (i, m) { box.append($('<div class="alert alert-danger"/>').text(m)); });
-                    if (status !== 'success') {
-                        /* the request died after the save, perhaps: the list shows apply-pending and an Apply button then */
-                        box.append($('<div class="alert alert-warning"/>').text("{{ lang._('If the tunnel appears in the list with the finding apply-pending, it was saved: press its Apply button.') }}"));
-                    }
+                    /* the request died after the save, perhaps: the list shows apply-pending and an Apply button then */
+                    $('#wgct-create-errors').empty().append(saveErrors(r, status,
+                        "{{ lang._('If the tunnel appears in the list with the finding apply-pending, it was saved: press its Apply button.') }}"));
                 });
             };
             var missing = [];
@@ -1084,7 +1124,7 @@
                             /* saved === true even with an apply error still means the route write happened: the
                              * form closes, and the result shows the changes plus the error */
                             if (status !== 'success' || !r || r.saved !== true) {
-                                $('#wgct-rebind-errors').empty().append(errorAlerts(errorList(r, status)));
+                                $('#wgct-rebind-errors').empty().append(saveErrors(r, status));
                                 return;
                             }
                             $('#dialogRebind').modal('hide');
@@ -1254,7 +1294,7 @@
                     return;
                 }
                 if (!data || status !== 'success' || data.status !== 'ok') {
-                    showResult(titleText("{{ lang._('Edit') }} " + plain(t.name)), data, status);
+                    showFailure(titleText("{{ lang._('Edit') }} " + plain(t.name)), data, status);
                     return;
                 }
                 /* edit_form's reply carries the same choices as the choices action (plus form); wansFor() reads
@@ -1299,46 +1339,36 @@
                 $('#btn_dialogEdit_save').prop('disabled', on);
                 $('#btn_dialogEdit_save_progress').toggleClass('fa fa-spinner fa-pulse', on);
             };
-            var formErrors = function (r, status) {
+            var formErrors = function (r, status, alerts) {
                 handleFormValidation('frm_dialogEdit', (status === 'success' && r && r.validations) || {});
-                var box = $('#wgct-edit-errors').empty();
-                $.each(errorList(r, status), function (i, m) { box.append($('<div class="alert alert-danger"/>').text(m)); });
+                $('#wgct-edit-errors').empty().append(alerts);
             };
             busy(true);
             ajaxCall(url, $.extend({}, data, {dry: '1'}), function (preview, previewStatus) {
                 busy(false);
                 /* a refusal with field messages only has no error lines: result 'failed' decides, not errorList */
                 if (!preview || preview.result === 'failed' || errorList(preview, previewStatus).length > 0) {
-                    formErrors(preview, previewStatus);
+                    formErrors(preview, previewStatus, errorAlerts(errorList(preview, previewStatus)));
                     return;
                 }
-                handleFormValidation('frm_dialogEdit', {});
+                formErrors(preview, previewStatus, []);
                 if (resultLines(preview).length === 0) {
-                    $('#wgct-edit-errors').empty().append($('<div class="alert alert-info"/>').text("{{ lang._('Nothing to change.') }}"));
+                    $('#wgct-edit-errors').append($('<div class="alert alert-info"/>').text("{{ lang._('Nothing to change.') }}"));
                     return;
                 }
-                BootstrapDialog.show({
-                    type: BootstrapDialog.TYPE_WARNING,
-                    title: title,
-                    message: resultBody(preview, previewStatus),
-                    buttons: [
-                        {label: "{{ lang._('Cancel') }}", action: function (d) { d.close(); }},
-                        {label: "{{ lang._('Save') }}", cssClass: 'btn-primary', action: function (d) {
-                            d.close();
-                            busy(true);
-                            ajaxCall(url, data, function (r, status) {
-                                busy(false);
-                                /* every reply: a failure after the save still changed the tunnel */
-                                refreshAll();
-                                if (status === 'success' && r && (r.saved === true || r.result === 'unchanged')) {
-                                    $('#dialogEdit').modal('hide');
-                                    showResult(title, r, status, r.saved === true ? st.uuid : null, st.name);
-                                    return;
-                                }
-                                formErrors(r, status);
-                            });
-                        }}
-                    ]
+                confirmPreview(title, preview, previewStatus, "{{ lang._('Save') }}", function () {
+                    busy(true);
+                    ajaxCall(url, data, function (r, status) {
+                        busy(false);
+                        /* every reply: a failure after the save still changed the tunnel */
+                        refreshAll();
+                        if (status === 'success' && r && (r.saved === true || r.result === 'unchanged')) {
+                            $('#dialogEdit').modal('hide');
+                            showResult(title, r, status, r.saved === true ? st.uuid : null, st.name);
+                            return;
+                        }
+                        formErrors(r, status, saveErrors(r, status));
+                    });
                 });
             });
         }
@@ -1477,7 +1507,14 @@
         $('#reconfigureAct').SimpleActionButton({
             onPreAction: function () {
                 var dfObj = new $.Deferred();
-                saveFormToEndpoint('/api/wgclienttunnels/settings/set', 'frm_general', function () { dfObj.resolve(); }, true, function () { dfObj.reject(); });
+                saveFormToEndpoint('/api/wgclienttunnels/settings/set', 'frm_general', function () { dfObj.resolve(); }, true, function (r) {
+                    dfObj.reject();
+                    /* field messages are in the form, and core shows a refusal of the API's in a dialog of its own; a lost
+                     * reply, which has neither, is told by nobody else */
+                    if (!(r && r.validations) && replyLost(r, 'error')) {
+                        showResult("{{ lang._('Settings') }}", r, 'error');
+                    }
+                });
                 return dfObj;
             },
             onAction: function () { refreshAll(); }

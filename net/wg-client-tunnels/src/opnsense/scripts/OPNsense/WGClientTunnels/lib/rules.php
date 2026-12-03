@@ -48,6 +48,9 @@ const WGCT_RULE_WORDS = ['block', 'log', 'off'];
 /* a request's word for a type that stays as it is stored; it is no word of a choice (wgct_rule_with()) */
 const WGCT_RULE_KEEP = 'keep';
 
+/* the states of a row (wgct_rule_rows()) that do not say pf holds what was asked for */
+const WGCT_RULE_WAITING_STATES = ['pending', 'unknown'];
+
 /* the rule types as the settings page labels their options */
 const WGCT_RULE_LABELS = ['wan_pins' => 'WAN pins', 'inner_source' => 'Only NATed traffic into tunnels'];
 
@@ -380,8 +383,9 @@ function wgct_no_rule_reason(array $t, array $switch, bool $create): string {
  *   - log: its log-only rules are there with their endpoints, and no block rule of the plugin's holds one of them, but
  *     for another tunnel that blocks, which the reason shared-endpoint then says;
  *   - none: it should have no rule (reason says why) and pf holds none of either form;
- *   - pending: anything else, so also a rule that should be gone, whose reason says why, and any rule while pf could
- *     not be read.
+ *   - pending: anything else, so also a rule that should be gone, whose reason says why;
+ *   - unknown: pf could not be read, so nothing is said of what it holds, whatever the tunnel should have. The reason
+ *     still says why it should have no rule.
  * Only the plugin's labels count, never a rule the user wrote for the same endpoint.
  * A label names an interface by its key, and only what the configuration still has can be looked for. Until the filter
  * reload these leftovers are therefore not seen:
@@ -399,7 +403,7 @@ function wgct_no_rule_reason(array $t, array $switch, bool $create): string {
  * @return list<array{type: string, create: bool, enabled: bool, mode: string, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool}>}>
  *         in WGCT_RULE_TYPES order. held_by is empty unless the mode is log. ids are the labels of the rules the tunnel
  *         should have, loaded when pf holds one with every endpoint the tunnel has in it, shared for the WAN pin that
- *         blocks; with shared-endpoint the rule that blocks comes first. state is blocking, partial, log, pending or none
+ *         blocks; with shared-endpoint the rule that blocks comes first. state is blocking, partial, log, none, pending or unknown
  * @throws \InvalidArgumentException when $derived has no such tunnel
  */
 function wgct_rule_rows(array $derived, string $uuid, array $switches, array $choices, ?array $pfLines): array {
@@ -433,7 +437,7 @@ function wgct_rule_rows(array $derived, string $uuid, array $switches, array $ch
         $reason = '';
         if ($rules === []) {
             $reason = wgct_no_rule_reason($t, $switches[$type], $choice[$type]['create']);
-            $state = $pfLines === null || $logs || $blocksOwn ? 'pending' : 'none';
+            $state = $logs || $blocksOwn ? 'pending' : 'none';
         } elseif ($mode === 'block') {
             $state = $loaded && !$logs ? $whole : 'pending';
         } else {
@@ -451,7 +455,7 @@ function wgct_rule_rows(array $derived, string $uuid, array $switches, array $ch
         }
         $rows[] = ['type' => $type, 'create' => $choice[$type]['create'], 'enabled' => $choice[$type]['enabled'], 'mode' => $mode,
             'held_by' => $mode === 'log' ? wgct_rule_held_by($switches[$type]['enabled'], $choice[$type]) : [],
-            'state' => $state, 'reason' => $reason, 'ids' => $ids];
+            'state' => $pfLines === null ? 'unknown' : $state, 'reason' => $reason, 'ids' => $ids];
     }
     return $rows;
 }
@@ -606,10 +610,13 @@ function wgct_rules_selftest(): int {
         wgct_check($t, "rows: {$type}: both forms in pf is neither blocking nor log only",
             $state($type, $core, $b, array_merge($pf($core, $b), $pf($core, $l)))[0] === 'pending'
             && $state($type, $core, $l, array_merge($pf($core, $b), $pf($core, $l)))[0] === 'pending');
-        wgct_check($t, "rows: {$type}: pf not read => pending and not loaded, also for a rule that is not wanted, which may still be there",
-            $state($type, $core, $b, null) === ['pending', ''] && $state($type, $core, $l, null) === ['pending', '']
-            && $state($type, $core, $o, null) === ['pending', 'left-to-you'] && $state($type, $core, $o, []) === ['none', 'left-to-you']
-            && array_column($rows($core, $b, null)[$type]['ids'], 'loaded') === [false]);
+        wgct_check($t, "rows: {$type}: pf not read => unknown and no id loaded, whatever is wanted; pf disabled => pending or none, as it holds nothing",
+            $state($type, $core, $b, null) === ['unknown', ''] && $state($type, $core, $l, null) === ['unknown', '']
+            && $state($type, $core, $o, null) === ['unknown', 'left-to-you']
+            && array_column($rows($core, $b, null)[$type]['ids'], 'loaded') === [false]
+            && array_column($rows($core, $l, null)[$type]['ids'], 'loaded') === [false] && $rows($core, $o, null)[$type]['ids'] === []
+            && $state($type, $core, $b, []) === ['pending', ''] && $state($type, $core, $l, []) === ['pending', '']
+            && $state($type, $core, $o, []) === ['none', 'left-to-you']);
     }
 
     /* the shared WAN pin rule: its label alone says nothing of one tunnel */
