@@ -126,6 +126,18 @@ namespace {
         'ipprotocol' => 'inet46', 'from' => 'opt3ip', 'from_not' => true, 'label' => md5('wgct-pin-inner-opt3-opt3ip'),
         'descr' => "WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it",
     ];
+    /* a second tunnel on opt4, bound to opt2, whose two rule types only log */
+    $logInner = [
+        'type' => 'match', 'direction' => 'out', 'quick' => false, 'log' => true, 'ipprotocol' => 'inet46',
+        'interface' => 'opt4', 'from' => 'opt4ip', 'from_not' => true, 'label' => md5('wgct-log-inner-i-b-opt4'),
+        'descr' => 'WireGuard Upstream Tunnels: tun_b: only NATed traffic into the tunnel, log only, blocks nothing',
+    ];
+    $logWan = [
+        'type' => 'match', 'direction' => 'out', 'quick' => false, 'log' => true, 'ipprotocol' => 'inet',
+        'interface' => 'opt2', 'interfacenot' => true, 'protocol' => 'udp', 'to' => '192.0.2.11',
+        'label' => md5('wgct-log-wan-i-b-opt2-inet'),
+        'descr' => 'WireGuard Upstream Tunnels: tun_b: WAN pins, log only, blocks nothing',
+    ];
     $record = ['at' => 1760000000, 'rules' => [$clampRule, $wanRule, $innerRule]];
     $legacy = ['at' => 1760000000, 'priority' => 99999, 'anchor' => 'wgclienttunnels_mss',
         'rules' => [$wanRule, $innerRule], 'mss' => ['match on wg1 inet proto tcp all scrub (max-mss 1340)']];
@@ -192,7 +204,7 @@ function wgct_render_firewall($fw, ?callable $wanted = null, ?array &$rendered =
         $fw->registerFilterRule(99999, ['type' => 'block', 'label' => str_repeat('b', 32)]);
     }
     $rendered = ['at' => time(), 'failed' => !$ok, 'error' => $ok ? '' : 'hooktest derivation failure', 'enabled' => true,
-        'pins' => ['wan' => [], 'inner' => []], 'mss' => []];
+        'pins' => ['wan' => [], 'inner' => [], 'log' => []], 'mss' => []];
     return $ok;
 }
 PHP);
@@ -236,6 +248,30 @@ PHP);
     $fw = $call("$T/lib", $fp);
     hooktest_check($tally, '(k) a failed render => the footprint\'s rules, and why',
         fn (): bool => $registeredFootprint($fw) && ($fallback()['reason'] ?? null) === 'hooktest derivation failure');
+
+    /* (k) log-only rules in the footprint: a failed render, or no library, leaves each rule in the form it had */
+    $hookRules = function (string $lib, array $rules) use ($T, $put, $fresh, $call): array {
+        $fresh();
+        $put("$T/log.json", json_encode(['at' => 1760000000, 'rules' => $rules]));
+        $fw = $call($lib, "$T/log.json");
+        return [$fw->anchors, $fw->rules, is_file("$T/run/fallback.json")];
+    };
+    hooktest_check($tally, '(k) a failed render with a log-only and a block rule in the footprint => exactly those two, types unchanged',
+        fn (): bool => $hookRules("$T/lib", [$logWan, $innerRule]) === [[], [[99999, $logWan], [99999, $innerRule]], true]
+            && $hookRules($nolib, [$logInner, $wanRule]) === [[], [[99999, $logInner], [99999, $wanRule]], true]);
+    hooktest_check($tally, '(k) a footprint of every kind of rule => the clamp at priority 0, the log-only rules and the pins at 99999, in its order',
+        fn (): bool => $hookRules($nolib, [$clampRule, $logInner, $logWan, $wanRule, $innerRule]) === [[], [[0, $clampRule],
+            [99999, $logInner], [99999, $logWan], [99999, $wanRule], [99999, $innerRule]], true]);
+    foreach (['quick' => ['quick' => true], 'not logging' => ['log' => null], 'inbound' => ['direction' => 'in'],
+              'with a scrub' => ['scrub' => 'max-mss 1340'], 'without source and destination' => ['from' => null, 'to' => null]]
+             as $what => $change) {
+        hooktest_check($tally, "(l) a log-only rule $what => the footprint is refused whole",
+            function () use ($hookRules, $nolib, $logInner, $logWan, $wanRule, $change): bool {
+                $bad = fn (array $conf): array => array_filter(array_replace($conf, $change), fn (mixed $v): bool => $v !== null);
+                return $hookRules($nolib, [$wanRule, $bad($logInner)]) === [[], [], false]
+                    && $hookRules($nolib, [$wanRule, $bad($logWan)]) === [[], [], false];
+            });
+    }
 
     /* (k) the library throws while it loads: caught, the footprint is enforced */
     $fresh();
@@ -330,7 +366,8 @@ PHP);
         fn (): bool => $escaped === null && $count($m, 'the footprint fallback failed: hooktest register failure') === 1);
 
     /* a partly present library: render.php and tunnels.php there, a file further down their require chain missing */
-    foreach (['addr.php' => ['render.php', 'tunnels.php'], 'selftest.php' => ['render.php', 'tunnels.php', 'addr.php']]
+    foreach (['addr.php' => ['render.php', 'tunnels.php'], 'selftest.php' => ['render.php', 'tunnels.php', 'addr.php'],
+              'rules.php' => ['render.php', 'tunnels.php', 'addr.php', 'selftest.php']]
              as $missing => $files) {
         $fresh();
         $part = "$T/part-" . basename($missing, '.php');
@@ -374,7 +411,7 @@ PHP);
     @unlink("$run/removing");
 
     $fresh();
-    foreach (['footprint.json', 'link.json', 'nonroot.json', 'big.json', 'shape.json', 'empty.json', 'legacy.json'] as $f) {
+    foreach (['footprint.json', 'link.json', 'nonroot.json', 'big.json', 'shape.json', 'empty.json', 'legacy.json', 'log.json'] as $f) {
         @unlink("$T/$f");
     }
     foreach (['lib', 'badlib'] as $d) {

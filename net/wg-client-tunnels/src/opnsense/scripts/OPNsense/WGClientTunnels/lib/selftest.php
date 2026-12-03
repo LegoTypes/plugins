@@ -178,6 +178,56 @@ function wgct_selftest_cleanup(?string $root = null): array {
 }
 
 /**
+ * The rule modes of the fixtures' tunnels, i-a and i-b, with each rule type blocking or off for both. Pure.
+ *
+ * @param bool $wanPins     whether the WAN pins block
+ * @param bool $innerSource whether the inner-source blocks do
+ * @return array<string, array<string, string>> as wgct_rule_modes() returns them
+ */
+function wgct_selftest_modes(bool $wanPins, bool $innerSource): array {
+    $mode = ['wan_pins' => $wanPins ? 'block' : 'none', 'inner_source' => $innerSource ? 'block' : 'none'];
+    return ['i-a' => $mode, 'i-b' => $mode];
+}
+
+/**
+ * Run one case with the plugin's nodes in core's loaded configuration replaced: $xml's elements stand in for the
+ * settings and the engine node, whatever the box has stored, and a node $xml does not give is absent. Only the
+ * configuration in memory changes, nothing saves it, and the box's own nodes are back when this returns or throws.
+ *
+ * @param string                            $xml  WGClientTunnels and WGClientTunnelsEngine elements, either or both
+ * @param callable(\SimpleXMLElement): bool $case given the configuration's root
+ * @return bool what the case returned, false when it threw (the exception is printed)
+ */
+function wgct_selftest_config(string $xml, callable $case): bool {
+    $root = \OPNsense\Core\Config::getInstance()->object();
+    $parent = dom_import_simplexml($root->OPNsense);
+    $own = function () use ($parent): array {
+        return array_values(array_filter(iterator_to_array($parent->childNodes, false),
+            fn (\DOMNode $n): bool => in_array($n->nodeName, ['WGClientTunnels', 'WGClientTunnelsEngine'], true)));
+    };
+    $replace = function (array $nodes) use ($parent, $own): void {
+        foreach ($own() as $node) {
+            $parent->removeChild($node);
+        }
+        foreach ($nodes as $node) {
+            $parent->appendChild($node);
+        }
+    };
+    $stored = $own();
+    try {
+        $given = dom_import_simplexml(new \SimpleXMLElement("<x>{$xml}</x>"));
+        $replace(array_map(fn (\DOMNode $n): \DOMNode => $parent->ownerDocument->importNode($n, true),
+            iterator_to_array($given->childNodes, false)));
+        return $case($root);
+    } catch (\Throwable $e) {
+        printf("       threw %s: %s\n", get_class($e), $e->getMessage());
+        return false;
+    } finally {
+        $replace($stored);
+    }
+}
+
+/**
  * Run self-test suites. Whatever a suite throws (a fixture directory that cannot be made, a missing function) ends
  * that suite alone and is printed as one failed case with a summary line in the suites' own form, so each suite's
  * output stays one block. The fixture directories made on the way are removed at the end, also when a suite threw;

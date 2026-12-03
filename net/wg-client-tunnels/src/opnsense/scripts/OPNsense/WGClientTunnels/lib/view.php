@@ -30,7 +30,7 @@
  * render-failed and render-fallback findings included, and while the plugin is enabled the
  * core contract's core-contract findings), and the WireGuard instances the
  * plugin does not manage, for Adopt. `pinned` on each tunnel says whether pf holds a plugin
- * pin for it, by the render state (wgct_pins_in_pf()): what the render emits, the footprint's
+ * pin for it, one that blocks, by the render state (wgct_pins_in_pf()): what the render emits, the footprint's
  * pins while the hook enforces them, none while render-failed shows; a blocking finding's hint
  * then says its pins stay in place (wgct_pin_hint()). A tunnel whose Create or Edit saved but whose apply
  * has not completed carries the apply-pending finding. `held` names
@@ -39,6 +39,7 @@
  */
 
 require_once __DIR__ . '/tunnels.php';
+require_once __DIR__ . '/rules.php';
 require_once __DIR__ . '/apply.php';
 require_once __DIR__ . '/mirror.php';
 
@@ -52,9 +53,8 @@ function wgct_tunnel_view(): array {
     $managed = wgct_managed();
     $derived = wgct_derive($core, $managed);
     $mssClamp = $mdl->mss_clamp->isEqual('1');
-    /* the pins the filter hook renders: none while the plugin is disabled */
-    $wanPins = $mdl->enabled->isEqual('1') && $mdl->wan_pins->isEqual('1');
-    $innerSource = $mdl->enabled->isEqual('1') && $mdl->inner_source->isEqual('1');
+    /* the modes the filter hook renders the rules in: none while the plugin is disabled */
+    $modes = wgct_rule_modes(wgct_rule_switches($mdl), wgct_rule_choices(), $managed);
     $pending = wgct_read_apply_pending();
     /* the render state comes first: it decides which pins pf holds, so what `pinned` and the hint may claim */
     $renderState = ['finding' => null, 'pins_from' => 'render', 'rules' => []];
@@ -67,7 +67,7 @@ function wgct_tunnel_view(): array {
     }
     $tunnels = [];
     foreach ($derived['tunnels'] as $t) {
-        $t['pinned'] = wgct_pins_in_pf($t, $renderState, $wanPins, $innerSource);
+        $t['pinned'] = wgct_pins_in_pf($t, $renderState, $modes);
         $t = wgct_pin_hint($t, $t['pinned']);
         $t['clamp'] = wgct_clamp_for($t, $mssClamp);
         if (isset($pending[$t['uuid']])) {

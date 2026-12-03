@@ -26,10 +26,10 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * Rendered enforcement: the MSS clamp's match rules, the WAN pins and the
- * inner-source blocks, registered with core as filter rules and derived from
- * the managed tunnels at every filter reload -- never stored in config. The
- * hook records what it rendered in WGCT_RENDERED_FILE; the reconcile
- * (freshness.php) compares against it.
+ * inner-source blocks, or their log-only forms, registered with core as filter
+ * rules and derived from the managed tunnels at every filter reload -- never
+ * stored in config. The hook records what it rendered in WGCT_RENDERED_FILE; the
+ * reconcile (freshness.php) compares against it.
  * A render that registered its rules also records them in WGCT_FOOTPRINT_FILE,
  * which the hook enforces when a later render fails; the hook says so in WGCT_FALLBACK_FILE.
  *
@@ -42,13 +42,17 @@
  * first defines the functions and the other is a no-op).
  */
 
-/* Every require in the filter hook's chain (this file, tunnels.php, addr.php) checks its file first and throws,
- * so a partly present library is one catchable exception with a plain reason, never a PHP error; the hook's
+/* Every require in the filter hook's chain (this file, rules.php, tunnels.php, addr.php) checks its file first and
+ * throws, so a partly present library is one catchable exception with a plain reason, never a PHP error; the hook's
  * try/catch turns it into its footprint fallback. */
 if (!is_readable(__DIR__ . '/tunnels.php')) {
     throw new \RuntimeException('plugin library file tunnels.php missing');
 }
 require_once __DIR__ . '/tunnels.php';
+if (!is_readable(__DIR__ . '/rules.php')) {
+    throw new \RuntimeException('plugin library file rules.php missing');
+}
+require_once __DIR__ . '/rules.php';
 
 /* the filter hook, which holds the footprint and fallback readers (above) */
 const WGCT_HOOK_FILE = '/usr/local/etc/inc/plugins.inc.d/wgclienttunnels.inc';
@@ -112,20 +116,23 @@ const WGCT_OLD_ANCHOR_FILE = WGCT_RUN_DIR . '/old_anchor';
 /**
  * What the filter hook renders and freshness compares pf with, from one derivation, so the two never disagree. It
  * reads the render snapshot (wgct_core_render_snapshot()): what the pins and the MSS clamp need, and no model that asks
- * configd while it loads, so a filter reload never waits on configd.
+ * configd while it loads, so a filter reload never waits on configd. While a migration is pending the tunnels are the
+ * older version's (wgct_managed()) and each blocks, as that version rendered them (wgct_rule_choices()).
  *
+ * @param (callable(): array)|null $snapshot the render snapshot; default wgct_core_render_snapshot()
  * @return array ['enabled' => bool, 'pins' => wgct_pin_set(), 'mss' => wgct_mss_set()]
  */
-function wgct_wanted_render(): array {
+function wgct_wanted_render(?callable $snapshot = null): array {
     $mdl = new \OPNsense\WGClientTunnels\WGClientTunnels();
     $enabled = $mdl->enabled->isEqual('1');
     if (!$enabled) {
-        return ['enabled' => false, 'pins' => ['wan' => [], 'inner' => []], 'mss' => []];
+        return ['enabled' => false, 'pins' => WGCT_NO_PINS, 'mss' => []];
     }
-    $derived = wgct_derive(wgct_core_render_snapshot(), wgct_managed());
+    $managed = wgct_managed();
+    $derived = wgct_derive($snapshot !== null ? $snapshot() : wgct_core_render_snapshot(), $managed);
     return [
         'enabled' => true,
-        'pins' => wgct_pin_set($derived, $mdl->wan_pins->isEqual('1'), $mdl->inner_source->isEqual('1')),
+        'pins' => wgct_pin_set($derived, wgct_rule_modes(wgct_rule_switches($mdl), wgct_rule_choices(), $managed)),
         'mss' => wgct_mss_set($derived, $mdl->mss_clamp->isEqual('1')),
     ];
 }
@@ -162,8 +169,10 @@ function wgct_has_exact_keys(array $a, array $keys): bool {
  * Pure shape check for a decoded rendered.json, matching exactly what
  * wgct_render_firewall() records and wgct_write_rendered() writes: 'at'
  * int, 'failed' bool, 'error' string, 'enabled' bool, 'pins' with 'wan' a
- * list of {wan_if string, family string, endpoints list<string>} and 'inner'
- * list<string>, 'mss' a list of {interface string, family string, max_mss int}
+ * list of {wan_if string, family string, endpoints list<string>}, 'inner'
+ * list<string> and 'log' a list of {tunnel string, name string, type (one of
+ * WGCT_RULE_TYPES), interface string, family string, endpoints list<string>},
+ * 'mss' a list of {interface string, family string, max_mss int}
  * -- and no other keys at any level. A record of any other shape (hand-edited,
  * truncated, from another version) reads as no record at all, so every reader
  * sees either this shape or null, never a TypeError or a key that is not there.
@@ -172,10 +181,13 @@ function wgct_has_exact_keys(array $a, array $keys): bool {
  * which pins pf holds, and that no rule of the ruleset is a clamp, so it reads as its pins with an empty 'mss'.
  * REMOVE WITH 3.14 UPGRADES: this shape goes (the wgct_is_string_list() test of 'mss'); the exact shape stays.
  *
+ * So is one of 3.15 or older, whose pins have no 'log': every rule it rendered blocks, so it reads with an empty one.
+ * REMOVE WITH 3.15 UPGRADES: this shape goes (the test for pins of 'wan' and 'inner' alone).
+ *
  * @param mixed $data whatever json_decode(..., true) returned for
  *                     rendered.json: arbitrary decoded JSON at the file
  *                     boundary, which is why it is mixed
- * @return array|null $data when well-formed (a 3.14 record without its lines), else null
+ * @return array|null $data when well-formed (an older record as above), else null
  */
 function wgct_validate_rendered(mixed $data): ?array {
     if (!is_array($data) || !wgct_has_exact_keys($data, ['at', 'failed', 'error', 'enabled', 'pins', 'mss'])) {
@@ -194,14 +206,26 @@ function wgct_validate_rendered(mixed $data): ?array {
             return null;
         }
     }
+    /* REMOVE WITH 3.15 UPGRADES */
+    if (is_array($data['pins']) && wgct_has_exact_keys($data['pins'], ['wan', 'inner'])) {
+        $data['pins']['log'] = [];
+    }
     $pins = $data['pins'];
-    if (!is_array($pins) || !wgct_has_exact_keys($pins, ['wan', 'inner'])
-        || !is_array($pins['wan']) || !array_is_list($pins['wan']) || !wgct_is_string_list($pins['inner'])) {
+    if (!is_array($pins) || !wgct_has_exact_keys($pins, ['wan', 'inner', 'log'])
+        || !is_array($pins['wan']) || !array_is_list($pins['wan']) || !wgct_is_string_list($pins['inner'])
+        || !is_array($pins['log']) || !array_is_list($pins['log'])) {
         return null;
     }
     foreach ($pins['wan'] as $w) {
         if (!is_array($w) || !wgct_has_exact_keys($w, ['wan_if', 'family', 'endpoints'])
             || !is_string($w['wan_if']) || !is_string($w['family']) || !wgct_is_string_list($w['endpoints'])) {
+            return null;
+        }
+    }
+    foreach ($pins['log'] as $l) {
+        if (!is_array($l) || !wgct_has_exact_keys($l, ['tunnel', 'name', 'type', 'interface', 'family', 'endpoints'])
+            || !is_string($l['tunnel']) || !is_string($l['name']) || !in_array($l['type'], WGCT_RULE_TYPES, true)
+            || !is_string($l['interface']) || !is_string($l['family']) || !wgct_is_string_list($l['endpoints'])) {
             return null;
         }
     }
@@ -323,10 +347,12 @@ function wgct_wanted_hash(array $wanted): string {
 
 /**
  * @param array $record wgct_wanted_render() or a rendered record
- * @return bool true iff it holds at least one WAN pin, inner-source block or MSS clamp
+ * @return bool true iff it holds at least one rule pf should have: a WAN pin, an inner-source block, a log-only rule
+ *              or an MSS clamp
  */
 function wgct_enforces(array $record): bool {
-    return $record['pins']['wan'] !== [] || $record['pins']['inner'] !== [] || $record['mss'] !== [];
+    return $record['pins']['wan'] !== [] || $record['pins']['inner'] !== [] || $record['pins']['log'] !== []
+        || $record['mss'] !== [];
 }
 
 /**
@@ -752,7 +778,7 @@ function wgct_report_freshness_outcome(?string $error): void {
  * freshness.json), then acts on the plan and persists $plan['state'].
  *
  * Every repair is a filter reload, which renders the rules again. One is asked for when, most urgent first:
- *   1. there is no rendered record but something to enforce (a WAN pin, an inner-source block or an MSS clamp): a
+ *   1. there is no rendered record but something to enforce (wgct_enforces()): a
  *      disabled or empty plugin has nothing to enforce and must not spin on this
  *   1b. enabled with something to enforce, but no footprint and no fallback record ($footprintRecorded false: a box
  *      upgraded from a release that wrote none), so the first reconcile records the footprint a later failed render
@@ -906,7 +932,7 @@ function wgct_render_firewall(
     ?callable $footprinter = null,
     ?callable $log = null
 ): bool {
-    $none = ['enabled' => false, 'pins' => ['wan' => [], 'inner' => []], 'mss' => []];
+    $none = ['enabled' => false, 'pins' => WGCT_NO_PINS, 'mss' => []];
     $at = time();
     $writer = $writer ?? 'wgct_write_rendered';
     $footprinter = $footprinter ?? 'wgct_write_footprint';
@@ -941,7 +967,7 @@ function wgct_render_firewall(
 }
 
 /**
- * The footprint a render records: the rule confs it registered; the hook gives each its priority by its type. A
+ * The footprint a render records: the rule confs it registered; the hook gives each its priority as a render does. A
  * disabled render records no rules: "nothing to hold", which is not "no footprint". Pure.
  *
  * @param int   $at    the render's time
@@ -1087,7 +1113,7 @@ function wgct_render_selftest(): int {
         $logged[] = [$priority, $message];
     };
 
-    $pins = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
+    $pins = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     $mss = [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336]];
 
     $fw = $makeFw();
@@ -1137,7 +1163,7 @@ function wgct_render_selftest(): int {
     $written = $recorded = [];
     $fw = $makeFw();
     $rendered = null;
-    wgct_render_firewall($fw, fn (): array => ['enabled' => false, 'pins' => ['wan' => [], 'inner' => []], 'mss' => []],
+    wgct_render_firewall($fw, fn (): array => ['enabled' => false, 'pins' => WGCT_NO_PINS, 'mss' => []],
         $rendered, $writer, $footprinter, $logger);
     $ok = $fw->rules === [] && $fw->anchors === []
         && $rendered['failed'] === false && $rendered['enabled'] === false && $rendered['mss'] === [] && count($recorded) === 1;
@@ -1148,10 +1174,10 @@ function wgct_render_selftest(): int {
     /* every conf is built before the first is registered */
     $fw = $makeFw();
     $rendered = null;
-    $badPins = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => 'not-an-array']], 'inner' => []];
+    $badPins = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => 'not-an-array']], 'inner' => [], 'log' => []];
     wgct_render_firewall($fw, fn (): array => ['enabled' => true, 'pins' => $badPins, 'mss' => $mss], $rendered,
         $writer, $footprinter, $logger);
-    $ok = $fw->rules === [] && $rendered['failed'] === true && $rendered['pins'] === ['wan' => [], 'inner' => []]
+    $ok = $fw->rules === [] && $rendered['failed'] === true && $rendered['pins'] === WGCT_NO_PINS
         && $rendered['mss'] === [];
     $fail += $ok ? 0 : 1;
     $total++;
@@ -1178,13 +1204,12 @@ function wgct_render_selftest(): int {
 
     /* wgct_freshness_plan: pure, no I/O */
     $wanted = ['enabled' => true, 'pins' => $pins, 'mss' => $mss];
-    $emptyPins = ['wan' => [], 'inner' => []];
-    $wantedDisabled = ['enabled' => false, 'pins' => $emptyPins, 'mss' => []];
-    $otherPins = ['wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.20']]], 'inner' => []];
-    $thirdPins = ['wan' => [['wan_if' => 'opt3', 'family' => 'inet', 'endpoints' => ['198.51.100.30']]], 'inner' => []];
+    $wantedDisabled = ['enabled' => false, 'pins' => WGCT_NO_PINS, 'mss' => []];
+    $otherPins = ['wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.20']]], 'inner' => [], 'log' => []];
+    $thirdPins = ['wan' => [['wan_if' => 'opt3', 'family' => 'inet', 'endpoints' => ['198.51.100.30']]], 'inner' => [], 'log' => []];
     $otherMss = [['interface' => 'opt12', 'family' => 'inet', 'max_mss' => 1200]];
     $current = ['at' => 1000, 'failed' => false, 'error' => '', 'enabled' => true, 'pins' => $pins, 'mss' => $mss];
-    $currentEmpty = ['at' => 1000, 'failed' => false, 'error' => '', 'enabled' => false, 'pins' => $emptyPins, 'mss' => []];
+    $currentEmpty = ['at' => 1000, 'failed' => false, 'error' => '', 'enabled' => false, 'pins' => WGCT_NO_PINS, 'mss' => []];
 
     $p = wgct_freshness_plan($wanted, null, null, null, 1000, null, true);
     $ok = $p['reload'] === true && $p['state'] !== null;
@@ -1198,7 +1223,7 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] freshness_plan: no rendered record, wanted disabled/empty => nothing\n", $ok ? 'PASS' : 'FAIL');
 
-    $wantedMssOnly = ['enabled' => true, 'pins' => $emptyPins, 'mss' => $mss];
+    $wantedMssOnly = ['enabled' => true, 'pins' => WGCT_NO_PINS, 'mss' => $mss];
     $p = wgct_freshness_plan($wantedMssOnly, null, null, null, 1000, null, true);
     $ok = $p['reload'] === true && $p['state'] !== null;
     $fail += $ok ? 0 : 1;
@@ -1227,7 +1252,7 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] freshness_plan: the clamp differs => reload\n", $ok ? 'PASS' : 'FAIL');
 
-    $p = wgct_freshness_plan($wantedDisabled, ['pins' => $emptyPins] + $current, null, null, 1000, 0, true);
+    $p = wgct_freshness_plan($wantedDisabled, ['pins' => WGCT_NO_PINS] + $current, null, null, 1000, 0, true);
     $ok = $p['reload'] === true && $p['reason'] === 'MSS clamp changed';
     $fail += $ok ? 0 : 1;
     $total++;
@@ -1251,7 +1276,7 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] freshness_plan: a footprint that is still not recorded is asked for again only past the rate limit\n", $ok ? 'PASS' : 'FAIL');
     $p = wgct_freshness_plan($wantedDisabled, $currentEmpty, null, null, 1000, 0, false);
-    $q = wgct_freshness_plan($wantedMssOnly, ['pins' => $emptyPins] + $current, null, null, 1000, 0, false);
+    $q = wgct_freshness_plan($wantedMssOnly, ['pins' => WGCT_NO_PINS] + $current, null, null, 1000, 0, false);
     $ok = $p['reload'] === false && $p['reason'] === 'current' && $q['reload'] === true && $q['reason'] === 'no footprint recorded';
     $fail += $ok ? 0 : 1;
     $total++;
@@ -1296,7 +1321,7 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] freshness_plan: rules.debug.error newer than the render => reload\n", $ok ? 'PASS' : 'FAIL');
 
-    $p = wgct_freshness_plan($wantedMssOnly, ['pins' => $emptyPins] + $current, 1500, null, 1600, null, true);
+    $p = wgct_freshness_plan($wantedMssOnly, ['pins' => WGCT_NO_PINS] + $current, 1500, null, 1600, null, true);
     $ok = $p['reload'] === true && $p['reason'] === 'main ruleset load failed since the last render';
     $fail += $ok ? 0 : 1;
     $total++;
@@ -1556,6 +1581,111 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] validate_rendered: 3.14's record with clamp lines => its pins and no clamp: a reload is asked for, and no finding shows\n", $ok ? 'PASS' : 'FAIL');
 
+    /* the upgrade from 3.15, whose record has no log list: the same record, and nothing to reload for.
+     * REMOVE WITH 3.15 UPGRADES: this case goes. */
+    $old315 = $current;
+    unset($old315['pins']['log']);
+    $read = wgct_validate_rendered(json_decode(json_encode($old315), true));
+    $ok = $read === $current && array_keys($read['pins']) === ['wan', 'inner', 'log']
+        && wgct_freshness_plan($wanted, $read, null, null, 1000, 0, true) === ['reload' => false, 'reason' => 'current', 'state' => null];
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] validate_rendered: 3.15's record without log => itself with none, and the plan is current\n", $ok ? 'PASS' : 'FAIL');
+
+    /* one tunnel on opt11, bound to opt1, each rule type log only */
+    $logPins = ['wan' => [], 'inner' => [], 'log' => [
+        ['tunnel' => 'i-a', 'name' => 'tun_a', 'type' => 'inner_source', 'interface' => 'opt11', 'family' => 'inet46', 'endpoints' => []],
+        ['tunnel' => 'i-a', 'name' => 'tun_a', 'type' => 'wan_pins', 'interface' => 'opt1', 'family' => 'inet',
+         'endpoints' => ['198.51.100.10']],
+    ]];
+    $currentLog = array_replace($current, ['pins' => $logPins, 'mss' => []]);
+    $ok = wgct_validate_rendered(json_decode(json_encode($currentLog), true)) === $currentLog;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] validate_rendered: a record with log-only rules after a JSON round trip => returned unchanged\n", $ok ? 'PASS' : 'FAIL');
+
+    [$logInner, $logWan] = $logPins['log'];
+    $badLogs = ['x', null, ['a' => $logWan], ['x'], [$logWan + ['extra' => 1]], [['type' => 'pass'] + $logWan], [['type' => 1] + $logWan],
+                [['tunnel' => null] + $logWan], [['name' => 5] + $logWan], [['interface' => false] + $logWan],
+                [['family' => 4] + $logWan], [['endpoints' => '198.51.100.10'] + $logWan], [['endpoints' => [1]] + $logWan],
+                [$logInner, array_diff_key($logWan, ['endpoints' => true])]];
+    $ok = array_filter($badLogs, fn (mixed $l): bool
+        => wgct_validate_rendered(['pins' => ['log' => $l] + $pins] + $current) !== null) === [];
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] validate_rendered: log of another shape, or with a malformed entry => null\n", $ok ? 'PASS' : 'FAIL');
+
+    $ok = wgct_enforces($currentLog) === true && wgct_enforces($currentEmpty) === false
+        && wgct_freshness_plan(['enabled' => true, 'pins' => $logPins, 'mss' => []], null, null, null, 1000, null, true)['reload'] === true;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] enforces: a record that holds only log-only rules still has rules to keep in pf\n", $ok ? 'PASS' : 'FAIL');
+
+    /* log to block and back: the record tells one from the other, and so do pf's labels */
+    $pfLines = fn (array $set): array => array_map(fn (array $r): string => $r['type'] . ' out label "' . $r['label'] . '"', wgct_rules($set, []));
+    $wantsBlock = wgct_freshness_plan($wanted, ['pins' => $logPins] + $current, null, null, 1000, 0, true);
+    $wantsLog = wgct_freshness_plan(['pins' => $logPins] + $wanted, $current, null, null, 1000, 0, true);
+    $ok = [$wantsBlock['reload'], $wantsBlock['reason']] === [true, 'pins changed']
+        && [$wantsLog['reload'], $wantsLog['reason']] === [true, 'pins changed']
+        && wgct_missing_labels($pfLines($logPins), wgct_rules($pins, [])) === 2
+        && wgct_missing_labels($pfLines($pins), wgct_rules($logPins, [])) === 2
+        && wgct_missing_labels($pfLines($logPins), wgct_rules($logPins, [])) === 0;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] freshness: a tunnel going from log to block, or back => pins changed; pf still holding the other form misses its labels\n", $ok ? 'PASS' : 'FAIL');
+
+    /* the wanted render from stored configurations: the glue between the settings, the engine's rows and the pins */
+    $uA = '0000000a-0000-4000-8000-00000000000a';
+    $gateway = ['uuid' => 'u-wan', 'interface' => 'opt1', 'ipprotocol' => 'inet', 'gateway' => '192.0.2.1', 'monitor' => '',
+        'disabled' => false, 'force_down' => false, 'losshigh' => '', 'losslow' => '', 'time_period' => '', 'monitor_disable' => false,
+        'monitor_noroute' => false, 'latencylow' => '', 'latencyhigh' => ''];
+    $if = fn (string $device): array => ['if' => $device, 'enable' => true, 'mtu' => '', 'mss' => '', 'descr' => ''];
+    $core = [
+        'instances' => [$uA => ['name' => 'tun_a', 'enabled' => true, 'instance' => '1', 'mtu' => '', 'tunneladdress' => ['192.0.2.2/32'],
+            'peers' => ['p-a']]],
+        'peers' => ['p-a' => ['name' => 'tun_a', 'serveraddress' => '198.51.100.10', 'serverport' => '51820']],
+        'interfaces' => ['opt1' => $if('igc2'), 'opt11' => $if('wg1')],
+        'routes' => ['r-a' => ['network' => '198.51.100.10/32', 'gateway' => 'WAN_A', 'enabled' => true]],
+        'gateways' => ['WAN_A' => $gateway], 'snat' => [], 'groups' => [], 'dns_servers' => [], 'forwarders' => [],
+        'ipv6_routes' => true, 'dpinger_defaults' => [],
+    ];
+    $wantedPins = function (string $settings, string $engine) use ($core): ?array {
+        $set = null;
+        wgct_selftest_config($settings . $engine, function () use ($core, &$set): bool {
+            $set = wgct_wanted_render(fn (): array => $core)['pins'];
+            return true;
+        });
+        return $set;
+    };
+    $settingsAt = fn (string $version, string $more = ''): string => "<WGClientTunnels version=\"{$version}\"><enabled>1</enabled>"
+        . "<wan_pins>1</wan_pins><inner_source>1</inner_source><mss_clamp>1</mss_clamp>{$more}</WGClientTunnels>";
+    $engineRow = fn (string $version, string $more = ''): string => "<WGClientTunnelsEngine version=\"{$version}\">"
+        . "<tunnels uuid=\"00000e01-0000-4000-8000-000000000e01\"><instance>{$uA}</instance>{$more}</tunnels></WGClientTunnelsEngine>";
+    $ok = $wantedPins($settingsAt('3.1.0'), $engineRow('1.1.0')) === $pins
+        && $wantedPins($settingsAt('3.2.0'), $engineRow('1.2.0')) === $pins;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] wanted_render: 3.15's stored settings and rows, before and after the model versions rise => the pins block\n", $ok ? 'PASS' : 'FAIL');
+
+    $ok = $wantedPins($settingsAt('3.1.0'), "<WGClientTunnelsEngine version=\"1.0.0\"><managed>{$uA}</managed></WGClientTunnelsEngine>") === $pins
+        && $wantedPins($settingsAt('3.0.0', "<managed>{$uA}</managed><held/>"), '') === $pins;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] wanted_render: while a migration is pending => the older version's list, and its pins block as 3.15 rendered them\n", $ok ? 'PASS' : 'FAIL');
+
+    $logOf = fn (array $entry): array => [array_replace($entry, ['tunnel' => $uA])];
+    $rowLog = '<pins_create>1</pins_create><pins_enabled>0</pins_enabled><inner_create>1</inner_create><inner_enabled>1</inner_enabled>';
+    $rowOff = '<pins_create>1</pins_create><pins_enabled>1</pins_enabled><inner_create>0</inner_create><inner_enabled>1</inner_enabled>';
+    $ok = $wantedPins($settingsAt('3.2.0'), $engineRow('1.2.0', $rowLog))
+            === ['wan' => [], 'inner' => $pins['inner'], 'log' => $logOf($logWan)]
+        && $wantedPins($settingsAt('3.2.0'), $engineRow('1.2.0', $rowOff)) === ['wan' => $pins['wan'], 'inner' => [], 'log' => []]
+        && $wantedPins($settingsAt('3.2.0', '<inner_source_enabled>0</inner_source_enabled>'), $engineRow('1.2.0'))
+            === ['wan' => $pins['wan'], 'inner' => [], 'log' => $logOf($logInner)]
+        && $wantedPins('<WGClientTunnels version="3.2.0"><enabled>0</enabled></WGClientTunnels>', $engineRow('1.2.0')) === WGCT_NO_PINS;
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] wanted_render: a tunnel's Enabled off, its Create off, or the settings' Enabled off => that rule logs or goes, the other blocks\n", $ok ? 'PASS' : 'FAIL');
+
     $ok = wgct_validate_rendered('garbage') === null && wgct_validate_rendered(null) === null;
     $fail += $ok ? 0 : 1;
     $total++;
@@ -1612,20 +1742,20 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] checksum: absent is null\n", $ok ? 'PASS' : 'FAIL');
 
-    $pinsA = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
-    $pinsB = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10', '198.51.100.11']]], 'inner' => ['opt11']];
-    $pinsC = ['wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
+    $pinsA = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
+    $pinsB = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10', '198.51.100.11']]], 'inner' => ['opt11'], 'log' => []];
+    $pinsC = ['wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     /* the same labels, built in another order and with repeats: the precondition proves the order differs */
     $pinsD = [
         'wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
             ['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.20']]],
-        'inner' => ['opt11', 'opt12'],
+        'inner' => ['opt11', 'opt12'], 'log' => [],
     ];
     $pinsE = [
         'wan' => [['wan_if' => 'opt2', 'family' => 'inet', 'endpoints' => ['198.51.100.20']],
             ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
             ['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.11']]],
-        'inner' => ['opt12', 'opt11', 'opt12'],
+        'inner' => ['opt12', 'opt11', 'opt12'], 'log' => [],
     ];
     $ok = array_values(array_unique(array_column(wgct_pin_rules($pinsD), 'label')))
             !== array_values(array_unique(array_column(wgct_pin_rules($pinsE), 'label')))
@@ -1842,8 +1972,7 @@ function wgct_footprint_selftest(callable $makeFw): array {
             return false;
         }
     };
-    $pins = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11']];
-    $emptyPins = ['wan' => [], 'inner' => []];
+    $pins = ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []];
     $mss = [['interface' => 'opt11', 'family' => 'inet', 'max_mss' => 1336]];
     /* a render whose writers and log are stubs */
     $render = function (callable $wanted) use ($makeFw): array {
@@ -1869,8 +1998,8 @@ function wgct_footprint_selftest(callable $makeFw): array {
                 && $f['rules'] === array_column($r['fw']->rules, 1) && $f['rules'][0]['type'] === 'match';
         }));
     wgct_check($t, 'footprint: (h) a disabled render records the empty footprint, which is not "no footprint"',
-        $safely(function () use ($render, $emptyPins): bool {
-            $r = $render(fn (): array => ['enabled' => false, 'pins' => $emptyPins, 'mss' => []]);
+        $safely(function () use ($render): bool {
+            $r = $render(fn (): array => ['enabled' => false, 'pins' => WGCT_NO_PINS, 'mss' => []]);
             return $r['ret'] === true && count($r['footprints']) === 1 && $r['footprints'][0]['rules'] === [];
         }));
     wgct_check($t, 'footprint: (i) a failed render (the derivation throws, or the pins are malformed) leaves it untouched',
@@ -1879,7 +2008,7 @@ function wgct_footprint_selftest(callable $makeFw): array {
                 throw new \RuntimeException('boom');
             });
             $bad = $render(fn (): array => ['enabled' => true, 'mss' => [],
-                'pins' => ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => 'x']], 'inner' => []]]);
+                'pins' => ['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => 'x']], 'inner' => [], 'log' => []]]);
             return $threw['footprints'] === [] && $threw['ret'] === false && $bad['footprints'] === [] && $bad['ret'] === false;
         }));
     wgct_check($t, 'footprint: (j) the hook\'s copied literals equal the priorities and the state paths',
@@ -1915,6 +2044,13 @@ function wgct_footprint_selftest(callable $makeFw): array {
         'descr' => 'inner',
     ];
     $clampRule = wgct_clamp_rules([['interface' => 'opt3', 'family' => 'inet', 'max_mss' => 1340]])[0];
+    /* the log-only rules of a second tunnel, on opt4 and bound to opt2, then with its WAN unresolved */
+    $logOnly = [
+        ['tunnel' => 'i-b', 'name' => 'tun_b', 'type' => 'inner_source', 'interface' => 'opt4', 'family' => 'inet46', 'endpoints' => []],
+        ['tunnel' => 'i-b', 'name' => 'tun_b', 'type' => 'wan_pins', 'interface' => 'opt2', 'family' => 'inet', 'endpoints' => ['192.0.2.11']],
+    ];
+    [$logInner, $logWan] = wgct_log_rules($logOnly);
+    $logAnywhere = wgct_log_rules([['interface' => ''] + $logOnly[1]])[0];
     $good = ['at' => 1760000000, 'rules' => [$clampRule, $wanRule, $innerRule]];
     /* what 3.14 and older recorded, and what an upgrade finds until the first render under this release */
     $legacy = ['at' => 1760000000, 'priority' => 99999, 'anchor' => 'wgclienttunnels_mss',
@@ -1948,6 +2084,29 @@ function wgct_footprint_selftest(callable $makeFw): array {
             $f = $render($enabled)['footprints'][0] ?? null;
             return $f !== null && $read(json_encode($f)) === $f;
         }));
+    wgct_check($t, 'footprint reader: log-only rules, beside block rules or alone, read as themselves',
+        $safely(function () use ($read, $good, $clampRule, $logInner, $logWan, $logAnywhere, $wanRule): bool {
+            $mixed = array_replace($good, ['rules' => [$clampRule, $logInner, $logWan, $logAnywhere, $wanRule]]);
+            $alone = array_replace($good, ['rules' => [$logInner, $logWan]]);
+            return $read(json_encode($mixed)) === $mixed && $read(json_encode($alone)) === $alone;
+        }));
+    wgct_check($t, 'footprint reader: a log-only rule that is quick, does not log, is not outbound, carries a scrub or names no source and no destination is refused',
+        $safely(function () use ($read, $good, $logInner, $logWan, $wanRule): bool {
+            $refused = true;
+            foreach ([$logInner, $logWan] as $conf) {
+                foreach ([
+                    ['quick' => true] + $conf, array_diff_key($conf, ['quick' => true]),
+                    ['log' => false] + $conf, array_diff_key($conf, ['log' => true]),
+                    ['direction' => 'in'] + $conf, ['direction' => 'any'] + $conf, array_diff_key($conf, ['direction' => true]),
+                    $conf + ['scrub' => 'max-mss 1340'], $conf + ['scrub' => ''], ['protocol' => 'tcp'] + $conf + ['scrub' => 'no-df'],
+                    array_diff_key($conf, ['from' => true, 'to' => true]),
+                    array_diff_key($conf, ['from' => true, 'to' => true]) + ['from' => '', 'to' => ''],
+                ] as $changed) {
+                    $refused = $refused && $read(json_encode(array_replace($good, ['rules' => [$wanRule, $changed]]))) === null;
+                }
+            }
+            return $refused;
+        }));
     $bad = [
         '(l2) 0 bytes' => '',
         '(l2) truncated JSON' => substr(json_encode($good), 0, -12),
@@ -1977,6 +2136,7 @@ function wgct_footprint_selftest(callable $makeFw): array {
         'a clamp rule with no scrub' => $with(['rules' => [array_diff_key($clampRule, ['scrub' => true])]]),
         'a clamp rule on no interface' => $with(['rules' => [array_diff_key($clampRule, ['interface' => true])]]),
         '3.14\'s shape with a match rule' => $old(['rules' => [$clampRule]]),
+        '3.14\'s shape with a log-only rule' => $old(['rules' => [$logWan]]),
         '3.14\'s shape without mss' => $without('mss', $legacy),
         '3.14\'s shape with an extra key' => $old(['extra' => 1]),
         '3.14\'s shape with priority as a string' => $old(['priority' => '99999']),
@@ -1997,6 +2157,26 @@ function wgct_footprint_selftest(callable $makeFw): array {
             $fw = $makeFw();
             wgclienttunnels_register_footprint($fw, $good);
             return $fw->anchors === [] && $fw->rules === [[0, $clampRule], [99999, $wanRule], [99999, $innerRule]];
+        }));
+    wgct_check($t, 'footprint: registering one with a log-only and a block rule puts both at 99999, in its order, each as it was recorded',
+        $safely(function () use ($makeFw, $good, $clampRule, $logWan, $innerRule): bool {
+            $fw = $makeFw();
+            wgclienttunnels_register_footprint($fw, array_replace($good, ['rules' => [$clampRule, $logWan, $innerRule]]));
+            return $fw->rules === [[0, $clampRule], [99999, $logWan], [99999, $innerRule]];
+        }));
+    wgct_check($t, 'footprint: what a render with log-only rules registers and records is the clamp at 0, then the log-only rules and the blocks at 99999',
+        $safely(function () use ($render, $read, $pins, $mss, $logOnly, $logInner, $logWan): bool {
+            $r = $render(fn (): array => ['enabled' => true, 'pins' => array_replace($pins, ['log' => $logOnly]), 'mss' => $mss]);
+            $f = $r['footprints'][0] ?? [];
+            [$wan, $inner] = wgct_pin_rules($pins);
+            return $r['fw']->rules === [[WGCT_CLAMP_PRIORITY, wgct_clamp_rules($mss)[0]], [WGCT_PIN_PRIORITY, $logInner],
+                    [WGCT_PIN_PRIORITY, $logWan], [WGCT_PIN_PRIORITY, $wan], [WGCT_PIN_PRIORITY, $inner]]
+                && $f['rules'] === array_column($r['fw']->rules, 1) && $read(json_encode($f)) === $f;
+        }));
+    wgct_check($t, 'footprint: malformed log-only rules fail the render, which registers nothing and leaves the footprint to the hook',
+        $safely(function () use ($render, $pins, $mss): bool {
+            $r = $render(fn (): array => ['enabled' => true, 'pins' => array_replace($pins, ['log' => ['x']]), 'mss' => $mss]);
+            return $r['ret'] === false && $r['fw']->rules === [] && $r['footprints'] === [] && $r['rendered']['failed'] === true;
         }));
     wgct_check($t, 'legacy footprint: registering 3.14\'s puts its rules at 99999 and calls its anchor, whose rules pf still holds',
         $safely(function () use ($makeFw, $legacy, $wanRule, $innerRule): bool {
@@ -2073,11 +2253,11 @@ function wgct_footprint_selftest(callable $makeFw): array {
         $safely(function () use ($blocked, $wanRule, $other): bool {
             $render = ['finding' => null, 'pins_from' => 'render', 'rules' => []];
             $none = ['finding' => null, 'pins_from' => 'none', 'rules' => []];
-            return wgct_pins_in_pf($blocked, $render, true, true) === wgct_pinned($blocked, true, true)
-                && wgct_pinned($blocked, true, true) === true
-                && wgct_pins_in_pf($blocked, $none, true, true) === false
-                && wgct_pins_in_pf($blocked, ['pins_from' => 'footprint', 'rules' => [$wanRule]] + $none, false, false) === true
-                && wgct_pins_in_pf($blocked, ['pins_from' => 'footprint', 'rules' => [$other]] + $none, true, true) === false;
+            return wgct_pins_in_pf($blocked, $render, wgct_selftest_modes(true, true)) === wgct_pinned($blocked, wgct_selftest_modes(true, true))
+                && wgct_pinned($blocked, wgct_selftest_modes(true, true)) === true
+                && wgct_pins_in_pf($blocked, $none, wgct_selftest_modes(true, true)) === false
+                && wgct_pins_in_pf($blocked, ['pins_from' => 'footprint', 'rules' => [$wanRule]] + $none, wgct_selftest_modes(false, false)) === true
+                && wgct_pins_in_pf($blocked, ['pins_from' => 'footprint', 'rules' => [$other]] + $none, wgct_selftest_modes(true, true)) === false;
         }));
 
     /* the labels freshness looks for in pf (part D) */

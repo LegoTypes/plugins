@@ -26,8 +26,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * What the library gets from core's own classes, run against the core that is there: the models it reads instead of
- * the raw configuration, and the pf line core makes of a clamp rule. Reads only; it needs core's tree and its
- * configuration (the disposable test VM, or a container with both staged), so it is no part of `tunnel.php --selftest`.
+ * the raw configuration, and the pf lines core makes of a clamp and of the log-only rules. Reads only; it needs core's
+ * tree and its configuration (the disposable test VM, or a container with both staged), so it is no part of `tunnel.php --selftest`.
  *
  * Usage: php wgct_core.php /path/to/scripts
  */
@@ -71,6 +71,34 @@ wgct_check($t, 'core: renders a clamp as one match rule on the tunnel device, wi
 [$none] = $clamp('opt12', 'inet', 1336);
 wgct_check($t, 'core: comments out a clamp on an interface it does not map, as a disabled one is: no such rule may be wanted',
     $none !== '' && preg_match('/^(?!#)./m', $none) === 0);
+
+/* the log-only rules of a tunnel on opt11, bound to opt1: the same lines as the block rules', but for match and quick */
+$map['opt1'] = ['if' => 'igc2', 'descr' => 'WANA'];
+$lines = function (array $rules) use (&$map, &$gateways): array {
+    $out = [];
+    foreach ($rules as $conf) {
+        $out[] = (string)new \OPNsense\Firewall\FilterRule($map, $gateways, $conf);
+    }
+    return $out;
+};
+$entry = ['tunnel' => 'i-a', 'name' => 'tun_a', 'type' => 'wan_pins', 'interface' => 'opt1', 'family' => 'inet',
+    'endpoints' => ['198.51.100.10']];
+$log = wgct_log_rules([['type' => 'inner_source', 'interface' => 'opt11', 'family' => 'inet46', 'endpoints' => []] + $entry, $entry,
+    ['interface' => ''] + $entry]);
+$end = fn (int $i): string => "label \"{$log[$i]['label']}\" # {$log[$i]['descr']}\n";
+wgct_check($t, 'core: renders the log-only rules as match out log, without quick, on what the block rules are on',
+    $lines($log) === [
+        'match out log on wg1 inet from {!(wg1)} to {any} ' . $end(0) . 'match out log on wg1 inet6 from {!(wg1)} to {any} ' . $end(0),
+        'match out log on  ! igc2 inet proto udp from {any} to {198.51.100.10} ' . $end(1),
+        'match out log inet proto udp from {any} to {198.51.100.10} ' . $end(2),
+    ]);
+$blocks = wgct_pin_rules(['wan' => [['wan_if' => 'opt1', 'family' => 'inet', 'endpoints' => ['198.51.100.10']],
+    ['wan_if' => '', 'family' => 'inet', 'endpoints' => ['198.51.100.10']]], 'inner' => ['opt11'], 'log' => []]);
+$conditions = fn (array $text): array => array_map(
+    fn (string $l): string => (string)preg_replace(['/^(match out log|block out log quick) /m', '/ label "[^\n]*$/m'], '', $l), $text);
+[$logInner, $logWan, $logAnywhere] = $conditions($lines($log));
+wgct_check($t, 'core: a log-only rule\'s line matches what its block rule\'s line does',
+    $conditions($lines($blocks)) === [$logWan, $logAnywhere, $logInner]);
 
 printf("core: %d/%d passed\n", $t['total'] - $t['fail'], $t['total']);
 exit($t['fail'] === 0 ? 0 : 1);
