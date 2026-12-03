@@ -52,12 +52,16 @@ const WGCT_GATEWAY_LOCK_FILE = '/tmp/filter_reload_gateway.lock';
 /* core files the contract check reads (wgct_core_contract) */
 const WGCT_CORE_ACTIONS_INTERFACE = '/usr/local/opnsense/service/conf/actions.d/actions_interface.conf';
 const WGCT_CORE_ROUTING_SCRIPT = '/usr/local/etc/rc.routing_configure';
+/* 27.1's static route code; 26.7 has no such file */
+const WGCT_CORE_STATIC_ROUTE = '/usr/local/opnsense/mvc/app/library/OPNsense/System/StaticRoute.php';
 const WGCT_CORE_PEER_MODEL = '/usr/local/opnsense/mvc/app/models/OPNsense/Wireguard/Client.xml';
 /*
  * Every core internal the plugin copies, with the texts in core's file that show core still does what the copy
  * assumes, as 26.7.7 holds them: each the line the copy relies on, exact enough that a similar line elsewhere in the
  * file cannot stand in for it. A file that cannot be read, or that lacks a text, is drift. With a section, the
  * texts are looked for only in the command line of that ini section, and a missing section or command is drift too.
+ * Where core moved the code between the releases the plugin supports, the item is a list of alternatives ('any'), each
+ * a list of files that must all match: one alternative holding whole is no drift.
  */
 const WGCT_CORE_COPIES = [
     /* replay_alarm and the config-write order take routes.alarm's lock and run its command */
@@ -66,13 +70,17 @@ const WGCT_CORE_COPIES = [
         'texts' => [WGCT_GATEWAY_LOCK_FILE, 'rc.routing_configure alarm'],
     ],
     /*
-     * Edit's and Rebind's kernel route deletes are core's /tmp/delete_route_<key>.todo hand-off, a file holding the
-     * network (wgct_write_route_todos())
+     * The plugin's kernel route deletes are core's own hand-off (wgct_write_route_todos()): on 26.7 a
+     * /tmp/delete_route_<key>.todo file holding the network, on 27.1 a network claimed, which syncRoutes() deletes
+     * when no configured route has it
      */
-    'route_todo' => [
-        'path' => WGCT_CORE_ROUTING_SCRIPT,
-        'texts' => ['glob("/tmp/delete_route_*.todo")', 'trim(file_get_contents($filename))'],
-    ],
+    'route_todo' => ['any' => [
+        [['path' => WGCT_CORE_ROUTING_SCRIPT,
+          'texts' => ['glob("/tmp/delete_route_*.todo")', 'trim(file_get_contents($filename))']]],
+        [['path' => WGCT_CORE_STATIC_ROUTE,
+          'texts' => ['public static function claim($network)', 'foreach (($fobj->readJson() ?? []) as $record) {',
+                      '$planned[$net] = [];']]],
+    ]],
     /* the filter hook tells a filter reload from a rules listing by this frame (wgclienttunnels_in_filter_reload()) */
     'filter_frame' => ['path' => '/usr/local/etc/inc/filter.inc', 'texts' => ['function filter_configure_sync(']],
     /* the prime and wgct.sh read dpinger's socket, and wgct.sh its pid file, by path */
@@ -793,17 +801,39 @@ function wgct_route_todo_key(string $gatewayUuid, string $ip): string {
 }
 
 /**
- * core's own "delete this kernel route" hand-off (RoutesController::delrouteAction):
- * rc.routing_configure consumes /tmp/delete_route_<uuid>.todo files at the
- * next `interface routes configure`.
+ * @return ?callable core's StaticRoute::claim(string $network), null on a core without it (26.7)
+ */
+function wgct_core_route_claim(): ?callable {
+    $claim = ['\\OPNsense\\System\\StaticRoute', 'claim'];
+    return is_callable($claim) ? $claim : null;
+}
+
+/**
+ * Core's own "delete this kernel route" hand-off (RoutesController::delrouteAction), which the next
+ * `interface routes configure` consumes: the network claimed where core has claim() (27.1), else a
+ * /tmp/delete_route_<uuid>.todo file. Core finds a claimed network among the installed routes by its text, which
+ * always has a prefix length, so one without it is refused rather than silently kept.
  *
  * @param array<string, string> $todos route uuid => network
+ * @param callable|null         $claim (string $network): void; null for this core's, wgct_core_route_claim()
  */
-function wgct_write_route_todos(array $todos): void {
+function wgct_write_route_todos(array $todos, ?callable $claim = null): void {
     foreach ($todos as $uuid => $network) {
         if (preg_match('/^[0-9a-fA-F-]{36}$/D', (string)$uuid) !== 1) {
             throw new \RuntimeException("not a route uuid: {$uuid}");
         }
+        if (preg_match('~^[0-9a-fA-F:.]+/[0-9]{1,3}$~D', $network) !== 1) {
+            throw new \RuntimeException("not a network with a prefix length: {$network}");
+        }
+    }
+    $claim ??= wgct_core_route_claim();
+    if ($claim !== null) {
+        foreach ($todos as $network) {
+            $claim($network);
+        }
+        return;
+    }
+    foreach ($todos as $uuid => $network) {
         /* 'x' never opens a path that exists, a symlink included: /tmp is world-writable and
          * rc.routing_configure acts on whatever these files say */
         $path = "/tmp/delete_route_{$uuid}.todo";
@@ -1134,7 +1164,7 @@ function wgct_apply_only(string $uuid, ?string $mode = null): array {
  * What no longer matches in core among the internals the plugin copies, and the fixes core may now carry for the
  * defects a workaround waits for. Reads files only.
  *
- * @param array<string, array{path: string, texts: list<string>, section?: string}> $copies WGCT_CORE_COPIES
+ * @param array<string, array> $copies WGCT_CORE_COPIES
  * @param array<string, array{path: string, unfixed: list<string>, note: string}>   $fixes  WGCT_CORE_FIXES
  * @param string $relationClass the class whose WGCT_RELATION_STATICS the writer clears (item relation_cache)
  * @return array{drift: list<string>, fixed: list<string>} one line per drifted item and per note, each starting
@@ -1196,7 +1226,7 @@ function wgct_relation_cache_refusal(string $relationClass = \OPNsense\Base\Fiel
  * The drift of the core code wgct_force_down_resync() relies on (the watcher_reload and watcher_signal items), null
  * when core matches.
  *
- * @param array<string, array{path: string, texts: list<string>, section?: string}> $copies WGCT_CORE_COPIES
+ * @param array<string, array> $copies WGCT_CORE_COPIES
  */
 function wgct_watcher_reload_drift(array $copies = WGCT_CORE_COPIES): ?string {
     foreach (['watcher_reload', 'watcher_signal'] as $item) {
@@ -1343,12 +1373,28 @@ function wgct_force_down_resync(callable $configd, callable $log, ?string $drift
 }
 
 /**
- * One copied internal's drift: its file unreadable, its section or command gone, or the texts it no longer holds.
+ * One copied internal's drift: its file unreadable, its section or command gone, or the texts it no longer holds. An
+ * item with alternatives has drifted only when none holds whole, and then names each one's first problem.
  *
- * @param array{path: string, texts: list<string>, section?: string} $copy a WGCT_CORE_COPIES item
+ * @param array $copy a WGCT_CORE_COPIES item: array{path: string, texts: list<string>, section?: string}, or
+ *                    array{any: list<list<array{path: string, texts: list<string>, section?: string}>>}
  * @return ?string what drifted, null when core matches
  */
 function wgct_core_copy_drift(array $copy): ?string {
+    if (isset($copy['any'])) {
+        $problems = [];
+        foreach ($copy['any'] as $files) {
+            $problem = null;
+            foreach ($files as $file) {
+                $problem ??= wgct_core_copy_drift($file);
+            }
+            if ($problem === null) {
+                return null;
+            }
+            $problems[] = $problem;
+        }
+        return implode('; nor the other form: ', $problems);
+    }
     $text = wgct_core_file_text($copy['path']);
     if ($text === null) {
         return "{$copy['path']} cannot be read";
@@ -1654,8 +1700,48 @@ function wgct_apply_selftest(): int {
         wgct_failure_footer('list', '') === '' && wgct_failure_footer('status', '') === ''
         && wgct_failure_footer('reconcile', '') === '' && wgct_failure_footer('measure-mtu', '') === '');
 
-    /* the core contract, against this core's own files (the test VM's 26.7.7) and copies of them in a fixture */
+    /* the route hand-off: core's claim where this core has it, else the todo files (tests/wgct_state.sh writes those) */
+    $claimed = [];
+    $claim = function (string $network) use (&$claimed): void {
+        $claimed[] = $network;
+    };
+    $refusedTodos = function (array $todos) use ($claim, &$claimed): string {
+        $claimed = [];
+        try {
+            wgct_write_route_todos($todos, $claim);
+        } catch (\RuntimeException $e) {
+            return $e->getMessage() . ($claimed === [] ? '' : ' after a claim');
+        }
+        return '';
+    };
+    $todos = [$u1 => '203.0.113.9/32', wgct_route_todo_key($u1, '2001:db8::9') => '2001:db8::9/128'];
+    $todoFiles = glob('/tmp/delete_route_*.todo');
+    wgct_write_route_todos($todos, $claim);
+    wgct_check($t, 'route hand-off: each network is claimed once core has claim, and no todo file is written',
+        $claimed === ['203.0.113.9/32', '2001:db8::9/128'] && glob('/tmp/delete_route_*.todo') === $todoFiles);
+    wgct_write_route_todos($todos, $claim);
+    wgct_check($t, 'route hand-off: the same todos again are claimed again, with no exception', count($claimed) === 4);
+    wgct_check($t, 'route hand-off: a key that is not a route uuid is refused before anything is claimed',
+        $refusedTodos([$u1 => '203.0.113.9/32', 'x' => '203.0.113.10/32']) === 'not a route uuid: x');
+    wgct_check($t, 'route hand-off: a network without a prefix length is refused before anything is claimed',
+        $refusedTodos([$u1 => '203.0.113.9/32', wgct_route_todo_key($u1, 'b') => '203.0.113.10'])
+            === 'not a network with a prefix length: 203.0.113.10');
+    $staticRoute = is_file(WGCT_CORE_STATIC_ROUTE) ? (string)file_get_contents(WGCT_CORE_STATIC_ROUTE) : '';
+    wgct_check($t, "route hand-off: core's claim is used exactly when this core has it",
+        (wgct_core_route_claim() !== null) === str_contains($staticRoute, 'public static function claim('));
+
+    /* the core contract, against this core's own files and copies of them in a fixture */
     $dir = wgct_selftest_dir('apply-contract');
+    file_put_contents("{$dir}/new.a", "one two\n");
+    file_put_contents("{$dir}/new.b", "three\n");
+    $either = fn (string $second): array => ['any' => [
+        [['path' => "{$dir}/old", 'texts' => ['zero']]],
+        [['path' => "{$dir}/new.a", 'texts' => ['one', 'two']], ['path' => "{$dir}/new.b", 'texts' => [$second]]],
+    ]];
+    wgct_check($t, 'contract: an item with alternatives has no drift when one holds whole, and names both when none does',
+        wgct_core_copy_drift($either('three')) === null
+        && wgct_core_copy_drift($either('four'))
+            === "{$dir}/old cannot be read; nor the other form: {$dir}/new.b no longer holds \"four\"");
     wgct_check($t, 'contract: core as of 26.7.7 has no drift', (wgct_core_contract()['drift'] ?? null) === []);
     /* $copy(path, search, replace): a copy of core's file at path with search replaced, by its path */
     $copies = 0;
@@ -1679,12 +1765,36 @@ function wgct_apply_selftest(): int {
         $replaced === 1 && $lockDrift === ["routes_alarm: the [routes.alarm] command in {$dir}/nolock.conf no longer holds \"" . WGCT_GATEWAY_LOCK_FILE . '"']
         && $sectionDrift !== null && count($sectionDrift) === 1 && str_starts_with($sectionDrift[0], 'routes_alarm: ')
         && str_ends_with($sectionDrift[0], ' has no [routes.alarm] command'));
-    foreach (WGCT_CORE_COPIES as $item => $entry) {
+    /* $held(item): the index of the alternative this core holds (0 for an item without alternatives) and its files */
+    $held = function (string $item): array {
+        $alternatives = WGCT_CORE_COPIES[$item]['any'] ?? [[WGCT_CORE_COPIES[$item]]];
+        foreach ($alternatives as $a => $files) {
+            if (array_filter($files, fn (array $f): bool => wgct_core_copy_drift($f) !== null) === []) {
+                return [$a, $files];
+            }
+        }
+        return [0, $alternatives[0]];
+    };
+    /* $with(item, file index, path): the item, its held alternative's file read from path instead */
+    $with = function (string $item, int $file, string $path) use ($held): array {
+        $entry = WGCT_CORE_COPIES[$item];
+        if (!isset($entry['any'])) {
+            return ['path' => $path] + $entry;
+        }
+        $entry['any'][$held($item)[0]][$file]['path'] = $path;
+        return $entry;
+    };
+    /* $names(drift, item, path, text): one line, the item's, which says that path no longer holds text */
+    $names = fn (?array $gone, string $item, string $path, string $text): bool => $gone !== null && count($gone) === 1
+        && str_starts_with($gone[0], "{$item}: ")
+        && str_contains($gone[0], "{$path} no longer holds \"" . preg_replace('/\s+/', ' ', $text) . '"');
+    foreach (array_keys(WGCT_CORE_COPIES) as $item) {
         $named = true;
-        foreach ($entry['texts'] as $text) {
-            $gone = $drift([$item => ['path' => $copy($entry['path'], $text, '')] + $entry]);
-            $named = $named && $gone !== null && count($gone) === 1 && str_starts_with($gone[0], "{$item}: ")
-                && str_ends_with($gone[0], ' no longer holds "' . preg_replace('/\s+/', ' ', $text) . '"');
+        foreach ($held($item)[1] as $i => $file) {
+            foreach ($file['texts'] as $text) {
+                $blanked = $copy($file['path'], $text, '');
+                $named = $named && $names($drift([$item => $with($item, $i, $blanked)]), $item, $blanked, $text);
+            }
         }
         wgct_check($t, "contract: {$item} drift is named when its text is gone", $named);
     }
@@ -1805,15 +1915,16 @@ function wgct_apply_selftest(): int {
         $bandDrift === ["rules_band: {$dir}/copy.{$copies} no longer holds \"Number(sortOrder.charAt(0))\""]);
     /* core changes a looser text would still match: each must be named */
     $moved = [
-        'route_todo' => ['glob("/tmp/delete_route_*.todo")', 'glob("/var/run/delete_route_*.todo")'],
+        'route_todo' => wgct_core_route_claim() === null
+            ? ['glob("/tmp/delete_route_*.todo")', 'glob("/var/run/delete_route_*.todo")']
+            : ['public static function claim($network)', 'public static function claims($network)'],
         'dpinger_socket' => ['"/var/run/dpinger_{$name}.sock"', '"/var/run/dpinger/{$name}.sock"'],
         'reply_escape' => ['htmlspecialchars($result, ENT_NOQUOTES)', 'htmlspecialchars($result, ENT_QUOTES)'],
     ];
     foreach ($moved as $item => [$from, $to]) {
-        $entry = WGCT_CORE_COPIES[$item];
-        $changed = $drift([$item => ['path' => $copy($entry['path'], $from, $to)] + $entry]);
+        $path = $copy($held($item)[1][0]['path'], $from, $to);
         wgct_check($t, "contract: {$item} drift is named when core changes the line the plugin relies on, though similar text stays",
-            $changed !== null && count($changed) === 1 && str_ends_with($changed[0], " no longer holds \"{$from}\""));
+            $names($drift([$item => $with($item, 0, $path)]), $item, $path, $from));
     }
     /* core 26.7.8: the family cleared between the two lines the sentinel relies on, each line still in the file */
     $sentinel = WGCT_CORE_COPIES['sentinel_family'];
@@ -1837,9 +1948,9 @@ function wgct_apply_selftest(): int {
         && str_contains($defaultDrift[0], '<enabled type="BooleanField"> <Default>1</Default>'));
     wgct_check($t, 'contract: an unreadable file is drift',
         $drift([
-            'route_todo' => ['path' => "{$dir}/absent"] + WGCT_CORE_COPIES['route_todo'],
+            'dpinger_socket' => ['path' => "{$dir}/absent"] + WGCT_CORE_COPIES['dpinger_socket'],
             'routes_alarm' => ['path' => "{$dir}/absent.conf"] + $alarm,
-        ]) === ["route_todo: {$dir}/absent cannot be read", "routes_alarm: {$dir}/absent.conf cannot be read"]);
+        ]) === ["dpinger_socket: {$dir}/absent cannot be read", "routes_alarm: {$dir}/absent.conf cannot be read"]);
     $bare = get_class(new class {
     });
     $half = get_class(new class {
