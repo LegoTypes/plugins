@@ -119,9 +119,23 @@
             'verifying': tr("{{ lang._('being verified') }}"),
             'unknown': tr("{{ lang._('not known') }}")
         };
-        /* the states of a rule that pf holds: only those have something to open */
-        var ruleInPf = ['pass', 'blocking', 'log', 'wrong', 'leftover'];
-        /* a rule's ID, its first characters, with the whole of it as the title */
+        /* the states of a rule that pf holds: only those have something to open, and only those are without effect while
+           packet filtering is off */
+        function ruleInPf(rule) {
+            return $.inArray(rule.state, ['pass', 'blocking', 'log', 'wrong', 'leftover']) !== -1;
+        }
+        function ruleStateText(rule, pfOff) {
+            return pfOff && ruleInPf(rule) ? tr("{{ lang._('packet filtering is off') }}") : ruleStates[rule.state] || plain(rule.state);
+        }
+        /* where a rule goes to; the counting rule of each IP version goes to a table of pf's, which holds the addresses */
+        function ruleTo(rule) {
+            if (rule.kind !== 'count') {
+                return plain(rule.to);
+            }
+            return rule.family === 'inet6' ? tr("{{ lang._('the resolvers\' IPv6 addresses') }}") : tr("{{ lang._('the resolvers\' IPv4 addresses') }}");
+        }
+        /* a rule's ID, its first characters, with the whole of it as the title; and its log, as every rule but a pass
+           logs */
         function ruleIdCell(rule) {
             var id = plain(rule.label);
             var cell = $('<td/>');
@@ -129,20 +143,20 @@
                 return cell;
             }
             var short = id.substring(0, 8) + '…';
-            if ($.inArray(rule.state, ruleInPf) === -1) {
+            if (!ruleInPf(rule)) {
                 return cell.append($('<span class="text-muted"/>').attr('title', id).text(short));
             }
             cell.append(link(short, ruleHref(rule.label)).attr('title', id));
-            if (rule.kind === 'count' || rule.kind === 'log') {
+            if (rule.kind !== 'pass' && rule.kind !== 'footprint_pass') {
                 cell.append(' ', $('<small/>').append(link(tr("{{ lang._('log') }}"), ruleLogHref(rule.label))));
             }
             return cell;
         }
-        /* the rows shown, as they came: the table is built again only when they change, so a click on an ID or a
-           selection of it outlives the next status */
+        /* the rows shown, as they came, and whether pf was off: the table is built again only when they change, so a
+           click on an ID or a selection of it outlives the next status */
         var rulesShown = null;
-        function showRuleRows(rows) {
-            var now = JSON.stringify(rows);
+        function showRuleRows(rows, pfOff) {
+            var now = JSON.stringify([rows, pfOff]);
             if (now === rulesShown) {
                 return;
             }
@@ -152,9 +166,8 @@
                 body.append($('<tr/>')
                     .append($('<td/>').text(ruleNames[rule.kind] || plain(rule.kind)))
                     .append($('<td/>').text(rule.interface === '' ? tr("{{ lang._('any') }}") : plain(rule.interface_name)))
-                    /* the counting rule goes to a table of pf's, which holds the addresses */
-                    .append($('<td/>').text(rule.kind === 'count' ? tr("{{ lang._('the resolvers\' addresses') }}") : plain(rule.to)))
-                    .append($('<td/>').text(ruleStates[rule.state] || plain(rule.state)))
+                    .append($('<td/>').text(ruleTo(rule)))
+                    .append($('<td/>').text(ruleStateText(rule, pfOff)))
                     .append(ruleIdCell(rule)));
             });
             $('#unboundupstream-rules-list').toggle(rows.length > 0);
@@ -179,7 +192,7 @@
                 monitors.append($('<p/>').text(fill(tr("{{ lang._('The gateway %s uses %s as its monitor address. Once the rules block, its pings are blocked too, at the latest when its monitor restarts.') }}"),
                     [plain(m.gateway), plain(m.address)])));
             });
-            showRuleRows(rules.rows);
+            showRuleRows(rules.rows, rules.summary === 'pf_off');
         }
         /* a route as a route row shows it: its next hop and device, or reject, with its flags */
         function routeText(route) {
