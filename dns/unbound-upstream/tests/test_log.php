@@ -549,8 +549,8 @@ uu_register_suite('log', function (): int {
         && $doc['addresses'] === ['198.51.100.10', '198.51.100.20']);
 
     /* the rules in the status, from what pf prints: the document for a mode and a listing, with the tunnel on wg-a and
-     * the counting table still in pf. over: the state, the settings, more gateway records, whether
-     * the group is found, and the interfaces' names */
+     * the counting table still in pf. over: the state, the settings, more gateway records, whether the group is found,
+     * and the interfaces' names */
     $names = ['opt1' => 'WG_A', 'opt2' => "Bob's \"B\" <& co>", 'opt9' => 'WG_OLD'];
     $rulesDoc = function (string $mode, string $listing, array $over = []) use ($names): array {
         $s = uu_test_in_tunnel(uu_test_snapshot(), 'wg-a');

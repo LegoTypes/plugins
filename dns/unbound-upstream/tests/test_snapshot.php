@@ -427,6 +427,22 @@ uu_register_suite('snapshot', function (): int {
                     'mode' => UU_RULES_LOG, 'grace' => false, 'live' => true, 'blocks_left' => true]
                 && $first['rules']['summary'] === 'leftover' && $next['rules']['summary'] === 'leftover';
         }));
+    uu_check($t, 'rules: in log and off with the blocks of before in pf and packet filtering off: the leftovers are '
+        . 'named, and the contract is told of no old block, as it stops nothing',
+        uu_try_case(function () use ($rulesOf, $blocks): bool {
+            $listings = [UU_RULES_LOG => uu_pfobserve_vsr_log() . $blocks, UU_RULES_OFF => $blocks];
+            foreach ($listings as $mode => $listing) {
+                foreach (['Enabled' => true, 'Disabled' => false] as $status => $stops) {
+                    $r = $rulesOf(['rules_mode' => $mode], ['listing' => $listing,
+                        'si' => "Status: $status for 1 days 02:03:04\nChecksum: 0x00112233445566778899aabbccddeeff\n"]);
+                    if (count($r['rules']['leftovers']) !== 2 || $r['contract']['blocks_left'] !== $stops
+                        || $r['rules']['summary'] !== ($stops ? 'leftover' : 'pf_off')) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }));
     uu_check($t, 'rules: the mode was saved and the filter has not reloaded: an evaluation lists once on the unchanged '
         . 'checksum, and log and off say that the blocks are still there',
         uu_try_case(function () use ($rulesOf): bool {

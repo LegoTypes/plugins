@@ -49,10 +49,9 @@ declare(strict_types=1);
  *   zone.php's; ContractInput is uu_contract()'s input (contract.php). rules is uu_rules_check()'s answer
  *   (pfobserve.php; record is the verification an evaluation saves) with pf_enabled, whether pf is on, confs, the rules
  *   the hook would register, and rows, summary and monitors, what the status shows of them (rulesview.php,
- *   uu_rules_monitors()); ContractInput.rules
- *   has its state, problems and leftovers with the rules' mode, the grace, whether the plugin is live and whether an
- *   old block is still in pf (uu_rules_snapshot()), and its problems refuse tunnel mode only in block, outside the
- *   grace (uu_contract());
+ *   uu_rules_monitors()); ContractInput.rules has its state, problems and leftovers with the rules' mode, the grace,
+ *   whether the plugin is live and whether an old block in pf still stops something (uu_rules_snapshot()), and its
+ *   problems refuse tunnel mode only in block, outside the grace (uu_contract());
  *   block_table the counting table's facts as pf printed them (table null: no such table); the caller turns it into
  *   uu_block_table_view() with the setting's addresses (uu_setting_addresses()).
  * Plan     = array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
