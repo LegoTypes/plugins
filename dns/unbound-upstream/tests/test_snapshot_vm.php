@@ -27,10 +27,11 @@ declare(strict_types=1);
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  *
- * The live snapshot against the test VM's gateways. Runs only where core and the VM's
- * wg_test_grp exist; elsewhere it registers a suite that skips. Read-only, except that a snapshot makes the
- * plugin's run directory 0700 if it is missing or another mode, and that two cases store the plugin's fail-closed
- * settings, and its rules' switches, in the configuration object only (never saved) and put them back.
+ * The live snapshot against the gateways of a disposable test VM: an OPNsense with the plugin's src/ put over the
+ * installed package and the gateway group wg_test_grp, of the gateways wg-test-429 and wg-test-529. Elsewhere it
+ * registers a suite that skips. Read-only, except that a snapshot makes the plugin's run directory 0700 if it is missing
+ * or another mode, and that two cases store the plugin's fail-closed settings, and its rules' switches, in the
+ * configuration object only (never saved) and put them back.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
