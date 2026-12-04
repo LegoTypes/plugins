@@ -60,6 +60,10 @@ final class WfT6Box
     public array $hidden = [];
     /** @var list<string> the states whose end fails */
     public array $stuck = [];
+    /** how long the end of one connection takes, in seconds */
+    public float $slow = 0.0;
+    /** @var float the clock that the time for ending connections is taken from */
+    private float $clock = 5000.0;
     public ?string $ifconfig = "igc1: flags=1008843<UP> metric 0 mtu 1500\n\tinet6 2001:db8:9::1 prefixlen 64\n";
     /** @var ?callable(string): void called with the arguments of each pfctl, before it answers */
     public $before = null;
@@ -157,6 +161,7 @@ final class WfT6Box
             return $ok('');
         }
         if (preg_match('/^-k id -k ([0-9a-f]+)\/2e71e27d$/', $line, $m) === 1) {
+            $this->clock += $this->slow;
             return in_array($m[1], $this->stuck, true) ? $bad('DIOCKILLSTATES: Device busy') : $ok('');
         }
         return $bad("not played: {$line}");
@@ -172,6 +177,7 @@ final class WfT6Box
                 return $this->checksum;
             },
             'ifconfig' => fn (): ?string => $this->ifconfig,
+            'clock' => fn (): float => $this->clock,
             'log' => function (string $line, int $prio): void {
                 $this->log[] = $line;
             },
@@ -341,6 +347,21 @@ wf_register_suite('ipv6run', function (): int {
     $b->run(1060);
     wf_check($t, 'a table without its rule refuses nothing, also when it could not be emptied', $b->filled()[0] === 1
         && $b->state['refusing'] === [] && $b->state['kill_pending'] === []);
+    $b = WfT6Box::refused();
+    $b->load(WF6_OFF);
+    $b->tables = [];
+    $b->run(1060);
+    wf_check($t, 'a rule that is gone with its table refuses nothing any more', $b->state['refusing'] === [] && $b->changes() === []);
+    $b = WfT6Box::refused();
+    $b->load(WF6_OFF);
+    $b->answers = ['-vvsTables' => $failed];
+    $b->run(1060);
+    wf_check($t, 'while the tables cannot be listed, what is known of the refusal stays', $b->state['refusing'] === ['wan' => true]);
+    $b = new WfT6Box();
+    $b->answers = [$fill('block') => $failed];
+    $b->run(1000);
+    wf_check($t, 'a block table that cannot be filled refuses nothing, and no connection is ended', $b->state['refusing'] === []
+        && $b->state['kill_pending'] === [] && $b->did('-k') === []);
     $b = new WfT6Box();
     $b->tables[wf6_table('block', 'wan')] = 3;
     $b->run(1000);
@@ -417,6 +438,8 @@ wf_register_suite('ipv6run', function (): int {
         && $r['drift'] === ['pfctl -vvsTables no longer parses'] && $r['allow'] === [$n] && $b->state['bad_since'] === 1060
         && $b->said("allow IPv6 {$n}: core changed") === 1
         && $b->said('IPv6: pfctl -vvsTables no longer parses; IPv6 is not refused while that lasts') === 1);
+    wf_check($t, 'the table listing no longer parses while refused: the state names no refusal any more, as the table is empty',
+        $b->state['refusing'] === [] && $b->state['kill_pending'] === []);
     $b->run(1120);
     wf_check($t, 'the table listing no longer parses: it is said once, and nothing is refused while it lasts',
         $b->log === [] && $b->did('-k') === [] && !isset($b->state['out'][$n]));
@@ -434,6 +457,24 @@ wf_register_suite('ipv6run', function (): int {
         $ok && $b->filled() === [0, 1, null] && $r['allow'] === [$n] && $r['drift'] === ['pf cannot be read']
         && $b->said("allow IPv6 {$n}: core changed") === 1
         && $b->said('IPv6: pf cannot be read; IPv6 is not refused while that lasts') === 1);
+    wf_check($t, 'pf cannot be read for three minutes while refused: the state names no refusal any more, as the table is empty',
+        $b->state['refusing'] === [] && $b->state['reset_until'] === ['wan' => 1240 + 86400]);
+    foreach (['the rules' => ['-sr' => $failed], 'the tables' => ['-vvsTables' => $failed],
+              'a listing in another form' => ['-vvsTables' => ['out' => "pf tables\n", 'err' => '', 'rc' => 0]]] as $what => $unread) {
+        $ends = [];
+        foreach ([[], [$flush('block') => $failed]] as $fails) {
+            $c = new WfT6Box();
+            $c->stuck = ['2a160f6b00000000'];
+            $c->run(1000);
+            $c->checksum = '0xfb';
+            $c->answers = $unread + $fails;
+            $c->run(1060);
+            $c->run(1240);
+            $ends[] = [$c->filled()[0], $c->state['refusing'], $c->state['kill_pending'], $c->did('-k')];
+        }
+        wf_check($t, "unread for three minutes, {$what}: refusing and kill_pending go when the flush by name worked, and stay when not",
+            $ends === [[0, [], [], []], [1, ['wan' => true], ['wan' => true], []]]);
+    }
     $b->run(1300);
     wf_check($t, 'pf cannot be read for longer: it is said once', $b->log === [] && !isset($b->state['out'][$n]));
     $b->answers = [];
@@ -593,7 +634,8 @@ wf_register_suite('ipv6run', function (): int {
         $b->filled('wan') === [0, 0, null] && $b->filled('opt3') === [1, 1, null] && $b->state['refusing'] === ['opt3' => true]
         && $b->state['reset_until'] === []);
 
-    foreach (['a disabled gateway' => ['disabled' => true], 'one without a device' => ['if' => '', 'carrier' => false]] as $what => $over) {
+    foreach (['a disabled gateway' => ['disabled' => true], 'one without a device' => ['if' => '', 'carrier' => false],
+              'one on an interface that is not enabled' => ['interface_on' => false]] as $what => $over) {
         $b = new WfT6Box(WF6_OFF);
         $b->gateways[$n] = $over + $b->gateways[$n];
         $b->run(1000);
@@ -601,6 +643,18 @@ wf_register_suite('ipv6run', function (): int {
         wf_check($t, "a selected gateway that is disabled, or has no device, asks for no reload: {$what}", $b->reloads === 0
             && $b->changes() === [] && !in_array('refuse', $b->state['action'], true));
     }
+    $b = WfT6Box::refused();
+    $b->gateways[$n]['interface_on'] = false;
+    $b->load(WF6_OFF);
+    $r = $b->run(1060);
+    wf_check($t, 'the interface is turned off while refused: allowed, and no reload is requested', $b->filled() === [0, 0, null]
+        && $r['allow'] === [$n] && $b->reloads === 0 && $b->said("allow IPv6 {$n}: it can have no rule") === 1);
+    $b = WfT6Box::refused();
+    $b->gateways[$n]['interface_on'] = false;
+    $r = $b->run(1060);
+    wf_check($t, 'the interface is turned off while refused, with its rules still in pf: the tables are emptied in the same run',
+        $b->filled() === [0, 0, null] && $r['allow'] === [$n] && $b->reloads === 1 && $b->state['refusing'] === []
+        && $b->state['reset_until'] === []);
     foreach (['disabled' => 'the gateway is disabled', 'monitor_disable' => 'the gateway is no longer monitored',
               'force_down' => 'the gateway is marked as down'] as $flag => $why) {
         $b = WfT6Box::refused();
@@ -667,6 +721,32 @@ wf_register_suite('ipv6run', function (): int {
     wf_check($t, 'a kill that fails for one state: the next runs try again, and the failure is said once',
         $again && $b->state['kill_pending'] === [] && $b->log === ["refuse IPv6 {$n}: 2 connections ended"]
         && $b->state['said'] === []);
+    $b = new WfT6Box();
+    $b->slow = WF6_END_SECONDS + 0.5;
+    $b->run(1000);
+    $first = $b->did('-k') === [WF_T_6KILLS[0]] && $b->filled() === [1, 1, null] && $b->state['kill_pending'] === ['wan' => true]
+        && $b->said("IPv6 {$n}: open connections not ended yet (1 ended, 1 left after 10 s); the next evaluation tries again") === 1;
+    $states = (string)file_get_contents(__DIR__ . '/fixtures/states6.txt');
+    $left = substr($states, (int)strpos($states, "\nall ") + 1);
+    $b->answers = ['-vvss' => ['out' => $left, 'err' => '', 'rc' => 0]];
+    $b->run(1060);
+    wf_check($t, 'ending connections takes longer than a run has for it: the rest stays to be done and is said, and the next run goes on',
+        $first && $b->changes() === [WF_T_6KILLS[1]] && $b->state['kill_pending'] === [] && $b->state['said'] === []
+        && $b->log === ["refuse IPv6 {$n}: 1 connection ended"]);
+    $b = new WfT6Box();
+    $b->slow = WF6_END_SECONDS / 2 - 0.5;
+    $b->run(1000);
+    wf_check($t, 'ending connections within the time of a run ends them all', $b->did('-k') === WF_T_6KILLS
+        && $b->state['kill_pending'] === []);
+    /* the two have one device here, so each has the same two connections to end */
+    $b = new WfT6Box();
+    $b->load(WF6_BLOCK, 'wan', 'opt2');
+    $b->gateways['TUNNEL_IPV6'] = ['interface' => 'opt2'] + $b->gateways[$n];
+    $b->slow = WF6_END_SECONDS / 2 + 0.5;
+    $b->run(1000);
+    wf_check($t, 'the time for ending connections is one for all interfaces: what it does not reach stays to be done and is said',
+        $b->did('-k') === WF_T_6KILLS && $b->state['kill_pending'] === ['opt2' => true]
+        && $b->said('IPv6 TUNNEL_IPV6: open connections not ended yet (the time for this run is used up); the next evaluation tries again') === 1);
     $garbled = ['out' => "all tcp something else\n", 'err' => '', 'rc' => 0];
     foreach (['the state listing cannot be read' => fn (WfT6Box $b) => $b->answers = ['-vvss' => $failed],
               'the state listing does not parse' => fn (WfT6Box $b) => $b->answers = ['-vvss' => $garbled],
@@ -712,6 +792,34 @@ wf_register_suite('ipv6run', function (): int {
     $b->run(1060);
     wf_check($t, 'a table that the listing lacks is not filled before a listing has it', $none && $b->filled() === [1, 1, null]
         && $b->did('-k') === WF_T_6KILLS);
+    $b = WfT6Box::refused();
+    $b->hidden = [wf6_table('block', 'wan')];
+    $b->run(1060);
+    $kept = $b->state['refusing'] === ['wan' => true] && $b->state['kill_pending'] === [] && $b->changes() === [];
+    $b->hidden = [];
+    $b->run(1120);
+    wf_check($t, 'a listing that lacks the filled block table: it still refuses, and no connection is ended a second time',
+        $kept && $b->changes() === [] && $b->state['refusing'] === ['wan' => true]);
+    $b = new WfT6Box();
+    $b->stuck = ['2a160f6b00000000'];
+    $b->run(1000);
+    $b->hidden = [wf6_table('block', 'wan')];
+    $b->run(1060);
+    $kept = $b->state['kill_pending'] === ['wan' => true] && $b->did('-k') === [];
+    $b->hidden = [];
+    $b->stuck = [];
+    $b->run(1120);
+    wf_check($t, 'a listing that lacks the filled block table: what was still to be ended is ended later',
+        $kept && $b->did('-k') === WF_T_6KILLS && $b->state['kill_pending'] === []);
+    $b = new WfT6Box();
+    $b->stuck = ['2a160f6b00000000'];
+    $b->run(1000);
+    $b->hidden = [wf6_table('block', 'wan')];
+    $b->answers = [$flush('block') => $failed];
+    $b->gateways = [];
+    $b->run(1060);
+    wf_check($t, 'a listing that lacks the block table, which cannot be emptied, of a gateway that is no longer selected: nothing is ended',
+        $b->did('-k') === [] && $b->state['refusing'] === ['wan' => true]);
     $b = new WfT6Box();
     $b->loss(0.0);
     $b->tables['__wanfailover6_block_opt7'] = 1;
@@ -987,6 +1095,14 @@ wf_register_suite('ipv6run', function (): int {
         wf6_end_outside($path, true, true, $b->io());
         wf_check($t, 'a stop without the lock: the tables are emptied and a reload is requested, when IPv6 is in use',
             $unused && $b->filled() === [0, 0, null] && $b->reloads === 1);
+        wf_check($t, 'a stop without the lock: it says in one line what was done for IPv6',
+            $b->said('IPv6: the plugin is stopping; its pf tables were emptied, filter reload requested') === 1);
+        $b = WfT6Box::refused();
+        $b->answers = [$flush('block') => $failed];
+        $b->log = [];
+        wf6_end_outside($path, true, true, ['reload' => fn (): bool => false] + $b->io());
+        wf_check($t, 'a stop without the lock: it does not say that something was done when it was not',
+            $b->said('IPv6: the plugin is stopping; its pf tables could not all be emptied, filter reload could not be requested') === 1);
         wf_state_save($path, $full);
         $b = WfT6Box::refused();
         wf6_end_outside($path, false, true, $b->io());

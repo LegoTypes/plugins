@@ -30,19 +30,21 @@ declare(strict_types=1);
  */
 
 /*
- * Monit check: exits non-zero once per new wan-failover event (hold, release, unowned force_down,
- * core-contract change), so Monit notifies without repeating itself.
+ * Monit check: exits non-zero once for the wan-failover events it has not reported yet (hold, release, unowned force_down,
+ * core-contract change, IPv6 refused or allowed again), so Monit notifies without repeating itself. The file has all of
+ * them, oldest first (wf_event()).
  */
 
 require_once __DIR__ . '/lib/constants.php';
 require_once __DIR__ . '/lib/state.php';
+require_once __DIR__ . '/lib/log.php';
 
 /* both files are the plugin's own, root's alone: read as regular files only, and one that is not reads as absent */
 $event = trim((string)wf_read_regular_file(WF_EVENT)['text']);
 if ($event === '') {
     exit(0);
 }
-$fingerprint = hash('sha256', $event);
+$fingerprint = wf_event_fingerprint($event);
 $sent = trim((string)wf_read_regular_file(WF_NOTIFIED)['text']);
 if (hash_equals($fingerprint, $sent)) {
     exit(0);

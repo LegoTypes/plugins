@@ -363,21 +363,22 @@ function wf6_look_for_rules(?array $record, array $labels, string $bootId, array
 
 /**
  * The tables to look after, by name: those of every interface that is selected or that the state names, and every other one
- * in the listing. Those are from an interface that nothing names any more, and are only ever emptied.
+ * in the listing. Those are from an interface that nothing names any more, and are only ever emptied, as are those of a gateway
+ * that can have no rule.
  *
  * @param array{enabled: bool, dry: bool, now: int, ipv6: array{error: ?string}} $in
  * @param array $state the shape returned by wf6_state_new(), after wf6_decide_all()
- * @param array<string, string> $selected gateway name by interface
+ * @param array<string, string> $ruled the names of the gateways that can have rules (wf6_rule_gateways()), by interface
  * @param list<string> $interfaces
  * @param ?array<string, array{addresses: int}> $tables wf6_tables()
  * @return array<string, array{fill: ?bool, label: ?string}> fill: whether it should be filled, or null to leave it as it is;
  *     label: its rule's
  */
-function wf6_want(array $in, array $state, string $mode, array $selected, array $interfaces, ?array $tables): array
+function wf6_want(array $in, array $state, string $mode, array $ruled, array $interfaces, ?array $tables): array
 {
     $want = [];
     foreach ($interfaces as $interface) {
-        $name = $selected[$interface] ?? null;
+        $name = $ruled[$interface] ?? null;
         $fill = $name === null || !$in['enabled'] ? ['block' => false, 'reset' => false, 'log' => false]
             : wf6_fill($mode, $in['dry'], isset($state['out'][$name]), $state['reset_until'][$interface] ?? null, $in['now']);
         foreach ($fill as $kind => $filled) {
@@ -403,13 +404,13 @@ function wf6_want(array $in, array $state, string $mode, array $selected, array 
  * @param ?list<string> $found the labels in pf, or null when unread
  * @param ?array<string, array{addresses: int}> $tables the listing, or null when unread
  * @param array{pfctl: callable(list<string>): array{out: string, err: string, rc: int}} $io
- * @return array{full: array<string, true>, filled: array<string, true>, failed: list<string>}
- *     full: the listed tables that have their one address now; filled: those that this run filled; failed: the listed tables
- *     that pfctl could not change
+ * @return array{full: array<string, true>, filled: array<string, true>, emptied: array<string, true>, failed: list<string>}
+ *     full: the listed tables that have their one address now; filled, emptied: those that this run filled or emptied; failed:
+ *     the listed tables that pfctl could not change
  */
 function wf6_set_tables(array $want, ?array $found, ?array $tables, array $io): array
 {
-    $r = ['full' => [], 'filled' => [], 'failed' => []];
+    $r = ['full' => [], 'filled' => [], 'emptied' => [], 'failed' => []];
     foreach ($want as $table => $w) {
         $addresses = $tables[$table]['addresses'] ?? null; /* null: not listed */
         $ruled = $w['label'] !== null && in_array($w['label'], $found ?? [], true);
@@ -430,6 +431,8 @@ function wf6_set_tables(array $want, ?array $found, ?array $tables, array $io): 
         $changed = $ok ? $command[0] ?? null : null;
         if ($changed === 'replace') {
             $r['filled'][$table] = true;
+        } elseif ($changed === 'flush') {
+            $r['emptied'][$table] = true;
         }
         if ($changed === 'replace' || ($changed === null && $addresses === 1)) {
             $r['full'][$table] = true;
@@ -482,17 +485,20 @@ function wf6_reload(array $in, ?array $last, array $wanted, ?array $found, array
 
 /**
  * End the open connections that the block rule on an interface refuses a successor. pf's checksum and the block table are
- * read once more just before, so that none is ended when a new one would get through.
+ * read once more just before, so that none is ended when a new one would get through. It stops when $seconds are over. What
+ * is left is ended by the next run, which lists only the connections that are still there.
  *
  * @param string $device the interface's device
  * @param string $checksum pf's when the rule was found
+ * @param float $seconds how long it may end connections, more than 0
  * @param array{pfctl: callable(list<string>): array{out: string, err: string, rc: int}, checksum: callable(): ?string,
- *              ifconfig: callable(): ?string} $io
- * @return array{ended: int, problem: ?string} problem: why it did not work in full, so it has to be done again; null otherwise
+ *              ifconfig: callable(): ?string, clock: callable(): float} $io
+ * @return array{ended: int, seconds: float, problem: ?string} seconds: how long it took; problem: why it did not work in full,
+ *     so it has to be done again; null otherwise
  */
-function wf6_end_connections(string $interface, string $device, string $checksum, array $io): array
+function wf6_end_connections(string $interface, string $device, string $checksum, float $seconds, array $io): array
 {
-    $problem = fn (string $why): array => ['ended' => 0, 'problem' => $why];
+    $problem = fn (string $why): array => ['ended' => 0, 'seconds' => 0.0, 'problem' => $why];
     if (($io['checksum'])() !== $checksum) {
         return $problem('pf has another ruleset by now');
     }
@@ -511,12 +517,24 @@ function wf6_end_connections(string $interface, string $device, string $checksum
         return $problem("the firewall's own addresses could not be read");
     }
     $end = wf6_states_to_end($states, $device, $own);
-    $failed = 0;
+    $tried = 0;
+    $ended = 0;
+    $took = 0.0;
+    $start = ($io['clock'])();
     foreach ($end as $s) {
-        $failed += ($io['pfctl'])(['-k', 'id', '-k', "{$s['id']}/{$s['creatorid']}"])['rc'] === 0 ? 0 : 1;
+        if ($took >= $seconds) {
+            break;
+        }
+        $tried++;
+        $ended += ($io['pfctl'])(['-k', 'id', '-k', "{$s['id']}/{$s['creatorid']}"])['rc'] === 0 ? 1 : 0;
+        $took = ($io['clock'])() - $start;
     }
-    return ['ended' => count($end) - $failed,
-            'problem' => $failed === 0 ? null : sprintf('%d of %d could not be ended', $failed, count($end))];
+    $left = count($end) - $ended;
+    return ['ended' => $ended, 'seconds' => $took, 'problem' => match (true) {
+        $left === 0 => null,
+        $tried < count($end) => sprintf('%d ended, %d left after %d s', $ended, $left, WF6_END_SECONDS),
+        default => sprintf('%d of %d could not be ended', $left, count($end)),
+    }];
 }
 
 /**
@@ -639,57 +657,75 @@ function wf6_say(array $before, array $state, array $gateways, array $actions, s
 
 /**
  * Who refuses now, and where connections are still to be ended: on an interface that began to refuse, or whose block table
- * this run filled, as new connections got through while it was empty. With pf unread both stay as they are.
+ * this run filled, as new connections got through while it was empty.
+ *
+ * Both stay as they are where it is not known: with pf unread, and with a listing that lacks the block table of a rule that pf
+ * has. A block table that this run emptied refuses nothing, whatever could be read.
  *
  * @param array $state the shape returned by wf6_state_new()
  * @param list<string> $interfaces
  * @param array<string, array{fill: ?bool, label: ?string}> $want wf6_want()
  * @param ?list<string> $found
- * @param array{full: array<string, true>, filled: array<string, true>} $set wf6_set_tables()
+ * @param ?array<string, array{addresses: int}> $tables
+ * @param array{full: array<string, true>, filled: array<string, true>, emptied: array<string, true>} $set wf6_set_tables()
  * @return array the state's shape
  */
-function wf6_who_refuses(array $state, array $interfaces, array $want, ?array $found, bool $tablesRead, array $set): array
+function wf6_who_refuses(array $state, array $interfaces, array $want, ?array $found, ?array $tables, array $set): array
 {
-    if ($found === null || !$tablesRead) {
-        return $state;
-    }
-    $refusing = [];
-    $pending = [];
+    $was = $state;
+    $state['refusing'] = [];
+    $state['kill_pending'] = [];
     foreach ($interfaces as $interface) {
         $table = wf6_table('block', $interface);
-        if (!isset($set['full'][$table]) || !in_array($want[$table]['label'], $found, true)) {
+        if (isset($set['emptied'][$table])) {
             continue;
         }
-        $refusing[$interface] = true;
+        $ruled = in_array($want[$table]['label'], $found ?? [], true);
+        if ($found === null || $tables === null || ($ruled && !isset($tables[$table]))) {
+            foreach (['refusing', 'kill_pending'] as $map) {
+                $state[$map] += array_intersect_key($was[$map], [$interface => true]);
+            }
+            continue;
+        }
+        if (!$ruled || !isset($set['full'][$table])) {
+            continue;
+        }
+        $state['refusing'][$interface] = true;
         /* one that should be empty and could not be emptied refuses too, but ends nothing */
         if ($want[$table]['fill'] !== true) {
             continue;
         }
-        if (isset($state['kill_pending'][$interface]) || !isset($state['refusing'][$interface]) || isset($set['filled'][$table])) {
-            $pending[$interface] = true;
+        if (isset($was['kill_pending'][$interface]) || !isset($was['refusing'][$interface]) || isset($set['filled'][$table])) {
+            $state['kill_pending'][$interface] = true;
         }
         /* the day after the recovery counts from the end of this refusal */
         unset($state['reset_until'][$interface]);
     }
-    $state['refusing'] = $refusing;
-    $state['kill_pending'] = $pending;
     return $state;
 }
 
 /**
- * The connections of every interface that has some to be ended. It stays to be done until it has worked in full.
+ * The connections of every interface that has some to be ended and should refuse. It stays to be done until it has worked in
+ * full. All interfaces together have WF6_END_SECONDS for it in a run.
  *
  * @param array $state the shape returned by wf6_state_new(), after wf6_who_refuses()
  * @param array<array-key, array> $gateways the selected ones' rows
  * @param array<string, string> $selected gateway name by interface
+ * @param array<string, array{fill: ?bool, label: ?string}> $want wf6_want()
  * @param array $io wf6_run()'s
  * @return array the state's shape
  */
-function wf6_end_pending(array $state, array $gateways, array $selected, array $io): array
+function wf6_end_pending(array $state, array $gateways, array $selected, array $want, array $io): array
 {
+    $seconds = (float)WF6_END_SECONDS;
     foreach (array_keys($state['kill_pending']) as $interface) {
+        if ($want[wf6_table('block', $interface)]['fill'] !== true) {
+            continue;
+        }
         $name = $selected[$interface];
-        $r = wf6_end_connections($interface, $gateways[$name]['if'], $state['rules']['checksum'], $io);
+        $r = $seconds > 0 ? wf6_end_connections($interface, $gateways[$name]['if'], $state['rules']['checksum'], $seconds, $io)
+            : ['ended' => 0, 'seconds' => 0.0, 'problem' => 'the time for this run is used up'];
+        $seconds -= $r['seconds'];
         if ($r['problem'] === null) {
             unset($state['kill_pending'][$interface]);
             ($io['log'])(sprintf('refuse IPv6 %s: %d connection%s ended', $name, $r['ended'], $r['ended'] === 1 ? '' : 's'), LOG_NOTICE);
@@ -720,7 +756,8 @@ function wf6_end_pending(array $state, array $gateways, array $selected, array $
  *              drift: list<string>, ipv4: array<string, array>} $in
  * @param array $state the shape returned by wf6_state_new()
  * @param array{pfctl: callable(list<string>): array{out: string, err: string, rc: int}, checksum: callable(): ?string,
- *              ifconfig: callable(): ?string, log: callable(string, int): void, reload: callable(): bool} $io wf6_live_io()
+ *              ifconfig: callable(): ?string, clock: callable(): float, log: callable(string, int): void,
+ *              reload: callable(): bool} $io wf6_live_io()
  * @return array{state: array, refuse: list<string>, allow: list<string>, drift: list<string>} refuse, allow: the gateways whose
  *     refusal really began or ended, for the event; drift: the given one and what this run found
  */
@@ -781,16 +818,16 @@ function wf6_run(array $in, array $state, array $io): array
     $state['rules'] = $look['record'];
 
     /* the tables before the reload, so that a refusal that ends does not wait for anything */
-    $want = wf6_want($in, $state, $mode, $selected, $interfaces, $tables);
+    $want = wf6_want($in, $state, $mode, array_column($ruled, 'name', 'interface'), $interfaces, $tables);
     $set = wf6_set_tables($want, $labels, $tables, $io);
-    $state = wf6_who_refuses($state, $interfaces, $want, $labels, $tables !== null, $set);
+    $state = wf6_who_refuses($state, $interfaces, $want, $labels, $tables, $set);
     $said = wf6_say($before, $state, $gateways, $actions, $mode, $end, $trouble, $io);
     $state = $said['state'];
     wf6_warn_once($state['said'], 'tables', $set['failed'] === [] ? null
         : 'IPv6: pfctl could not change ' . implode(', ', $set['failed']) . '; the next evaluation tries again', $io);
     $state['reload'] = wf6_reload($in, $state['reload'], $wanted, $labels, $names, $io);
     if ($labels !== null && $tables !== null) {
-        $state = wf6_end_pending($state, $gateways, $selected, $io);
+        $state = wf6_end_pending($state, $gateways, $selected, $want, $io);
     }
 
     foreach ($state['reset_until'] as $interface => $until) {
@@ -808,8 +845,10 @@ function wf6_run(array $in, array $state, array $io): array
  * in it, as it was opened close-on-exec.
  *
  * @return array{pfctl: callable(list<string>): array{out: string, err: string, rc: int}, checksum: callable(): ?string,
- *               ifconfig: callable(): ?string, log: callable(string, int): void, reload: callable(): bool}
- *     ifconfig: null unless it exited 0, as a list cut short would make the firewall's own connections look like others'
+ *               ifconfig: callable(): ?string, clock: callable(): float, log: callable(string, int): void,
+ *               reload: callable(): bool}
+ *     ifconfig: null unless it exited 0, as a list cut short would make the firewall's own connections look like others';
+ *     clock: in seconds, from a clock that nobody can set
  */
 function wf6_live_io(): array
 {
@@ -822,6 +861,7 @@ function wf6_live_io(): array
             exec('/sbin/ifconfig -a inet6 2>/dev/null', $lines, $rc);
             return $rc === 0 ? implode("\n", $lines) . "\n" : null;
         },
+        'clock' => fn (): float => hrtime(true) / 1e9,
         'log' => function (string $line, int $prio): void {
             wf_log($line, $prio);
         },
@@ -839,8 +879,9 @@ function wf6_live_io(): array
  * still has, and one table that fails does not keep the others. Never throws.
  *
  * @param array{pfctl: callable(list<string>): array{out: string, err: string, rc: int}, log: callable(string, int): void} $io
+ * @return bool whether all are empty now; if not, it is logged
  */
-function wf6_empty_all(array $io): void
+function wf6_empty_all(array $io): bool
 {
     try {
         $problems = [];
@@ -864,12 +905,14 @@ function wf6_empty_all(array $io): void
         if ($problems !== []) {
             ($io['log'])('IPv6: the plugin\'s pf tables could not all be emptied: ' . implode('; ', $problems), LOG_ERR);
         }
+        return $problems === [];
     } catch (\Throwable $e) {
         try {
             ($io['log'])('IPv6: the plugin\'s pf tables could not all be emptied: ' . $e->getMessage(), LOG_ERR);
         } catch (\Throwable) {
             /* nothing is left to say it with */
         }
+        return false;
     }
 }
 
@@ -914,7 +957,8 @@ function wf6_evaluate(array $in, string $path, bool $removing, array $io): array
  *
  * A stop that failed or did not get the lock empties the tables and asks for a filter reload. With the plugin off the hook
  * writes no rule, so the reload ends the refusal also when the evaluation that has the lock fills a table after this. The file
- * goes, and the next start begins anew.
+ * goes, and the next start begins anew. One line says what was done.
+ *
  * Any other failure empties the tables once no run has finished for WF_UNKNOWN_MAX_SECONDS, by the age of the file that each
  * run writes.
  *
@@ -929,8 +973,11 @@ function wf6_end_outside(string $path, bool $selected, bool $stopping, array $io
         return;
     }
     if ($stopping) {
-        wf6_empty_all($io);
-        ($io['reload'])();
+        $emptied = wf6_empty_all($io);
+        $asked = ($io['reload'])();
+        ($io['log'])(sprintf('IPv6: the plugin is stopping; its pf tables %s, filter reload %s',
+            $emptied ? 'were emptied' : 'could not all be emptied', $asked ? 'requested' : 'could not be requested'),
+            $emptied && $asked ? LOG_NOTICE : LOG_WARNING);
         /* what it remembers of the rules is no longer so, and the next start has to ask for them at once */
         @unlink($path);
     } elseif ($file !== false && time() - $file['mtime'] >= WF_UNKNOWN_MAX_SECONDS) {

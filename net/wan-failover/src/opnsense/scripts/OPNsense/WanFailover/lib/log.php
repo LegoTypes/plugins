@@ -58,17 +58,45 @@ function wf_log(string $msg, int $prio = LOG_NOTICE): void
     syslog($prio, wf_log_text($msg));
 }
 
+/** What WF_NOTIFIED has once Monit has reported the event file's text. */
+function wf_event_fingerprint(string $text): string
+{
+    return hash('sha256', trim($text));
+}
+
 /**
- * @param array<string, string|bool|list<string>> $fields
+ * The events in the event file's text, oldest first. An empty line separates them.
+ *
+ * @return list<string>
  */
-function wf_event(string $path, array $fields): void
+function wf_event_blocks(string $text): array
+{
+    $text = trim($text);
+    return $text === '' ? [] : preg_split('/\n{2,}/', $text);
+}
+
+/**
+ * Write an event for Monit, one line per field. While Monit has not reported the file, the event is added to it, so that
+ * none is lost between two of Monit's checks. At most the last WF_EVENTS_KEPT stay. Once reported, the file is replaced.
+ *
+ * Monit's check does not take the evaluate lock. An event added while it runs changes the file, so the next check reports
+ * the whole file, and an event can then be reported twice, but never not at all.
+ *
+ * @param array<string, string|bool|list<string>> $fields
+ * @param string $notified the file with the fingerprint of what Monit last reported
+ */
+function wf_event(string $path, array $fields, string $notified = WF_NOTIFIED): void
 {
     wf_private_dir(dirname($path));
     $lines = [];
     foreach ($fields as $k => $v) {
-        $lines[] = sprintf('%s=%s', $k, is_array($v) ? implode(',', $v) : (is_bool($v) ? ($v ? 'yes' : 'no') : $v));
+        /* a line break in a value would look like the next event */
+        $lines[] = wf_log_text(sprintf('%s=%s', $k, is_array($v) ? implode(',', $v) : (is_bool($v) ? ($v ? 'yes' : 'no') : $v)));
     }
-    wf_write_private($path, implode("\n", $lines) . "\n");
+    $waiting = (string)wf_read_regular_file($path)['text'];
+    $reported = hash_equals(wf_event_fingerprint($waiting), trim((string)wf_read_regular_file($notified)['text']));
+    $events = array_merge($reported ? [] : wf_event_blocks($waiting), [implode("\n", $lines)]);
+    wf_write_private($path, implode("\n\n", array_slice($events, -WF_EVENTS_KEPT)) . "\n");
 }
 
 /**

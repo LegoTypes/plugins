@@ -137,17 +137,19 @@ function wf6_per_interface(array $rows): array
  * The selected gateways that get rules: those that wf6_per_interface() uses, without the ones that cannot have any. The
  * hook and the evaluation both ask this function, so they always want the same rules. Left out are:
  * - a disabled gateway, and one without a device;
+ * - one on an interface that is not enabled, as core's filter then drops the rule;
  * - one whose name or interface key is no plain token, as both go into the ruleset;
  * - one whose table names would be too long, as pf then refuses the whole ruleset.
  *
- * @param list<array{name: string, interface: string, if: string, disabled: bool}> $rows in the selection's order
+ * @param list<array{name: string, interface: string, if: string, disabled: bool, interface_on: bool}> $rows in the
+ *     selection's order
  * @return list<array{name: string, interface: string}>
  */
 function wf6_rule_gateways(array $rows): array
 {
     $gateways = [];
     foreach (wf6_per_interface($rows)['use'] as $row) {
-        if (!$row['disabled'] && $row['if'] !== '' && wf_name_ok($row['name'])
+        if (!$row['disabled'] && $row['if'] !== '' && $row['interface_on'] && wf_name_ok($row['name'])
             && preg_match('/^[a-z][a-z0-9_]*\z/', $row['interface']) === 1 && wf6_tables_fit($row['interface'])) {
             $gateways[] = ['name' => $row['name'], 'interface' => $row['interface']];
         }
@@ -156,21 +158,40 @@ function wf6_rule_gateways(array $rows): array
 }
 
 /**
+ * The keys of the interfaces that are enabled, as core's filter reads them: the setting counts when it is there at all.
+ *
+ * @param \SimpleXMLElement $interfaces the configuration's interfaces
+ * @return list<string>
+ */
+function wf6_interfaces_on(\SimpleXMLElement $interfaces): array
+{
+    $on = [];
+    foreach ($interfaces->children() as $key => $interface) {
+        if (isset($interface->enable)) {
+            $on[] = (string)$key;
+        }
+    }
+    return $on;
+}
+
+/**
  * The selected gateways as rows for wf6_rule_gateways(), in the selection's order. A UUID that no record has is left
  * out, and so is the record of an IPv4 gateway. A gateway that is not saved has no UUID, so it is never selected.
  *
  * @param list<string> $uuids the selection
  * @param array<array-key, array<string, mixed>> $records core's gatewaysIndexedByName(true)
- * @return list<array{name: string, interface: string, if: string, disabled: bool}>
+ * @param list<string> $on wf6_interfaces_on()
+ * @return list<array{name: string, interface: string, if: string, disabled: bool, interface_on: bool}>
  */
-function wf6_rows(array $uuids, array $records): array
+function wf6_rows(array $uuids, array $records, array $on): array
 {
     $byUuid = [];
     foreach ($records as $name => $g) {
         $uuid = (string)($g['uuid'] ?? '');
         if ($uuid !== '' && ($g['ipprotocol'] ?? '') === 'inet6') {
             $byUuid[$uuid] = ['name' => (string)$name, 'interface' => (string)($g['interface'] ?? ''),
-                              'if' => (string)($g['if'] ?? ''), 'disabled' => !empty($g['disabled'])];
+                              'if' => (string)($g['if'] ?? ''), 'disabled' => !empty($g['disabled']),
+                              'interface_on' => in_array((string)($g['interface'] ?? ''), $on, true)];
         }
     }
     $rows = [];
@@ -238,8 +259,9 @@ function wf6_wanted(): array
         return ['enabled' => $enabled, 'mode' => $mode, 'gateways' => []];
     }
     $records = (new \OPNsense\Routing\Gateways())->gatewaysIndexedByName(true);
+    $on = wf6_interfaces_on(\OPNsense\Core\Config::getInstance()->object()->interfaces);
     return ['enabled' => true, 'mode' => $mode,
-            'gateways' => wf6_rule_gateways(wf6_rows(explode(',', $selected), $records))];
+            'gateways' => wf6_rule_gateways(wf6_rows(explode(',', $selected), $records, $on))];
 }
 
 /**

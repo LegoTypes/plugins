@@ -52,6 +52,7 @@ function wf_t_6row(string $interface, array $over = []): array
         'interface' => $interface, 'rank' => 0, 'disabled' => false, 'monitor_disable' => false, 'force_down' => false,
         'status' => 'none', 'present' => true, 'tilde' => false, 'carrier' => true, 'has_ipv4' => true, 'loss' => 0.0,
         'sock_age' => 300, 'losslow' => 10.0, 'losshigh' => 20.0, 'time_period' => 60, 'interval' => 1, 'loss_interval' => 4,
+        'interface_on' => true,
     ], $over);
 }
 

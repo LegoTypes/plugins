@@ -231,8 +231,8 @@ wf_register_suite('ipv6rules', function (): int {
         strlen(wf6_table('block', 'abcdefghij')) === 31 && wf6_tables_fit('abcdefghij') && !wf6_tables_fit('abcdefghijk'));
 
     /* one gateway per interface */
-    $row = fn (string $name, string $interface, string $if, bool $disabled = false): array => ['name' => $name,
-        'interface' => $interface, 'if' => $if, 'disabled' => $disabled];
+    $row = fn (string $name, string $interface, string $if, bool $disabled = false, bool $on = true): array => ['name' => $name,
+        'interface' => $interface, 'if' => $if, 'disabled' => $disabled, 'interface_on' => $on];
     $first = $row('WAN_A_IPV6', 'wan', 'igc0');
     $second = $row('WAN_A_IPV6_2', 'wan', 'igc0');
     $third = $row('TUNNEL_IPV6', 'opt1', 'gif0');
@@ -260,6 +260,8 @@ wf_register_suite('ipv6rules', function (): int {
             $row("NAME_IPV6\n", 'opt4', 'igc4'), $row('KEY_IPV6', 'opt5 x', 'igc5'), $row('KEYEND_IPV6', "opt6\n", 'igc6'),
             $row('LONG_IPV6', 'averylongkey', 'igc7'), $first,
         ]) === [$b, $a]);
+    wf_check($t, 'wf6_rule_gateways: a gateway on an interface that is not enabled gets none, as core drops a rule there',
+        wf6_rule_gateways([$row('WAN_A_IPV6', 'wan', 'igc0', false, false), $third]) === [$b]);
     wf_check($t, 'wf6_rule_gateways: one gateway per interface, the one wf6_per_interface() uses',
         wf6_rule_gateways([$first, $second, $third]) === [$a, $b]
         && wf6_rule_gateways([$off, $second]) === [['name' => 'WAN_A_IPV6_2', 'interface' => 'wan']]);
@@ -271,7 +273,13 @@ wf_register_suite('ipv6rules', function (): int {
         'TUNNEL_IPV6' => $record('u3', 'opt1', 'gif0', '1'), 'WAN_B_IPV6' => ['interface' => 'opt2', 'if' => 'igc1',
         'ipprotocol' => 'inet6']];
     wf_check($t, 'wf6_rows: the selected gateways in the selection\'s order, without one that is gone, IPv4 or not saved',
-        wf6_rows(['u3', 'u9', 'u1', 'u2', ''], $records) === [$row('TUNNEL_IPV6', 'opt1', 'gif0', true), $first]);
+        wf6_rows(['u3', 'u9', 'u1', 'u2', ''], $records, ['wan', 'opt1']) === [$row('TUNNEL_IPV6', 'opt1', 'gif0', true), $first]);
+    wf_check($t, 'wf6_rows: each row has whether its interface is enabled',
+        wf6_rows(['u3', 'u2'], $records, ['wan']) === [$row('TUNNEL_IPV6', 'opt1', 'gif0', true, false), $first]);
+    wf_check($t, 'wf6_interfaces_on: the interfaces that have enable at all, as core\'s filter reads them',
+        wf6_interfaces_on(new \SimpleXMLElement('<interfaces><wan><enable>1</enable><if>igc0</if></wan><opt1><if>gif0</if></opt1>'
+            . '<opt2><enable/></opt2></interfaces>')) === ['wan', 'opt2']
+        && wf6_interfaces_on(new \SimpleXMLElement('<interfaces/>')) === []);
 
     /* the hook's body */
     $want = fn (string $mode, bool $enabled = true): callable => fn (): array => ['enabled' => $enabled, 'mode' => $mode,

@@ -224,17 +224,19 @@ function wf_gateway_read(string $name, array $g, ?array $statusRow, array $read)
  * @param list<string> $uuids the selection
  * @param 'off'|'log'|'block' $mode wf6_mode()'s
  * @param array<array-key, array<string, mixed>> $all core's gatewaysIndexedByName(true)
+ * @param list<string> $on wf6_interfaces_on()
  * @param array<string, array<string, string>> $status dpinger_status()
  * @param array<string, array<string, string|int|float>> $instances dpinger_instances(true)
  * @param array{socket: callable(string): bool, pid: callable(string): int, age: callable(int): ?int,
  *              ifconfig: callable(string): string} $read wf_live_reads()
  * @return array{ipv6: array{mode: 'off'|'log'|'block', gateways: array<string, array>, duplicates: list<string>,
  *                           unresolved: list<string>, error: ?string}, drift: list<string>}
- *     gateways: wf_gateway_read()'s rows by name; duplicates: the names of the others on their interfaces; unresolved: UUIDs
+ *     gateways: wf_gateway_read()'s rows by name, each with interface_on, whether its interface is enabled; duplicates: the
+ *     names of the others on their interfaces; unresolved: UUIDs
  */
-function wf_ipv6_read(array $uuids, string $mode, array $all, array $status, array $instances, array $read): array
+function wf_ipv6_read(array $uuids, string $mode, array $all, array $on, array $status, array $instances, array $read): array
 {
-    $rows = wf6_rows($uuids, $all);
+    $rows = wf6_rows($uuids, $all, $on);
     $uuidOf = fn (array $row): string => (string)$all[$row['name']]['uuid'];
     $unresolved = array_values(array_diff($uuids, array_map($uuidOf, $rows)));
     $picked = wf6_per_interface($rows);
@@ -248,7 +250,7 @@ function wf_ipv6_read(array $uuids, string $mode, array $all, array $status, arr
         }
         $st = $status[$name] ?? null;
         $r = wf_gateway_read($name, $all[$name], $st, $read);
-        $gateways[$name] = $r['row'];
+        $gateways[$name] = $r['row'] + ['interface_on' => $row['interface_on']];
         $monitors[$name] = ['instance' => $instances[$name] ?? null, 'status' => $st, 'read' => $r,
                             'monitored' => wf_unjudgeable($r['row']) === null];
     }
@@ -354,7 +356,8 @@ function wf_snapshot(): array
     }
     $drift = wf_contract_monitors($monitors, [], $loopbackOut);
     $ipv6 = wf_ipv6_try(fn (): array => wf_ipv6_read(wf_model_list($mdl->ipv6_gateways),
-        wf6_mode($mdl->ipv6_create->isEqual('1'), $mdl->ipv6_enabled->isEqual('1')), $all, $status, $instances, $reads));
+        wf6_mode($mdl->ipv6_create->isEqual('1'), $mdl->ipv6_enabled->isEqual('1')), $all,
+        wf6_interfaces_on(\OPNsense\Core\Config::getInstance()->object()->interfaces), $status, $instances, $reads));
     foreach (wf_core_rank(array_map('strval', array_keys($all)), array_keys($wans)) as $name => $rank) {
         $wans[$name]['rank'] = $rank;
     }

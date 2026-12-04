@@ -363,21 +363,32 @@ wf_register_suite('wiring', function (): int {
         printf("    the problem branch: %s; the Enabled read: %s\n", $said === false ? 'not found' : "at {$said}",
             $read === false ? 'not found' : "at {$read}");
     }
-    /* the IPv6 step: after the IPv4 part is done and its state saved in both branches, in a try of its own, and before the
-     * event; what it catches is logged, empties the tables and changes nothing else */
+    /* the IPv6 step: after the IPv4 part is done, with its state saved in both branches and its event and trace written, in a
+     * try of its own; what it catches is logged, empties the tables and changes nothing else. Its own event comes after it */
     $try = strpos($src, "\n    try {\n        \$six = wf6_evaluate(");
     $catch = $try === false ? false : strpos($src, "\n    } catch (Throwable \$e) {\n", $try);
     $after = $catch === false ? '' : substr($src, $catch, (int)strpos($src, "\n    }\n", $catch + 1) - $catch);
     $drySave = strpos($src, 'wf_state_save(WF_STATE, wf_dry_after($state, $plan));');
     $apply = strpos($src, '$applied = wf_apply($plan, $state, $snap, wf_live_io(WF_STATE, $wanTargets));');
-    $event = strpos($src, 'wf_event(WF_EVENT, [');
-    wf_check($t, 'the IPv6 step is in a try of its own, after the IPv4 state is saved in both branches and before the event, and an '
-        . 'error in it is logged, empties the tables and is neither thrown on nor an exit status',
+    $event = strpos($src, "wf_event(WF_EVENT, ['time' => date('c'), 'dry' => \$snap['dry'], 'hold' => ");
+    $trace = strpos($src, 'wf_trace(WF_TRACE, $record);');
+    $event6 = strpos($src, "wf_event(WF_EVENT, ['time' => date('c'), 'dry' => \$snap['dry'], 'ipv6_refuse' => ");
+    wf_check($t, 'the IPv6 step is in a try of its own, after the IPv4 state is saved in both branches and the IPv4 event and trace are '
+        . 'written, and an error in it is logged, empties the tables and is neither thrown on nor an exit status',
         $try !== false && $drySave !== false && $apply !== false && $event !== false && $drySave < $try && $apply < $try
-        && $said !== false && $said < $try && $try < $event && $catch !== false && $catch < $event
+        && $said !== false && $said < $event && $trace !== false && $event < $trace && $trace < $try && $catch !== false
         && str_contains($after, "wf_log('IPv6: ' . ") && str_contains($after, 'LOG_ERR') && str_contains($after, 'wf6_empty_all(')
         && !str_contains($after, 'throw') && !str_contains($after, 'return') && !str_contains($after, '$failed')
         && substr_count($src, 'wf6_evaluate([') === 1);
+    $write = $event6 === false ? '' : substr($src, (int)strrpos(substr($src, 0, $event6), "\n    if ("), 1200);
+    wf_check($t, 'IPv6 has an event of its own after its step, only when a refusal began or ended, and one that cannot be written is '
+        . 'logged and is no exit status',
+        $event6 !== false && $catch !== false && $catch < $event6 && substr_count($src, 'wf_event(WF_EVENT, [') === 2
+        && str_starts_with($write, "\n    if (\$six['refuse'] !== [] || \$six['allow'] !== []) {\n        try {\n")
+        && str_contains($write, "\n        } catch (Throwable \$e) {\n            wf_log('IPv6: "));
+    wf_check($t, 'only a mode that evaluates ends a refusal from the top-level catch',
+        str_contains($src, "    if (in_array(\$args[0] ?? 'evaluate', WF_EVALUATING_MODES, true)) {\n        wf6_end_outside(WF6_STATE, false, ")
+        && str_contains($src, "const WF_EVALUATING_MODES = ['evaluate', 'start', 'stop', 'release', 'failback-now'];"));
     wf_check($t, 'the IPv6 step gets the saved Enable apart from the stop\'s, the saved dry run setting, and only the button\'s release',
         str_contains($src, "'enabled' => \$snap['enabled'], 'rules_enabled' => \$enabled, 'dry' => \$snap['dry'],")
         && str_contains($src, "'release' => \$snap['release'] === 'requested',")
@@ -468,6 +479,10 @@ wf_register_suite('wiring', function (): int {
         $m->enabled->setValue("1");
         $m->serializeToConfig(false, true);
         $out["log_calls"] = $run();
+        $wan = \OPNsense\Core\Config::getInstance()->object()->interfaces->wan;
+        unset($wan->enable);
+        $out["off_calls"] = $run();
+        $wan->enable = "1";
         $m = new \OPNsense\WanFailover\WanFailover();
         $m->ipv6_gateways->setValue($ids["WF_T_IPV6"] . "," . $ids["WF_T_IPV6_2"]);
         $said = function (\OPNsense\WanFailover\WanFailover $m): array {
@@ -508,6 +523,8 @@ wf_register_suite('wiring', function (): int {
         [WF6_RULE_PRIORITY, 'match', 'wan', '<__wanfailover6_log_wan>']];
     wf_check($t, "the tree's firewall hook, enabled with a saved IPv6 gateway selected, registers its table and the rule that "
         . 'only logs', $ok2);
+    $ok6 = !$written && is_array($got) && ($got['off_calls'] ?? null) === [];
+    wf_check($t, "the tree's firewall hook registers nothing for a gateway on an interface that is not enabled", $ok6);
     /* core's own check of the field may add a message, as its list of gateways can be older than the child's two */
     $ok3 = !$written && is_array($got) && in_array('WF_T_IPV6 and WF_T_IPV6_2 are on the same interface. Select one of them.',
         $got['refused'] ?? [], true);
@@ -520,7 +537,7 @@ wf_register_suite('wiring', function (): int {
     $ok5 = !$written && is_array($off) && $off[0] === true
         && preg_grep('/are on the same interface/', $off[1]) === [];
     wf_check($t, 'with two IPv6 gateways on one interface saved before, a Save that turns the plugin off is accepted', $ok5);
-    if (!$ok || !$ok2 || !$ok3 || !$ok4 || !$ok5) {
+    if (!$ok || !$ok2 || !$ok3 || !$ok4 || !$ok5 || !$ok6) {
         printf("    exit %d, config.xml %s, output: %s\n", $r['rc'], $written ? 'WRITTEN: restore the test '
             . "machine's snapshot" : 'unchanged', trim($r['out']) === '' ? '(none)' : trim($r['out']));
     }

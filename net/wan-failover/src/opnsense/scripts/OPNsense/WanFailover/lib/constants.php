@@ -39,7 +39,8 @@ const WF_RUN_DIR = '/var/run/wanfailover';           /* the evaluate lock, Monit
 const WF_STATE = '/var/db/wanfailover/state.json';
 const WF_EVENT = WF_RUN_DIR . '/event';
 const WF_RULES_READ = WF_RUN_DIR . '/rules_read.json'; /* the failback gate's last clean rule listing (wf_rules_gate()) */
-const WF_NOTIFIED = WF_RUN_DIR . '/notified';        /* the fingerprint of the event Monit last reported */
+const WF_NOTIFIED = WF_RUN_DIR . '/notified';        /* the fingerprint of the events Monit last reported */
+const WF_EVENTS_KEPT = 10;                           /* at most this many events wait in WF_EVENT for Monit */
 const WF_TRACE = '/var/log/wanfailover/trace';
 const WF_CRASH_FLAG = WF_RUN_DIR . '/crash_at';      /* a test names a crash point here; the point consumes it */
 const WF_REMOVING = WF_RUN_DIR . '/removing';        /* the package removal's marker: +PRE_DEINSTALL.pre writes it */
@@ -105,6 +106,8 @@ const WF6_RESET_KEEP_SECONDS = 86400;        /* the reset table stays filled thi
 const WF6_RELOAD_SECONDS = 600;              /* at most one filter reload in this time for a rule that pf lacks or has left
                                                 over; it doubles each time up to WF6_RELOAD_MAX_SECONDS */
 const WF6_RELOAD_MAX_SECONDS = 21600;
+const WF6_END_SECONDS = 10;                  /* one run ends open connections for at most this long, as it has the evaluate
+                                                lock meanwhile; the next run goes on */
 const WF6_STATE = WF_RUN_DIR . '/ipv6.json'; /* what IPv6 has to remember, apart from the IPv4 holds' WF_STATE */
 /* core's filter reload through configd when it answers OK in time, else core's own command for it; +POST_DEINSTALL.post has
  * the same line */

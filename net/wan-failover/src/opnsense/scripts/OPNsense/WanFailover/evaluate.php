@@ -59,6 +59,8 @@ declare(strict_types=1);
  */
 
 const WF_RELEASE_WAIT_SECONDS = 60;
+/* the modes that evaluate under the lock. The others do nothing for IPv6, but for deinstall, which ends what is refused itself */
+const WF_EVALUATING_MODES = ['evaluate', 'start', 'stop', 'release', 'failback-now'];
 
 require_once __DIR__ . '/lib/planner.php';
 require_once __DIR__ . '/lib/state.php';
@@ -74,8 +76,10 @@ try {
     exit(wf_main($args[0] ?? 'evaluate', $args));
 } catch (Throwable $e) {
     wf_log('evaluation failed: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')', LOG_ERR);
-    /* the IPv6 step did not run: a stop ends what is refused all the same, as does a failure that lasts */
-    wf6_end_outside(WF6_STATE, false, ($args[0] ?? '') === 'stop', wf6_live_io());
+    /* the IPv6 step may not have run: a stop ends what is refused all the same, as does a failure that lasts */
+    if (in_array($args[0] ?? 'evaluate', WF_EVALUATING_MODES, true)) {
+        wf6_end_outside(WF6_STATE, false, ($args[0] ?? '') === 'stop', wf6_live_io());
+    }
     exit(1);
 }
 
@@ -303,8 +307,21 @@ function wf_main(string $mode, array $args): int
         $held = $plan[$applied['problem'] === null ? 'held_after' : 'held_now'];
     }
 
-    /* IPv6, with the IPv4 part done and its state saved: whatever goes wrong here, that part's exit status, event and trace
-     * stay as they are */
+    if ($plan['hold'] !== [] || $plan['release'] !== [] || $plan['alerts'] !== [] || $cl['line'] !== null) {
+        wf_event(WF_EVENT, ['time' => date('c'), 'dry' => $snap['dry'], 'hold' => $plan['hold'], 'release' => $plan['release'],
+                            'alerts' => array_merge($plan['alerts'], $cl['line'] !== null ? [$cl['line']] : [])]);
+    }
+    if ($snap['enabled'] && $snap['now'] - (int)($state['installed_at'] ?? $snap['now']) < WF_TRACE_DAYS * 86400) {
+        $record = ['snap' => $snap, 'plan' => $plan, 'judgements' => $state['judgements']];
+        if ($plan['acting']) {
+            $pf = wf_snapshot_pf($wanTargets);
+            $record['pf'] = ['raw_states' => $pf['raw_states'], 'raw_rules' => $pf['raw_rules'], 'default' => $pf['default']];
+        }
+        wf_trace(WF_TRACE, $record);
+    }
+
+    /* IPv6 comes last. The IPv4 part's state, event and trace are written by now, so an error here, or a process that is killed
+     * here, takes nothing of it away. The trace also shows pf as the IPv4 part left it. */
     $six = ['refuse' => [], 'allow' => []];
     try {
         $six = wf6_evaluate([
@@ -323,19 +340,13 @@ function wf_main(string $mode, array $args): int
         wf6_empty_all(wf6_live_io());
     }
 
-    if ($plan['hold'] !== [] || $plan['release'] !== [] || $plan['alerts'] !== [] || $cl['line'] !== null
-        || $six['refuse'] !== [] || $six['allow'] !== []) {
-        wf_event(WF_EVENT, ['time' => date('c'), 'dry' => $snap['dry'], 'hold' => $plan['hold'], 'release' => $plan['release'],
-                            'alerts' => array_merge($plan['alerts'], $cl['line'] !== null ? [$cl['line']] : []),
-                            'ipv6_refuse' => $six['refuse'], 'ipv6_allow' => $six['allow']]);
-    }
-    if ($snap['enabled'] && $snap['now'] - (int)($state['installed_at'] ?? $snap['now']) < WF_TRACE_DAYS * 86400) {
-        $record = ['snap' => $snap, 'plan' => $plan, 'judgements' => $state['judgements']];
-        if ($plan['acting']) {
-            $pf = wf_snapshot_pf($wanTargets);
-            $record['pf'] = ['raw_states' => $pf['raw_states'], 'raw_rules' => $pf['raw_rules'], 'default' => $pf['default']];
+    if ($six['refuse'] !== [] || $six['allow'] !== []) {
+        try {
+            wf_event(WF_EVENT, ['time' => date('c'), 'dry' => $snap['dry'], 'ipv6_refuse' => $six['refuse'],
+                                'ipv6_allow' => $six['allow']]);
+        } catch (Throwable $e) {
+            wf_log('IPv6: the event for Monit was not written: ' . $e->getMessage(), LOG_WARNING);
         }
-        wf_trace(WF_TRACE, $record);
     }
     return $failed ? 1 : 0;
 }

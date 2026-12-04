@@ -327,6 +327,61 @@ wf_register_suite('state', function (): int {
     wf_check($t, "(s8) wf_event()'s file is 0600 in a 0700 directory, with its fields",
         wf_t_mode("{$d}/run/event") === 0600 && wf_t_mode("{$d}/run") === 0700
         && file_get_contents("{$d}/run/event") === "time=now\ndry=no\nhold=WAN_B\n");
+    /* the events that Monit has not reported yet stay. Its check runs as it is, with the run directory moved here */
+    mkdir("{$d}/check/lib", 0700, true);
+    $from = __DIR__ . '/../src/opnsense/scripts/OPNsense/WanFailover';
+    foreach (glob("{$from}/lib/*.php") ?: [] as $file) {
+        copy($file, "{$d}/check/lib/" . basename($file));
+    }
+    copy("{$from}/monit_event.php", "{$d}/check/monit_event.php");
+    $constants = (string)file_get_contents("{$d}/check/lib/constants.php");
+    $moved = str_replace("const WF_RUN_DIR = '/var/run/wanfailover';", 'const WF_RUN_DIR = ' . var_export("{$d}/run", true) . ';', $constants);
+    file_put_contents("{$d}/check/lib/constants.php", $moved);
+    $monit = function () use ($d): array {
+        $out = [];
+        $rc = 0;
+        exec(escapeshellarg(PHP_BINARY) . ' -d log_errors=0 ' . escapeshellarg("{$d}/check/monit_event.php") . ' 2>&1', $out, $rc);
+        return [$rc, implode("\n", $out)];
+    };
+    $event = fn (array $fields) => wf_event("{$d}/run/event", $fields, "{$d}/run/notified");
+    $file = fn (): string => (string)file_get_contents("{$d}/run/event");
+    unlink("{$d}/run/event");
+    $hold = "time=t1\ndry=no\nhold=WAN_A\nalerts=\n";
+    $refuse = "time=t2\ndry=no\nipv6_refuse=WAN_A_IPV6\nipv6_allow=\n";
+    $event(['time' => 't1', 'dry' => false, 'hold' => ['WAN_A'], 'alerts' => []]);
+    $event(['time' => 't2', 'dry' => false, 'ipv6_refuse' => ['WAN_A_IPV6'], 'ipv6_allow' => []]);
+    wf_check($t, 'events: a hold and then a refusal, with no Monit run between, are both in the file in their order',
+        $moved !== $constants && $file() === "{$hold}\n{$refuse}" && wf_event_blocks($file()) === [trim($hold), trim($refuse)]);
+    wf_check($t, 'events: the Monit check reports both once', $monit() === [1, "WAN failover event:\n{$hold}\n" . trim($refuse)]
+        && $monit() === [0, '']);
+    $event(['time' => 't3', 'release' => ['WAN_A']]);
+    wf_check($t, 'events: after a Monit run the next event replaces the file', $file() === "time=t3\nrelease=WAN_A\n"
+        && $monit() === [1, "WAN failover event:\ntime=t3\nrelease=WAN_A"] && $monit() === [0, '']);
+    for ($i = 1; $i <= 11; $i++) {
+        $event(['time' => "n{$i}"]);
+    }
+    wf_check($t, 'events: the 11th that Monit has not reported drops the oldest',
+        wf_event_blocks($file()) === array_map(fn (int $i): string => "time=n{$i}", range(2, 11)));
+    file_put_contents("{$d}/run/event", "time=old\ndry=no\nhold=WAN_B\nrelease=\nalerts=\n");
+    $event(['time' => 't4']);
+    wf_check($t, 'events: a file with one event, as it was always written, is one block',
+        wf_event_blocks($file()) === ["time=old\ndry=no\nhold=WAN_B\nrelease=\nalerts=", 'time=t4'] && wf_event_blocks('') === []);
+    unlink("{$d}/run/event");
+    $event(['time' => 't5', 'alerts' => ["one\n\ntime=forged", 'two']]);
+    wf_check($t, 'events: a line break in a value makes no block of its own', wf_event_blocks($file()) === ['time=t5
+alerts=one; ; time=forged,two']);
+    file_put_contents("{$d}/elsewhere", "time=linked\n");
+    foreach (['event', 'notified'] as $name) {
+        @unlink("{$d}/run/{$name}");
+        symlink("{$d}/elsewhere", "{$d}/run/{$name}");
+    }
+    $event(['time' => 't6']);
+    $alone = $file() === "time=t6\n" && !is_link("{$d}/run/event");
+    /* what the second link names would say that the file was reported */
+    file_put_contents("{$d}/elsewhere", wf_event_fingerprint("time=t6\n"));
+    $event(['time' => 't7']);
+    wf_check($t, 'events: a link in place of either file reads as absent', $alone && $file() === "time=t6\n\ntime=t7\n"
+        && file_get_contents("{$d}/elsewhere") === wf_event_fingerprint("time=t6\n"));
     $day = 'trace-' . date('Ymd') . '.jsonl';
     wf_trace("{$d}/trace", ['n' => 1]);
     wf_trace("{$d}/trace", ['n' => 2]);
