@@ -1,29 +1,29 @@
 all tcp 2001:db8:1::2[27764] -> 2001:db8:2::2[8080]       ESTABLISHED:ESTABLISHED
    [1269174939 + 66304] wscale 7  [985355908 + 66304] wscale 7
-   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, allow-opts, rlabel 0cc175b9c0f1b6a831c399e269772661
+   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, rlabel 0cc175b9c0f1b6a831c399e269772661, allow-opts
    id: 2a160f6b00000000 creatorid: 2e71e27d
    origif: igc1
 all tcp 2001:db8:9::1[51514] -> 2001:db8:2::2[443]       ESTABLISHED:ESTABLISHED
    [1269174939 + 66304] wscale 7  [985355908 + 66304] wscale 7
-   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, allow-opts, rlabel 0cc175b9c0f1b6a831c399e269772661
+   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, rlabel 0cc175b9c0f1b6a831c399e269772661, allow-opts
    id: 2a160f6b00000001 creatorid: 2e71e27d
    origif: igc1
 all tcp 2001:db8:9::1[40000] (2001:db8:1::3[40000]) -> 2001:db8:2::2[443]       ESTABLISHED:ESTABLISHED
    [1269174939 + 66304] wscale 7  [985355908 + 66304] wscale 7
-   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, allow-opts, rlabel 0cc175b9c0f1b6a831c399e269772661
+   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, rlabel 0cc175b9c0f1b6a831c399e269772661, allow-opts
    id: 2a160f6b00000002 creatorid: 2e71e27d
    origif: igc1
 igc1 tcp 2001:db8:1::4[30100] -> 2001:db8:2::3[443]       ESTABLISHED:ESTABLISHED
    [1269174939 + 66304] wscale 7  [985355908 + 66304] wscale 7
-   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, allow-opts, rlabel 0cc175b9c0f1b6a831c399e269772661
+   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, rlabel 0cc175b9c0f1b6a831c399e269772661, allow-opts
    id: 2a160f6b00000003 creatorid: 2e71e27d
 all tcp 2001:db8:2::2[8080] <- 2001:db8:1::2[27764]       ESTABLISHED:ESTABLISHED
    [1269174939 + 66304] wscale 7  [985355908 + 66304] wscale 7
-   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 2, allow-opts, rlabel 0cc175b9c0f1b6a831c399e269772661
+   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 2, rlabel 0cc175b9c0f1b6a831c399e269772661, allow-opts
    id: 2a160f6b00000004 creatorid: 2e71e27d
    origif: igc2
 all tcp 2001:db8:1::5[30200] -> fd00::5[443]       ESTABLISHED:ESTABLISHED
    [1269174939 + 66304] wscale 7  [985355908 + 66304] wscale 7
-   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, allow-opts, rlabel 0cc175b9c0f1b6a831c399e269772661
+   age 00:00:02, expires in 23:59:58, 4:2 pkts, 318:155 bytes, rule 1, rlabel 0cc175b9c0f1b6a831c399e269772661, allow-opts
    id: 2a160f6b00000005 creatorid: 2e71e27d
    origif: igc1

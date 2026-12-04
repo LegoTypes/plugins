@@ -124,6 +124,57 @@ function wf_t_render(callable $wanted, ?string $ruleThrowsOn = null, ?string $ta
     return ['calls' => $fw->calls, 'logged' => $logged, 'threw' => $threw];
 }
 
+/**
+ * One run of the hook file's wanfailover_firewall(), in a php of its own, so that the plugin's library is not loaded yet.
+ * The file is a copy of the tree's with two paths changed: the library it loads is $lib, and what it calls for logger(1)
+ * writes its arguments to a file.
+ *
+ * @param string $lib the library's path, which need not exist
+ * @return array{rc: int, out: string, logged: string} out: what the child printed, with the calls the hook registered
+ */
+function wf_t_hook_file(string $dir, string $lib): array
+{
+    $hook = (string)file_get_contents(__DIR__ . '/../src/etc/inc/plugins.inc.d/wanfailover.inc');
+    $said = $dir . '/logged';
+    $logger = $dir . '/logger';
+    file_put_contents($logger, "#!/bin/sh\necho \"\$@\" >> " . escapeshellarg($said) . "\n");
+    chmod($logger, 0700);
+    $paths = ['/usr/local/opnsense/scripts/OPNsense/WanFailover/lib/ipv6rules.php' => $lib, '/usr/bin/logger' => $logger];
+    foreach ($paths as $from => $to) {
+        if (substr_count($hook, $from) !== 1) {
+            return ['rc' => -1, 'out' => "the hook file does not name {$from} once", 'logged' => ''];
+        }
+        $hook = str_replace($from, $to, $hook);
+    }
+    file_put_contents($dir . '/hook.inc', $hook);
+    file_put_contents($dir . '/run.php', '<?php
+        namespace OPNsense\Firewall {
+            class Plugin
+            {
+                public int $calls = 0;
+                public function registerTable(string $name): void
+                {
+                    $this->calls++;
+                }
+                public function registerFilterRule(int $prio, array $conf): void
+                {
+                    $this->calls++;
+                }
+            }
+        }
+        namespace {
+            require ' . var_export($dir . '/hook.inc', true) . ';
+            $fw = new \OPNsense\Firewall\Plugin();
+            wanfailover_firewall($fw);
+            echo "returned, registered ", $fw->calls;
+        }');
+    @unlink($said);
+    $out = [];
+    $rc = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' -d log_errors=0 ' . escapeshellarg($dir . '/run.php') . ' 2>&1', $out, $rc);
+    return ['rc' => $rc, 'out' => implode("\n", $out), 'logged' => is_file($said) ? (string)file_get_contents($said) : ''];
+}
+
 wf_register_suite('ipv6rules', function (): int {
     $t = ['fail' => 0, 'total' => 0];
 
@@ -170,9 +221,10 @@ wf_register_suite('ipv6rules', function (): int {
     /* labels and tables */
     $labels = fn (): array => array_merge(...array_map(fn (string $kind): array => [wf6_label($kind, 'wan'),
         wf6_label($kind, 'opt1')], ['block', 'reset', 'log']));
-    $first = $labels();
+    $sixLabels = $labels();
     wf_check($t, 'wf6_label: 32 hex digits, different for each kind and interface, the same on a second call',
-        count(preg_grep('/\A[0-9a-f]{32}\z/', $first)) === 6 && count(array_unique($first)) === 6 && $labels() === $first);
+        count(preg_grep('/\A[0-9a-f]{32}\z/', $sixLabels)) === 6 && count(array_unique($sixLabels)) === 6
+        && $labels() === $sixLabels);
     wf_check($t, 'wf6_table: named by the kind and the interface key',
         wf6_table('reset', 'opt10') === '__wanfailover6_reset_opt10');
     wf_check($t, 'wf6_tables_fit: a key of 10 characters gives names of at most 31, one of 11 does not',
@@ -254,6 +306,38 @@ wf_register_suite('ipv6rules', function (): int {
         $r['calls'] === [$table('log', 'opt1'), $rule($logs[1])] && !$r['threw']
         && $r['logged'] === ['IPv6 rule "WAN Failover: IPv6 while WAN_A_IPV6 is lossy, log only, blocks nothing" not '
             . 'written: table; refused']);
+
+    /* the hook file, when the library it loads is not there, does not parse, or throws */
+    $dir = sys_get_temp_dir() . '/wf_hook_' . bin2hex(random_bytes(6));
+    mkdir($dir, 0700);
+    try {
+        $libs = ['missing' => null, 'broken' => "<?php\nfunction wf6_render_firewall(\n",
+                 'throwing' => "<?php\nthrow new \\RuntimeException(\"library\\nthrew\");\n",
+                 'failing' => "<?php\nfunction wf6_render_firewall(object \$fw): void\n{\n    throw new \\RuntimeException('the body threw');\n}\n"];
+        $runs = [];
+        foreach ($libs as $name => $text) {
+            if ($text !== null) {
+                file_put_contents("{$dir}/{$name}.php", $text);
+            }
+            $runs[$name] = wf_t_hook_file($dir, "{$dir}/{$name}.php");
+        }
+        $says = ['missing' => 'plugin library missing', 'broken' => "Unclosed '('", 'throwing' => 'library threw',
+                 'failing' => 'the body threw'];
+        foreach ($says as $name => $why) {
+            $r = $runs[$name];
+            $ok = $r['rc'] === 0 && $r['out'] === 'returned, registered 0' && substr_count($r['logged'], "\n") === 1
+                && str_starts_with($r['logged'], '-t wanfailover -p local4.err -- IPv6 rules not written: ' . $why);
+            wf_check($t, "wanfailover_firewall: with its library {$name} it returns, registers nothing and logs one line", $ok);
+            if (!$ok) {
+                printf("    exit %d, output: %s\n    logged: %s\n", $r['rc'], $r['out'], $r['logged']);
+            }
+        }
+    } finally {
+        foreach (glob($dir . '/*') ?: [] as $file) {
+            unlink($file);
+        }
+        rmdir($dir);
+    }
 
     return wf_tally_report('ipv6rules', $t);
 });

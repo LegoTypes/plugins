@@ -169,6 +169,10 @@ wf_register_suite('ipv6pf', function (): int {
     wf_check($t, 'tables: a name of the plugin\'s in a line of another form is not known',
         wf6_tables(str_replace("--a-r--\t__wanfailover6_log_wan", 'table <__wanfailover6_log_wan>', $raw)) === null
         && wf6_tables(str_replace('__wanfailover6_log_wan', "__wanfailover6_log_wan\tanchor", $raw)) === null);
+    /* pf prints an anchor's name after the table's, and a flag at its place or a dash */
+    wf_check($t, 'tables: another program\'s table with an anchor\'s name, or with the flags c, h and C, changes nothing',
+        wf6_tables($blockTable . str_replace("-pa-r--\tbogons", "--a-r--\tx\tanchor/sub", $bogons) . $logTable) === $want
+        && wf6_tables(str_replace("-pa-r--\tbogons", "cpa-rhC\tbogonsv6", $bogons) . $blockTable . $logTable) === $want);
     wf_check($t, 'tables: a listing without any table is not known, as a firewall always has some',
         wf6_tables('') === null && wf6_tables("pf tables\n") === null);
     $cut = true;

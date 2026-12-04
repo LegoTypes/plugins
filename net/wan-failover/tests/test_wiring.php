@@ -391,8 +391,9 @@ wf_register_suite('wiring', function (): int {
     }
     /* the tree's firewall hook with the tree's model and library, in a child whose configuration object has no settings
      * of the plugin's (never saved, with config.xml's md5 as the guard), then settings that want a rule: enabled, with a
-     * saved IPv6 gateway on wan selected. Its registry is core's, recording instead of registering. Last, a Save that
-     * adds a second gateway on wan */
+     * saved IPv6 gateway on wan selected. Its registry is core's, recording instead of registering. Then Saves: one that
+     * adds a second gateway on wan, one that turns the plugin off with both saved, and one that adds a gateway whose
+     * monitoring is off */
     $before = md5_file($config);
     $r = wf_t_run(['/usr/local/bin/php', '-d', 'log_errors=0', '-r', 'require_once "script/load_phalcon.php"; require_once '
         . var_export("{$models}/WanFailover.php", true) . '; require_once '
@@ -433,12 +434,33 @@ wf_register_suite('wiring', function (): int {
         $out["log_calls"] = $run();
         $m = new \OPNsense\WanFailover\WanFailover();
         $m->ipv6_gateways->setValue($ids["WF_T_IPV6"] . "," . $ids["WF_T_IPV6_2"]);
-        $out["refused"] = [];
-        foreach ($m->performValidation() as $msg) {
-            if ($msg->getField() === $m->ipv6_gateways->__reference) {
-                $out["refused"][] = (string)$msg->getMessage();
+        $said = function (\OPNsense\WanFailover\WanFailover $m): array {
+            $texts = [];
+            foreach ($m->performValidation() as $msg) {
+                if ($msg->getField() === $m->ipv6_gateways->__reference) {
+                    $texts[] = (string)$msg->getMessage();
+                }
+            }
+            return $texts;
+        };
+        $out["refused"] = $said($m);
+        $m->serializeToConfig(false, true);
+        $m = new \OPNsense\WanFailover\WanFailover();
+        $m->enabled->setValue("0");
+        $out["turned_off"] = [$m->ipv6_gateways->getValue() === $ids["WF_T_IPV6"] . "," . $ids["WF_T_IPV6_2"], $said($m)];
+        $m = new \OPNsense\WanFailover\WanFailover();
+        $m->ipv6_gateways->setValue("");
+        $m->serializeToConfig(false, true);
+        $gateways = new \OPNsense\Routing\Gateways();
+        foreach ($gateways->gateway_item->iterateItems() as $uuid => $gw) {
+            if ((string)$uuid === $ids["WF_T_IPV6"]) {
+                $gw->monitor_disable->setValue("1");
             }
         }
+        $gateways->serializeToConfig(false, true);
+        $m = new \OPNsense\WanFailover\WanFailover();
+        $m->ipv6_gateways->setValue($ids["WF_T_IPV6"]);
+        $out["unmonitored"] = $said($m);
         echo json_encode($out);']);
     $written = md5_file($config) !== $before;
     $got = json_decode(trim($r['out']), true);
@@ -454,7 +476,15 @@ wf_register_suite('wiring', function (): int {
     $ok3 = !$written && is_array($got) && in_array('WF_T_IPV6 and WF_T_IPV6_2 are on the same interface. Select one of them.',
         $got['refused'] ?? [], true);
     wf_check($t, 'a Save that adds a second IPv6 gateway on an interface is refused on ipv6_gateways, naming both', $ok3);
-    if (!$ok || !$ok2 || !$ok3) {
+    $ok4 = !$written && is_array($got) && in_array('WF_T_IPV6 has gateway monitoring disabled, so the plugin can never judge it. '
+        . 'Enable monitoring under System: Gateways: Configuration, or deselect it.', $got['unmonitored'] ?? [], true);
+    wf_check($t, 'a Save that adds an IPv6 gateway with monitoring off is refused on ipv6_gateways, naming it', $ok4);
+    /* core's own check may say something here too, so only the plugin's own message must not be there */
+    $off = $got['turned_off'] ?? null;
+    $ok5 = !$written && is_array($off) && $off[0] === true
+        && preg_grep('/are on the same interface/', $off[1]) === [];
+    wf_check($t, 'with two IPv6 gateways on one interface saved before, a Save that turns the plugin off is accepted', $ok5);
+    if (!$ok || !$ok2 || !$ok3 || !$ok4 || !$ok5) {
         printf("    exit %d, config.xml %s, output: %s\n", $r['rc'], $written ? 'WRITTEN: restore the test '
             . "machine's snapshot" : 'unchanged', trim($r['out']) === '' ? '(none)' : trim($r['out']));
     }
