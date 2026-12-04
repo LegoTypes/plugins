@@ -54,6 +54,8 @@ declare(strict_types=1);
  * whose config change did not land (core's gateway lock busy, the write refused or failed) is such a failure in every
  * mode: it exits 1, so configd answers "Error (1)", and its log line says what tries the change again
  * (wf_problem_line()).
+ * IPv6 comes last in an evaluation (wf6_evaluate()), after the IPv4 part is done and saved. An error there is logged and ends
+ * what is refused; it is never an exit status. A stop, a removal or evaluations that fail one after another end it too.
  */
 
 const WF_RELEASE_WAIT_SECONDS = 60;
@@ -65,12 +67,15 @@ require_once __DIR__ . '/lib/contract.php';
 require_once 'script/load_phalcon.php';
 require_once __DIR__ . '/lib/snapshot.php';
 require_once __DIR__ . '/lib/apply.php';
+require_once __DIR__ . '/lib/ipv6run.php';
 
 $args = array_slice($argv, 1);
 try {
     exit(wf_main($args[0] ?? 'evaluate', $args));
 } catch (Throwable $e) {
     wf_log('evaluation failed: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')', LOG_ERR);
+    /* the IPv6 step did not run: a stop ends what is refused all the same, as does a failure that lasts */
+    wf6_end_outside(WF6_STATE, false, ($args[0] ?? '') === 'stop', wf6_live_io());
     exit(1);
 }
 
@@ -85,6 +90,9 @@ function wf_main(string $mode, array $args): int
                   'holds_dupes' => [], 'legacy_held' => []];
         /* a snapshot 1.4_3 or earlier wrote carries no monitor_disable */
         $snap['wans'] = array_map(fn (array $w): array => $w + ['monitor_disable' => false], $snap['wans']);
+        /* nor one 1.9 or earlier wrote anything of IPv6 */
+        $snap += ['ipv6' => ['mode' => WF6_OFF, 'gateways' => [], 'duplicates' => [], 'unresolved' => [], 'error' => null]];
+        $snap['contract'] += ['ipv6' => []];
         $state = isset($args[2]) ? wf_state_load($args[2], (string)$snap['boot_id'])['state'] : wf_state_new((string)$snap['boot_id']);
         echo json_encode(wf_plan($snap, $state)['plan'], JSON_PRETTY_PRINT), "\n";
         return 0;
@@ -181,6 +189,15 @@ function wf_main(string $mode, array $args): int
         $locked = flock($lock, LOCK_EX | LOCK_NB);
     }
     if (!$locked) {
+        if ($stopping) {
+            /* the evaluation that has the lock may be the first one with IPv6, so a file alone does not tell */
+            try {
+                $selected = wf_model_list((new \OPNsense\WanFailover\WanFailover())->ipv6_gateways) !== [];
+            } catch (Throwable) {
+                $selected = true;
+            }
+            wf6_end_outside(WF6_STATE, $selected, true, wf6_live_io());
+        }
         if ($waits) {
             wf_log("{$mode}: an evaluation kept the lock for " . WF_RELEASE_WAIT_SECONDS . ' s; nothing done', LOG_WARNING);
             return 1;
@@ -270,6 +287,7 @@ function wf_main(string $mode, array $args): int
             wf_log('[dry] would restart tailscaled: default now ' . $d['ts']['default_gw']);
         }
         wf_state_save(WF_STATE, wf_dry_after($state, $plan));
+        $held = $plan['held_after'];
     } else {
         $applied = wf_apply($plan, $state, $snap, wf_live_io(WF_STATE, $wanTargets));
         $state = $applied['state'];
@@ -282,11 +300,34 @@ function wf_main(string $mode, array $args): int
             $failed = !$removing;
             wf_log(wf_problem_line($applied['problem'], $stopping ? 'stop' : $mode, $enabled, $removing), $applied['prio']);
         }
+        $held = $plan[$applied['problem'] === null ? 'held_after' : 'held_now'];
     }
 
-    if ($plan['hold'] !== [] || $plan['release'] !== [] || $plan['alerts'] !== [] || $cl['line'] !== null) {
+    /* IPv6, with the IPv4 part done and its state saved: whatever goes wrong here, that part's exit status, event and trace
+     * stay as they are */
+    $six = ['refuse' => [], 'allow' => []];
+    try {
+        $six = wf6_evaluate([
+            'now' => $snap['now'], 'boot_id' => $snap['boot_id'],
+            'enabled' => $snap['enabled'], 'rules_enabled' => $enabled, 'dry' => $snap['dry'],
+            'release' => $snap['release'] === 'requested',
+            /* from here on wf_plan() judges no WAN, so its judgements tell nothing about IPv4 any more */
+            'ipv4_broken' => $state['contract_judging_since'] !== null
+                && $snap['now'] - $state['contract_judging_since'] >= WF_UNKNOWN_MAX_SECONDS,
+            'ipv6' => $snap['ipv6'], 'drift' => $snap['contract']['ipv6'],
+            'ipv4' => wf6_ipv4_view($snap['wans'], $state['judgements'], $held, $plan['held_now']),
+        ], WF6_STATE, wf_removing(), wf6_live_io());
+    } catch (Throwable $e) {
+        wf_log('IPv6: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . '); no IPv6 is refused until the '
+            . 'next evaluation', LOG_ERR);
+        wf6_empty_all(wf6_live_io());
+    }
+
+    if ($plan['hold'] !== [] || $plan['release'] !== [] || $plan['alerts'] !== [] || $cl['line'] !== null
+        || $six['refuse'] !== [] || $six['allow'] !== []) {
         wf_event(WF_EVENT, ['time' => date('c'), 'dry' => $snap['dry'], 'hold' => $plan['hold'], 'release' => $plan['release'],
-                            'alerts' => array_merge($plan['alerts'], $cl['line'] !== null ? [$cl['line']] : [])]);
+                            'alerts' => array_merge($plan['alerts'], $cl['line'] !== null ? [$cl['line']] : []),
+                            'ipv6_refuse' => $six['refuse'], 'ipv6_allow' => $six['allow']]);
     }
     if ($snap['enabled'] && $snap['now'] - (int)($state['installed_at'] ?? $snap['now']) < WF_TRACE_DAYS * 86400) {
         $record = ['snap' => $snap, 'plan' => $plan, 'judgements' => $state['judgements']];
@@ -305,10 +346,14 @@ function wf_main(string $mode, array $args): int
  * regardless: one already writing holds Config::lock(), and this write builds its models after taking it. The release
  * is tried until it lands (wf_deinstall_run()); the wait and the tries share WF_DEINSTALL_WAIT_SECONDS from the start
  * of this mode. It always returns 0, so pkg delete completes; every failure is logged.
+ *
+ * What is refused for IPv6 ends first, as the release can take minutes, and again once the wait is over, as an evaluation in
+ * flight can have filled a table meanwhile. The rules go with the filter reload that +POST_DEINSTALL.post asks for.
  */
 function wf_deinstall(): int
 {
     $startedAt = time();
+    wf6_empty_all(wf6_live_io());
     try {
         wf_private_dir(WF_RUN_DIR);
         $lock = wf_lock_open(WF_RUN_DIR . '/evaluate.lock');
@@ -317,6 +362,7 @@ function wf_deinstall(): int
             sleep(1);
             $locked = flock($lock, LOCK_EX | LOCK_NB);
         }
+        wf6_empty_all(wf6_live_io());
         if ($lock === false) {
             wf_log('deinstall: the evaluate lock could not be opened; releasing anyway', LOG_WARNING);
         } elseif (!$locked) {

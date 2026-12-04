@@ -548,6 +548,19 @@ wf_register_suite('state', function (): int {
 
     /* the failback gate's record (wf_rules_record_load(), wf_rules_record_save()), in a run directory of its own */
     $rd = wf_t_scratch('rules');
+    /* a state file as 1.9 wrote it, with a hold, a judgement whose loss has no fraction, and a failback */
+    $v19 = '{"version":3,"boot_id":"b500","installed_at":100,"last_now":900,"judgements":{"WAN_A":{"value":"bad","since":800,'
+        . '"last_settled_at":900,"last_settled_loss":30,"unknown_since":null,"recovering":true},"WAN_B":{"value":"clean","since":100,'
+        . '"last_settled_at":900,"last_settled_loss":0.5,"unknown_since":null,"recovering":false}},"no_rehold":{"WAN_B":true},'
+        . '"pending_failbacks":{"WAN_B":{"since":700,"clean_since":null,"due":null}},"ts":{"default_gw":"203.0.113.1@igc1",'
+        . '"restarted_at":null,"cur_default":null,"cur_since":null,"lost":false,"expected_default":null},"unowned_alerted_at":[],'
+        . '"apply_pending":[],"last_held":["WAN_A"],"contract_last":"","contract_judging_since":null,"boot_note":null,"dry_held":[],'
+        . '"said":[],"gateway_ips":{"WAN_A":"203.0.113.1"},"foreign_pruned":[]}';
+    file_put_contents("{$rd}/v19.json", $v19);
+    $loaded = wf_state_load("{$rd}/v19.json", 'b500');
+    wf_check($t, 'a state file that 1.9 wrote loads unchanged',
+        !$loaded['corrupt'] && $loaded['problem'] === null && $loaded['state'] == json_decode($v19, true)
+        && array_keys($loaded['state']) == array_keys(wf_state_new('b500')));
     $rr = ['checksum' => '0x0a', 'pfctl' => str_repeat('a', 64), 'check' => str_repeat('c', 64), 'boot_id' => 'b'];
     wf_rules_record_save("{$rd}/run/rules_read.json", $rr);
     file_put_contents("{$rd}/order.json", json_encode(array_reverse($rr)));

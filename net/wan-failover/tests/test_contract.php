@@ -156,6 +156,20 @@ wf_register_suite('contract', function (): int {
         $w['line'] === 'core-contract: core changed what the plugin relies on (every hold and release restarts all gateway '
             . 'monitors): dpinger.inc unreadable' && $w['prio'] === LOG_WARNING
         && wf_contract_log(['judging' => [], 'command' => [], 'watcher' => ['dpinger.inc unreadable']], $w['last'])['line'] === null);
+    $none = ['judging' => [], 'command' => [], 'failback' => [], 'tailscale' => [], 'removal' => [], 'names' => [], 'watcher' => []];
+    $l6 = wf_contract_log($none + ['ipv6' => ['dpinger_status() rows lack status or loss']], '');
+    $both = wf_contract_log(['watcher' => ['dpinger.inc unreadable'], 'ipv6' => ['x']] + $none, '');
+    wf_check($t, 'log: an IPv6-only drift is logged once, saying that IPv6 is never refused; with a watcher drift the watcher\'s '
+        . 'effect is named, and IPv6\'s line is the last',
+        $l6['line'] === 'core-contract: core changed what the plugin relies on (IPv6 is never refused): dpinger_status() rows lack '
+            . 'status or loss' && $l6['prio'] === LOG_WARNING
+        && wf_contract_log($none + ['ipv6' => ['dpinger_status() rows lack status or loss']], $l6['last'])['line'] === null
+        && $both['line'] === 'core-contract: core changed what the plugin relies on (every hold and release restarts all gateway '
+            . 'monitors): dpinger.inc unreadable; x');
+    $kept6 = ['ipv6' => ['x']] + $none;
+    wf_check($t, 'the contract an evaluation acts on has the IPv6 drift as it was read',
+        wf_contract_kept($kept6, '', [], 100)['contract'] === $kept6
+        && wf_contract_kept(['failback' => [WF_UNREAD_RULES]] + $kept6, '', [], 100)['contract']['ipv6'] === ['x']);
     $replay = $tree === false ? null : wf_ini_section($tree, 'replay_alarm');
     $cmd = $replay === null ? null : wf_ini_command($replay);
     wf_check($t, '(d5) the tree\'s [replay_alarm] command is WF_REPLAY_ALARM_CMD, which the package removal runs directly',

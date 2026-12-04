@@ -5,6 +5,11 @@ if [ -z "${PKG_UPGRADE:-}" ]; then
     rm -rf /var/run/wanfailover /var/db/wanfailover /var/log/wanfailover/trace
 fi
 
+# The plugin's IPv6 rules are in pf until the next filter reload. It is here because the plugin's firewall hook is one of its
+# files: a reload before they are gone would write the rules again. It goes through configd when it answers OK within 30 s,
+# else core's own command for it. The tables were emptied before, so the rules refuse nothing meanwhile.
+[ "$(/usr/bin/timeout 30 /usr/local/sbin/configctl filter reload)" = OK ] || /usr/local/etc/rc.filter_configure || true
+
 # Core's removal step does not regenerate cron, so the plugin's minute job would stay in crontab, calling an action
 # that is gone: cron is restarted once the plugin's files are gone, through configd when it answers OK within 30 s
 # (configctl exits 0 on an error reply too), else core's own command for it. It needs no guard: pkg does not run an

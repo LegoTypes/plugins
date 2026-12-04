@@ -180,6 +180,14 @@ wf_register_suite('wiring', function (): int {
     if ($restart === false) {
         printf("    wanted the line: %s", ltrim($cron, "\n"));
     }
+    $reload = "\n" . WF6_RELOAD_CMD . " || true\n";
+    $at = strpos($post, $reload);
+    wf_check($t, '+POST_DEINSTALL.post reloads the filter once the files are gone and before it restarts cron, as the hook would '
+        . 'write the IPv6 rules again before that',
+        $fi !== false && $at !== false && $restart !== false && $fi < $at && $at < $restart);
+    if ($at === false) {
+        printf("    wanted the line: %s", ltrim($reload, "\n"));
+    }
     wf_check($t, '(d13) +POST_INSTALL.post ends with the same cron restart: core\'s install step leaves a reinstall that comes '
         . 'back enabled without its minute job otherwise',
         str_ends_with($scripts['+POST_INSTALL.post'], $cron));
@@ -355,6 +363,34 @@ wf_register_suite('wiring', function (): int {
         printf("    the problem branch: %s; the Enabled read: %s\n", $said === false ? 'not found' : "at {$said}",
             $read === false ? 'not found' : "at {$read}");
     }
+    /* the IPv6 step: after the IPv4 part is done and its state saved in both branches, in a try of its own, and before the
+     * event; what it catches is logged, empties the tables and changes nothing else */
+    $try = strpos($src, "\n    try {\n        \$six = wf6_evaluate(");
+    $catch = $try === false ? false : strpos($src, "\n    } catch (Throwable \$e) {\n", $try);
+    $after = $catch === false ? '' : substr($src, $catch, (int)strpos($src, "\n    }\n", $catch + 1) - $catch);
+    $drySave = strpos($src, 'wf_state_save(WF_STATE, wf_dry_after($state, $plan));');
+    $apply = strpos($src, '$applied = wf_apply($plan, $state, $snap, wf_live_io(WF_STATE, $wanTargets));');
+    $event = strpos($src, 'wf_event(WF_EVENT, [');
+    wf_check($t, 'the IPv6 step is in a try of its own, after the IPv4 state is saved in both branches and before the event, and an '
+        . 'error in it is logged, empties the tables and is neither thrown on nor an exit status',
+        $try !== false && $drySave !== false && $apply !== false && $event !== false && $drySave < $try && $apply < $try
+        && $said !== false && $said < $try && $try < $event && $catch !== false && $catch < $event
+        && str_contains($after, "wf_log('IPv6: ' . ") && str_contains($after, 'LOG_ERR') && str_contains($after, 'wf6_empty_all(')
+        && !str_contains($after, 'throw') && !str_contains($after, 'return') && !str_contains($after, '$failed')
+        && substr_count($src, 'wf6_evaluate([') === 1);
+    wf_check($t, 'the IPv6 step gets the saved Enable apart from the stop\'s, the saved dry run setting, and only the button\'s release',
+        str_contains($src, "'enabled' => \$snap['enabled'], 'rules_enabled' => \$enabled, 'dry' => \$snap['dry'],")
+        && str_contains($src, "'release' => \$snap['release'] === 'requested',")
+        && str_contains($src, "\$held = \$plan[\$applied['problem'] === null ? 'held_after' : 'held_now'];"));
+    $deinstall = substr($src, (int)strpos($src, 'function wf_deinstall(): int'));
+    $first = strpos($deinstall, 'wf6_empty_all(');
+    $second = $first === false ? false : strpos($deinstall, 'wf6_empty_all(', $first + 1);
+    $release = strpos($deinstall, 'wf_deinstall_run(');
+    $waited = strpos($deinstall, "sleep(1);\n            \$locked = flock(");
+    wf_check($t, 'the package removal empties the IPv6 tables first, and again once its wait for the lock is over, before it releases '
+        . 'the holds',
+        $first !== false && $second !== false && $release !== false && $waited !== false
+        && $first < (int)strpos($deinstall, 'wf_lock_open(') && $waited < $second && $second < $release);
     /* the tree's snapshot, as an evaluation takes it, of WAN_DHCP and WAN_B selected with WAN_B's monitoring off: both
      * changed in the child's configuration object only (serialized, never saved), with config.xml's md5 as the guard */
     $config = '/conf/config.xml';

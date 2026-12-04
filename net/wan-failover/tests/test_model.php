@@ -223,6 +223,30 @@ wf_register_suite('model', function (): int {
         $fresh->ipv6_gateways->getDefault() === '' && $fresh->ipv6_create->getDefault() === '1'
         && $fresh->ipv6_enabled->getDefault() === '0'
         && (string)simplexml_load_file(substr($class, 0, -3) . 'xml')->version === '1.1.0');
+    /* the settings as 1.9 saved them: without the three IPv6 fields, in a child's configuration object only */
+    $config = '/conf/config.xml';
+    $before = md5_file($config);
+    $out = [];
+    $rc = 0;
+    exec('/usr/local/bin/php -d log_errors=0 -r ' . escapeshellarg('require_once "script/load_phalcon.php"; require_once '
+        . var_export($class, true) . ';
+        $m = new \OPNsense\WanFailover\WanFailover();
+        $m->enabled->setValue("1");
+        $m->dry->setValue("0");
+        $m->failback_delay->setValue("7");
+        $m->serializeToConfig(false, true);
+        $saved = \OPNsense\Core\Config::getInstance()->object()->OPNsense->WanFailover;
+        unset($saved->ipv6_gateways, $saved->ipv6_create, $saved->ipv6_enabled);
+        $saved["version"] = "1.0.0";
+        $m = new \OPNsense\WanFailover\WanFailover();
+        echo json_encode([isset($saved->ipv6_create), $m->enabled->getValue(), $m->dry->getValue(), $m->failback_delay->getValue(),
+            $m->ipv6_gateways->getValue(), $m->ipv6_create->getValue(), $m->ipv6_enabled->getValue()]);') . ' 2>&1', $out, $rc);
+    $ok = $rc === 0 && $out === ['[false,"1","0","7","","1","0"]'] && md5_file($config) === $before;
+    wf_check($t, 'model: a configuration that 1.9 saved keeps its settings, has no IPv6 gateway, Create on and Enabled off', $ok);
+    if (!$ok) {
+        printf("  exit %d, config.xml %s, output: %s\n", $rc, md5_file($config) === $before ? 'unchanged'
+            : "WRITTEN: restore the test machine's snapshot", implode(' | ', $out));
+    }
 
     return wf_tally_report('model', $t);
 });

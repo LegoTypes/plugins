@@ -159,5 +159,38 @@ wf_register_suite('snapshot', function (): int {
             'time_period' => 60, 'interval' => 1, 'loss_interval' => 4])
         && !$r['pid'] && !$r['age'] && $r['link'] === ['carrier' => false, 'has_ipv4' => false]
         && count($asked) === 3);
+
+    /* the selected IPv6 gateways */
+    $gw6 = fn (string $uuid, string $if, string $interface, array $over = []): array => $over + ['uuid' => $uuid, 'if' => $if,
+        'interface' => $interface, 'ipprotocol' => 'inet6', 'gateway' => '2001:db8::1'] + $gateway;
+    $all = ['WAN_A' => ['ipprotocol' => 'inet'] + $gateway, 'WAN_A_IPV6' => $gw6('u6', 'vtnet1', 'wan'),
+            'WAN_A_IPV6_2' => $gw6('u7', 'vtnet1', 'wan'), 'TUNNEL_IPV6' => $gw6('u8', 'gif0', 'opt2', ['monitor_disable' => '1']),
+            'NO_DEVICE' => $gw6('u9', '', 'opt3'), '../x' => $gw6('u10', 'vtnet9', 'opt4')];
+    $status = ['WAN_A_IPV6' => ['status' => 'none', 'loss' => '0.0 %'], 'TUNNEL_IPV6' => ['status' => 'none', 'loss' => '~']];
+    $instances = ['WAN_A_IPV6' => array_fill_keys(WF_INSTANCE_KEYS, '1')];
+    $asked->exchangeArray([]);
+    $six = wf_ipv6_read(['u6', 'u9', 'u1', 'u7', 'u10', 'u8', 'gone'], WF6_LOG, $all, $status, $instances, $reads(true, 77, 3600, $up));
+    wf_check($t, 'IPv6 read: one gateway per interface in the order of the selection, each as an IPv4 one is read',
+        $six['ipv6']['mode'] === WF6_LOG && $six['ipv6']['error'] === null
+        && array_keys($six['ipv6']['gateways']) === ['WAN_A_IPV6', 'TUNNEL_IPV6']
+        && $six['ipv6']['gateways']['WAN_A_IPV6'] === wf_gateway_read('WAN_A_IPV6', $all['WAN_A_IPV6'], $status['WAN_A_IPV6'],
+            $reads(true, 77, 3600, $up))['row']
+        && $six['ipv6']['gateways']['TUNNEL_IPV6']['interface'] === 'opt2' && $six['ipv6']['duplicates'] === ['WAN_A_IPV6_2']);
+    wf_check($t, 'IPv6 read: a UUID without a saved IPv6 gateway, a name that is no plain token and an interface without a device are '
+        . 'unresolved, and reach no path and no command',
+        $six['ipv6']['unresolved'] === ['u1', 'gone', 'u9', 'u10']
+        && preg_grep('/NO_DEVICE|\.\.\/x|vtnet9/', array_map('strval', $asked->getArrayCopy())) === []);
+    wf_check($t, 'IPv6 read: monitors that match give no drift', $six['drift'] === []);
+    $six = wf_ipv6_read(['u6', 'u8'], WF6_BLOCK, $all, $status, $instances, $reads(false, 77, 3600, $up));
+    wf_check($t, 'IPv6 read: a monitored gateway with a pid file and no socket is a drift, and one that is not monitored is none',
+        count($six['drift']) === 1 && str_contains($six['drift'][0], 'no dpinger socket'));
+    $asked->exchangeArray([]);
+    $six = wf_ipv6_read([], WF6_LOG, $all, $status, $instances, $reads(true, 77, 3600, $up));
+    wf_check($t, 'IPv6 read: with none selected nothing is read', $asked->count() === 0 && $six === ['ipv6' => ['mode' => WF6_LOG,
+        'gateways' => [], 'duplicates' => [], 'unresolved' => [], 'error' => null], 'drift' => []]);
+    $six = wf_ipv6_try(fn (): array => throw new TypeError("no such \xFF field\n"));
+    wf_check($t, 'IPv6 read: one that throws is its error, and nothing else', $six === ['ipv6' => ['mode' => WF6_OFF, 'gateways' => [],
+        'duplicates' => [], 'unresolved' => [], 'error' => 'no such ? field?'], 'drift' => []]
+        && wf_ipv6_try(fn (): array => ['ipv6' => ['mode' => WF6_LOG], 'drift' => ['x']]) === ['ipv6' => ['mode' => WF6_LOG], 'drift' => ['x']]);
     return wf_tally_report('snapshot', $t);
 });

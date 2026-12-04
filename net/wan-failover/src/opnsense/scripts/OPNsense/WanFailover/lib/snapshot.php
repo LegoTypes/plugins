@@ -217,6 +217,65 @@ function wf_gateway_read(string $name, array $g, ?array $statusRow, array $read)
 }
 
 /**
+ * The selected IPv6 gateways as the judge reads them, and the drift of their monitors. One per interface is read, as one set
+ * of rules covers an interface. A name or a device that is not a plain token never reaches a path or a command: the gateway
+ * is unresolved, as is a UUID that no saved IPv6 gateway has.
+ *
+ * @param list<string> $uuids the selection
+ * @param 'off'|'log'|'block' $mode wf6_mode()'s
+ * @param array<array-key, array<string, mixed>> $all core's gatewaysIndexedByName(true)
+ * @param array<string, array<string, string>> $status dpinger_status()
+ * @param array<string, array<string, string|int|float>> $instances dpinger_instances(true)
+ * @param array{socket: callable(string): bool, pid: callable(string): int, age: callable(int): ?int,
+ *              ifconfig: callable(string): string} $read wf_live_reads()
+ * @return array{ipv6: array{mode: 'off'|'log'|'block', gateways: array<string, array>, duplicates: list<string>,
+ *                           unresolved: list<string>, error: ?string}, drift: list<string>}
+ *     gateways: wf_gateway_read()'s rows by name; duplicates: the names of the others on their interfaces; unresolved: UUIDs
+ */
+function wf_ipv6_read(array $uuids, string $mode, array $all, array $status, array $instances, array $read): array
+{
+    $rows = wf6_rows($uuids, $all);
+    $uuidOf = fn (array $row): string => (string)$all[$row['name']]['uuid'];
+    $unresolved = array_values(array_diff($uuids, array_map($uuidOf, $rows)));
+    $picked = wf6_per_interface($rows);
+    $gateways = [];
+    $monitors = [];
+    foreach ($picked['use'] as $row) {
+        $name = $row['name'];
+        if (!wf_name_ok($name) || !wf_if_ok($row['if'])) {
+            $unresolved[] = $uuidOf($row);
+            continue;
+        }
+        $st = $status[$name] ?? null;
+        $r = wf_gateway_read($name, $all[$name], $st, $read);
+        $gateways[$name] = $r['row'];
+        $monitors[$name] = ['instance' => $instances[$name] ?? null, 'status' => $st, 'read' => $r,
+                            'monitored' => wf_unjudgeable($r['row']) === null];
+    }
+    return ['ipv6' => ['mode' => $mode, 'gateways' => $gateways, 'duplicates' => $picked['duplicates'],
+                       'unresolved' => $unresolved, 'error' => null],
+            'drift' => wf_contract_monitors([], $monitors, '')['ipv6']];
+}
+
+/**
+ * The IPv6 part of the snapshot. An error in it is kept in it, so that it never costs an IPv4 evaluation.
+ *
+ * @param callable(): array{ipv6: array, drift: list<string>} $part wf_ipv6_read() with the settings it needs
+ * @return array{ipv6: array{mode: 'off'|'log'|'block', gateways: array<string, array>, duplicates: list<string>,
+ *                           unresolved: list<string>, error: ?string}, drift: list<string>}
+ *     error: in printable ASCII, as it goes into files; with one, nothing else in it is to be used
+ */
+function wf_ipv6_try(callable $part): array
+{
+    try {
+        return $part();
+    } catch (Throwable $e) {
+        return ['ipv6' => ['mode' => WF6_OFF, 'gateways' => [], 'duplicates' => [], 'unresolved' => [],
+                           'error' => (string)preg_replace('/[^\x20-\x7E]/', '?', $e->getMessage())], 'drift' => []];
+    }
+}
+
+/**
  * @return array{now: int, boot_id: string, release: ?string, failback_now: bool, enabled: bool, dry: bool, failback: bool,
  *               failback_delay: int, tailscale_restart: bool,
  *               default_gw: ?string,
@@ -229,11 +288,14 @@ function wf_gateway_read(string $name, array $g, ?array $statusRow, array $read)
  *               holds: array<string, array{boot: string, since: int}>, holds_stale: list<string>, holds_dupes: list<string>,
  *               legacy_held: list<string>, force_down: array<string, bool>,
  *               contract: array{judging: list<string>, command: list<string>, failback: list<string>, tailscale: list<string>,
- *                               removal: list<string>, names: list<string>},
+ *                               removal: list<string>, names: list<string>, watcher: list<string>, ipv6: list<string>},
+ *               ipv6: array{mode: 'off'|'log'|'block', gateways: array<string, array>, duplicates: list<string>,
+ *                           unresolved: list<string>, error: ?string},
  *               rules_record: ?array{checksum: string, pfctl: string, check: string, boot_id: string}}
  *     wans: by gateway name; disabled and monitor_disable are the gateway's own settings, either of which means the
  *     engine can never judge it (wf_unjudgeable());
  *     holds: the hold records by gateway name, as found; whose they are is the planner's to prove (wf_reconcile());
+ *     ipv6: wf_ipv6_read()'s, or its error (wf_ipv6_try());
  *     legacy_held: the gateways 1.3_1's held list names while it is still in the config;
  *     contract.failback: read only while failback is on, since its drift suspends failback alone; WF_UNREAD_RULES in it
  *     is a rule listing that could not be read, which wf_contract_kept() resolves before anything acts on it. The
@@ -291,6 +353,8 @@ function wf_snapshot(): array
                             'monitored' => wf_unjudgeable($r['row']) === null];
     }
     $drift = wf_contract_monitors($monitors, [], $loopbackOut);
+    $ipv6 = wf_ipv6_try(fn (): array => wf_ipv6_read(wf_model_list($mdl->ipv6_gateways),
+        wf6_mode($mdl->ipv6_create->isEqual('1'), $mdl->ipv6_enabled->isEqual('1')), $all, $status, $instances, $reads));
     foreach (wf_core_rank(array_map('strval', array_keys($all)), array_keys($wans)) as $name => $rank) {
         $wans[$name]['rank'] = $rank;
     }
@@ -327,7 +391,9 @@ function wf_snapshot(): array
                        'tailscale' => $tailscale, 'removal' => wf_contract_removal($interfaceActions, $read($a . 'actions_cron.conf')),
                        'names' => $names,
                        'watcher' => wf_contract_watcher($read(WF_CORE_WATCHER_SCRIPT), $read(WF_CORE_DPINGER_INC),
-                           $read(WF_CORE_STATIC_ROUTE))],
+                           $read(WF_CORE_STATIC_ROUTE)),
+                       'ipv6' => $ipv6['drift']],
+        'ipv6' => $ipv6['ipv6'],
         'rules_record' => $rules['record'],
     ];
 }

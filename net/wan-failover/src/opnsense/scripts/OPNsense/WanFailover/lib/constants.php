@@ -106,3 +106,7 @@ const WF6_RELOAD_SECONDS = 600;              /* at most one filter reload in thi
                                                 over; it doubles each time up to WF6_RELOAD_MAX_SECONDS */
 const WF6_RELOAD_MAX_SECONDS = 21600;
 const WF6_STATE = WF_RUN_DIR . '/ipv6.json'; /* what IPv6 has to remember, apart from the IPv4 holds' WF_STATE */
+/* core's filter reload through configd when it answers OK in time, else core's own command for it; +POST_DEINSTALL.post has
+ * the same line */
+const WF6_RELOAD_CMD = '[ "$(/usr/bin/timeout ' . WF_CONFIGD_TIMEOUT_SECONDS . ' /usr/local/sbin/configctl filter reload)" = OK ] '
+    . '|| /usr/local/etc/rc.filter_configure';

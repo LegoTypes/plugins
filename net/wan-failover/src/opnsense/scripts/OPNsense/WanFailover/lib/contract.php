@@ -35,7 +35,9 @@ declare(strict_types=1);
  * (its [restart] action): turns Tailscale restarts off. Removal (the package removal's fallbacks when configd does not
  * answer): blocks nothing; after a [routes.configure] drift the removal leaves core's routing command unrun. Names
  * (core's gateway-name mask, copied as WF_GATEWAY_NAME_MASK): blocks nothing, as a name the copy refuses only reads as
- * unresolved. Pure, except wf_contract_groups_read(), the one guarded call into core.
+ * unresolved. Watcher (core's gateway watcher and its record): every change then restarts all monitors. IPv6 (the
+ * monitors of the IPv6 gateways): IPv6 is never refused, and no IPv4 hold is touched. Pure, except
+ * wf_contract_groups_read(), the one guarded call into core.
  */
 
 require_once __DIR__ . '/constants.php';
@@ -452,12 +454,12 @@ function wf_rules_gate(?array $record, string $pfctl, string $check, string $boo
  * The groups' drift is read every time and stands as read.
  *
  * @param array{judging: list<string>, command: list<string>, failback: list<string>, tailscale: list<string>,
- *               removal: list<string>, names: list<string>} $contract wf_snapshot()'s
+ *               removal: list<string>, names: list<string>, watcher: list<string>, ipv6: list<string>} $contract wf_snapshot()'s
  * @param array<string, string> $said the state's said map, as the last evaluation left it
  * @param int $now the snapshot's time
  * @return array{contract: array{judging: list<string>, command: list<string>, failback: list<string>,
- *                                tailscale: list<string>, removal: list<string>, names: list<string>}, line: ?string,
- *               said: array<string, string>}
+ *                                tailscale: list<string>, removal: list<string>, names: list<string>,
+ *                                watcher: list<string>, ipv6: list<string>}, line: ?string, said: array<string, string>}
  *     line: the notice while the last reading is kept, for the caller to log once (wf_once()); null otherwise;
  *     said: $said with this evaluation's count and time, which only an evaluation keeps
  */
@@ -488,13 +490,13 @@ function wf_contract_kept(array $contract, string $last, array $said, int $now):
  * Log a drift once when it appears or changes, and once when it clears.
  *
  * @param array{judging: list<string>, command: list<string>, failback?: list<string>, tailscale?: list<string>,
- *               removal?: list<string>, names?: list<string>, watcher?: list<string>} $contract
+ *               removal?: list<string>, names?: list<string>, watcher?: list<string>, ipv6?: list<string>} $contract
  * @return array{line: ?string, prio: int, last: string}
  */
 function wf_contract_log(array $contract, string $last): array
 {
     $all = array_merge($contract['judging'], $contract['command'], $contract['failback'] ?? [], $contract['tailscale'] ?? [],
-        $contract['removal'] ?? [], $contract['names'] ?? [], $contract['watcher'] ?? []);
+        $contract['removal'] ?? [], $contract['names'] ?? [], $contract['watcher'] ?? [], $contract['ipv6'] ?? []);
     $now = implode("\n", $all);
     if ($now === $last) {
         return ['line' => null, 'prio' => LOG_NOTICE, 'last' => $last];
@@ -508,7 +510,8 @@ function wf_contract_log(array $contract, string $last): array
         : (($contract['tailscale'] ?? []) !== [] ? 'Tailscale restarts off'
         : (($contract['removal'] ?? []) !== [] ? 'only a package removal, when configd does not answer'
         : (($contract['names'] ?? []) !== [] ? 'a gateway name core now accepts may read as unresolved'
-        : 'every hold and release restarts all gateway monitors')))));
+        : (($contract['watcher'] ?? []) !== [] ? 'every hold and release restarts all gateway monitors'
+        : 'IPv6 is never refused'))))));
     return ['line' => "core-contract: core changed what the plugin relies on ({$effect}): " . implode('; ', $all),
             'prio' => LOG_WARNING, 'last' => $now];
 }
