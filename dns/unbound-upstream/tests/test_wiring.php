@@ -278,6 +278,15 @@ uu_register_suite('wiring', function (): int {
                 . 'longest monitor period of the members.'
             && ($helps['unboundupstream.fallback'] ?? '') === $fallbackHelp
             && !array_key_exists('unboundupstream.probe_name', $helps)));
+    $shape = [];
+    foreach ($general === false ? [] : ($general->xpath('/form/field') ?: []) as $field) {
+        $shape[] = [(string)$field->type, (string)$field->id, (string)$field->label];
+    }
+    uu_check($t, 'form: its last three fields are the header Firewall rules and the two boxes, so the section holds '
+        . 'nothing else',
+        array_slice($shape, -3) === [['header', '', 'Firewall rules'],
+            ['checkbox', 'unboundupstream.rules_create', 'Create firewall rules'],
+            ['checkbox', 'unboundupstream.rules_enabled', 'Enabled: firewall rules']]);
     $index = (string)@file_get_contents('/usr/local/opnsense/mvc/app/controllers/OPNsense/UnboundUpstream/'
         . 'IndexController.php');
     $members = preg_match('~<table[^>]*id="unboundupstream-members".*?</thead>~s', $view, $m) === 1 ? $m[0] : '';
