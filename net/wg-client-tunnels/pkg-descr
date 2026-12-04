@@ -98,9 +98,9 @@ Plugin Changelog
   blocked, so you can review it first. The dialog shows what the firewall
   has loaded, and links each loaded rule to Firewall: Rules and to its
   entries in the live log. Create and Adopt have the same boxes
-* Settings has Enabled under each of these two options: off, the rules are
-  log only for every tunnel. The list shows pins-log-only or
-  nat-only-log-only on a tunnel while its rule only logs
+* Settings has Enabled: WAN pins and Enabled: only NATed traffic under the
+  two options: off, the rules are log only for every tunnel. The list shows
+  pins-log-only or nat-only-log-only on a tunnel while its rule only logs
 * Adopt opens a dialog that says what the plugin will do, what it found and
   where to fix it. It warns when the rule for only NATed traffic would
   block a tunnel that has no outbound NAT, and when WAN pins would block a
@@ -111,7 +111,8 @@ Plugin Changelog
 * nat-missing follows what core loads: the outbound NAT mode, legacy
   Outbound rules, core's automatic rules, and "do not NAT" rules that come
   first. After the upgrade it may appear on a tunnel that had none, or go
-  from one that had it. No rule has changed. Its text says what to do
+  from one that had it. No rule has changed. Its text says what to do, and
+  names interfaces by their description
 * Nothing else changes on an upgrade: every new box starts on, and the
   plugin's rules in pf are the ones 3.15 wrote, with the same IDs
 * tunnel.php has stop-managing and rules, and adopt takes a word for each

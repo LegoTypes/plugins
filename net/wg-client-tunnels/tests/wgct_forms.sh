@@ -31,7 +31,8 @@
 # block rules have their Enabled in Settings and their four boxes in Create; the page has the rows' Firewall rules
 # and Stop managing, a text for every state and reason the command line has a word for, and no text in its script
 # that is not translated. What a rule reads as, which rule is a link and which words are posted are held word for word:
-# the page must not say Blocking of a rule that only logs, nor post what the boxes do not show. It reads the plugin tree
+# the page must not say Blocking of a rule that only logs, nor post what the boxes do not show. Every text of the script is
+# decoded, the lines of changes wrap, and the rows of boxes stay in place while one is changed. It reads the plugin tree
 # directly, with POSIX sh, sed, awk and grep, so it runs on the Mac, like the header test.
 #
 # Usage: wgct_forms.sh /path/to/net/wg-client-tunnels
@@ -199,11 +200,23 @@ fields() {
         /<\/field>/ { print id " " type " " label; id = type = label = "" }
     ' "$F/$1"
 }
+# each has the label Create has for it, so a text can name it, as the findings of a rule that only logs do
 bad=""
 for f in wan_pins inner_source; do
+    case "$f" in
+    wan_pins) label="Enabled: WAN pins"; field=create.pins_enabled; code=pins-log-only ;;
+    *) label="Enabled: only NATed traffic"; field=create.inner_enabled; code=nat-only-log-only ;;
+    esac
     got=$(fields general.xml | grep -A1 -e "^wgclienttunnels[.]$f " | tail -1)
-    [ "$got" = "wgclienttunnels.${f}_enabled checkbox Enabled" ] || bad="$bad${bad:+
-}general.xml: after wgclienttunnels.$f comes \"$got\", not its checkbox Enabled"
+    [ "$got" = "wgclienttunnels.${f}_enabled checkbox $label" ] || bad="$bad${bad:+
+}general.xml: after wgclienttunnels.$f comes \"$got\", not its checkbox $label"
+    fields dialogCreate.xml | grep -q -x -F "$field checkbox $label" || bad="$bad${bad:+
+}dialogCreate.xml: $field is not called $label"
+    grep -A4 -F "<id>wgclienttunnels.$f</id>" "$F/general.xml" | grep -q -F "turn off $label below" || bad="$bad${bad:+
+}general.xml: the help of $f does not name $label"
+    grep -q -F "'$code' => [false, \"Firewall rules on the tunnel's row, or $label in Settings\"]," \
+        "$D/src/opnsense/scripts/OPNsense/WGClientTunnels/lib/tunnels.php" || bad="$bad${bad:+
+}tunnels.php: the finding $code does not name $label in Settings"
     grep -A4 -F "<id>wgclienttunnels.${f}_enabled</id>" "$F/general.xml" | grep -q -F '<help>Off, the rules are log only for every tunnel: they block nothing and log each new connection they would have blocked, so you can review them first. A single tunnel is set under Firewall rules on its row.</help>' \
         || bad="$bad${bad:+
 }general.xml: the help of ${f}_enabled does not say what log only means and where a single tunnel is set"
@@ -264,7 +277,7 @@ for w in $words; do
     esac
     for k in $keys; do
         k=$(printf '%s' "$k" | tr '+' ' ')
-        printf '%s\n' "$live" | grep -q -E "^ *'?$k'?: \"[{][{] lang[.]_[(]'[^']" || bad="$bad${bad:+
+        printf '%s\n' "$live" | grep -q -E "^ *'?$k'?: tr[(]\"[{][{] lang[.]_[(]'[^']" || bad="$bad${bad:+
 }no text for a rule that reads \"$k\""
     done
 done
@@ -292,7 +305,7 @@ $want"
 # each state's text, with the reason it is for: "<state> <reason>|<text>". Only a state in which pf
 # blocks something starts with Blocking
 bad=""
-got=$(block 'var ruleStates = {' | sed -e 1d -e '$d' | sed -e "s/^'\{0,1\}\([a-z -]*\)'\{0,1\}: \"[{][{] lang[.]_('\(.*\)') [}][}]\",\{0,1\}\$/\1|\2/" -e "s/\\\\'/'/g")
+got=$(block 'var ruleStates = {' | sed -e 1d -e '$d' | sed -e "s/^'\{0,1\}\([a-z -]*\)'\{0,1\}: tr(\"[{][{] lang[.]_('\(.*\)') [}][}]\"),\{0,1\}\$/\1|\2/" -e "s/\\\\'/'/g")
 same "the states' texts are" "$got" << 'EOF'
 blocking|Blocking
 blocking shared-endpoint|Blocking: another tunnel with the same endpoint is enforced
@@ -314,8 +327,8 @@ none interface-off|None: the interface is disabled
 EOF
 same "the rule types are called" "$(block 'var ruleLabels = {')" << 'EOF'
 var ruleLabels = {
-wan_pins: "{{ lang._('WAN pins') }}",
-inner_source: "{{ lang._('Only NATed traffic into tunnels') }}"
+wan_pins: tr("{{ lang._('WAN pins') }}"),
+inner_source: tr("{{ lang._('Only NATed traffic into tunnels') }}")
 };
 EOF
 same "a state's text is found by" "$(block 'function ruleStateText(state, reason) {')" << 'EOF'
@@ -325,9 +338,9 @@ if (Object.prototype.hasOwnProperty.call(ruleStates, key)) {
 return ruleStates[key];
 }
 if (state === 'pending') {
-return "{{ lang._('Still in pf until the next reload') }}";
+return tr("{{ lang._('Still in pf until the next reload') }}");
 }
-return "{{ lang._('Unknown state') }}" + ': ' + key;
+return tr("{{ lang._('Unknown state') }}") + ': ' + key;
 }
 EOF
 same "the lines that name ruleStateText, ruleStates or ruleSettled are" \
@@ -352,7 +365,7 @@ EOF
 same "a rule's ID is shown by" "$(block 'if (rule.loaded === true) {')" << 'EOF'
 if (rule.loaded === true) {
 line.append(inNewTab($('<a/>').attr({href: ruleHref(rule.id), title: id}).text(short)), ' ',
-$('<small/>').append(inNewTab($('<a/>').attr('href', ruleLogHref(rule.id)).text("{{ lang._('log') }}"))));
+$('<small/>').append(inNewTab($('<a/>').attr('href', ruleLogHref(rule.id)).text(tr("{{ lang._('log') }}")))));
 } else {
 line.append($('<span class="text-muted"/>').attr('title', id).text(short));
 }
@@ -360,17 +373,17 @@ EOF
 same "a shared rule is described by" "$(block 'if (rule.shared === true) {')" << 'EOF'
 if (rule.shared === true) {
 line.append(' ', $('<small/>').text(rule.everywhere === true
-? "{{ lang._('This rule covers every enforced tunnel whose WAN the plugin cannot use, and blocks its connection on every interface.') }}"
-: "{{ lang._('This rule covers every enforced tunnel on this WAN.') }}"));
+? tr("{{ lang._('This rule covers every enforced tunnel whose WAN the plugin cannot use, and blocks its connection on every interface.') }}")
+: tr("{{ lang._('This rule covers every enforced tunnel on this WAN.') }}")));
 }
 EOF
 same "a save is told by" "$(block 'if (saved) {')" << 'EOF'
 if (saved) {
 var loaded = errors.length === 0 && rows.length > 0 && rows.every(ruleSettled);
-said.append($('<div class="alert"/>').addClass(errors.length ? 'alert-warning' : 'alert-success').text(loaded
-? "{{ lang._('Saved. The firewall has loaded the rules as shown.') }}" : "{{ lang._('Saved.') }}"));
+said.append($('<div class="alert"/>').addClass(errors.length ? 'alert-warning' : 'alert-info').text(loaded
+? tr("{{ lang._('Saved. The firewall has loaded the rules as shown.') }}") : tr("{{ lang._('Saved.') }}")));
 } else if (errors.length === 0) {
-said.append($('<div class="alert alert-info"/>').text("{{ lang._('Nothing to change.') }}"));
+said.append($('<div class="alert alert-info"/>').text(tr("{{ lang._('Nothing to change.') }}")));
 }
 EOF
 report "page: a rule's ID is a link, and a save says the firewall has loaded the rules, only when pf holds them" "$bad"
@@ -397,11 +410,11 @@ return changed;
 EOF
 same "a type's boxes are" "$(block 'var t = {')" << 'EOF'
 var t = {
-create: box(row, "{{ lang._('Create') }}", row.create),
-enabled: box(row, "{{ lang._('Enabled') }}", row.enabled),
+create: box(row, tr("{{ lang._('Create') }}"), row.create),
+enabled: box(row, tr("{{ lang._('Enabled') }}"), row.enabled),
 stored: row.enabled === true,
 chosen: row.enabled === true,
-state: $('<td/>').append(ruleState(row))
+state: $('<div/>').append(ruleState(row))
 };
 EOF
 same "Enabled follows Create by" "$(block 'var settle = function () {')" << 'EOF'
@@ -437,6 +450,79 @@ ajaxCall(url, {rules: boxes.words()}, function (r, status) {
 EOF
 report "page: what is posted for the firewall rules is what the boxes show, and for a tunnel only what was changed" "$bad"
 
+# what the two dialogs with boxes keep while a box is changed: in Firewall rules the message stands under the table, in
+# Adopt the notices above it and the states in it go at once and keep the room they had; neither closes on a click beside it
+bad=""
+same "Firewall rules opens with" "$(block 'function openRules(t) {' | grep -E -e 'closeBy|message: |keepHeight')" << 'EOF'
+closeByBackdrop: false,
+closeByKeyboard: false,
+message: $('<div/>').append(table, said, ruleGroupNote(),
+EOF
+same "Adopt opens with" "$(block 'function openAdopt(u) {' | grep -E -e 'closeBy|message: |keepHeight|flow-root|empty|states[(]')" << 'EOF'
+var said = $('<div style="display: flow-root;"/>').append(noticeList(first.notices));
+keepHeight(said);
+said.empty();
+boxes.states([]);
+boxes.states(errors.length ? [] : r.rules || []);
+closeByBackdrop: false,
+closeByKeyboard: false,
+message: $('<div/>').append(said, boxes.table, $('#wgct-guide-adopt').children().clone()),
+EOF
+same "the height is kept by" "$(block 'function keepHeight(node) {')" << 'EOF'
+function keepHeight(node) {
+node.css('min-height', node.outerHeight());
+}
+EOF
+same "the columns of boxes have the shares" "$(block 'function ruleBoxes(rows, onChange) {' | grep -o -e '<th class="[^"]*"/>')" << 'EOF'
+<th class="col-xs-3"/>
+<th class="col-xs-2"/>
+<th class="col-xs-2"/>
+<th class="col-xs-5"/>
+EOF
+same "Adopt's states change by" "$(block 'states: function (newRows) {')" << 'EOF'
+states: function (newRows) {
+$.each(types, function (type, t) {
+keepHeight(t.state);
+t.state.empty().append(dash());
+});
+$.each(newRows, function (i, row) {
+if (types[row.type]) {
+types[row.type].state.empty().append(ruleState(row));
+}
+});
+},
+EOF
+report "page: the rows of the Firewall rules and Adopt dialogs stay where they are, and the dialogs open" "$bad"
+
+# a save whose outcome is not known leaves no table that says what is stored or loaded
+bad=""
+same "it is open whether a save went through by" "$(block 'function saveUnknown(r, status) {')" << 'EOF'
+function saveUnknown(r, status) {
+return status === 'success' ? !(r && 'saved' in r) : replyLost(r, status);
+}
+EOF
+same "the table is drawn anew by" "$(block "if (saved || errors.length === 0 || saveUnknown(r, status)) {")" << 'EOF'
+if (saved || errors.length === 0 || saveUnknown(r, status)) {
+render(rows);
+}
+EOF
+report "page: no table of rules is left when it is not known whether a save went through" "$bad"
+
+# the rule's ID opens core's page with the rule in a closed group, whose name is core's own
+block 'function ruleGroupNote() {' | grep -q -F 'Automatically generated rules' && bad="" || bad="ruleGroupNote() does not name the group"
+[ "$(printf '%s\n' "$live" | grep -c -F 'ruleGroupNote()')" = 3 ] || bad="$bad${bad:+
+}ruleGroupNote() is not used in both places that list rules by ID"
+report "page: where a rule's ID opens Firewall: Rules, the group to open there is named" "$bad"
+
+# lines of changes wrap: core's theme gives <pre> a break inside words, and no wrapping at spaces
+bad=$(printf '%s\n' "$live" | grep -e '<pre' | grep -v -F "\$('<pre style=\"white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;\"/>')")
+[ "$(printf '%s\n' "$live" | grep -c -e '<pre')" = 1 ] || bad="$bad${bad:+
+}the changes are not listed in one place"
+report "page: the lines of changes wrap" "$bad"
+
+# core's theme has alert-success in green on green
+report "page: no message is green on green" "$(printf '%s\n' "$live" | grep -n -e 'alert-success')"
+
 report "page: no text calls a tunnel unprotected" "$(printf '%s\n' "$live" | grep -n -i -e 'unprotected'; forms '[Uu]nprotected')"
 
 # the script's texts are its strings in double quotes: once the translated ones and the ids the view puts in are taken
@@ -447,6 +533,17 @@ script=$(printf '%s\n' "$live" | sed -n '/^<script>/,/^<\/script>/p' | grep -v -
 bad=$(printf '%s\n' "$script" | sed -E -e "s/'[^']*'//g" | grep -n -e '"[A-Za-z]'
     printf '%s\n' "$script" | grep -n -E -e "'[A-Z][a-z]+ [a-z]+[^']*'")
 report "page: every text of the script is translated" "$bad"
+
+# core's lang._() escapes for HTML, also in the script, where .text() and .attr() would show the entities. A translation can
+# have an apostrophe where the English text has none, so every text of the script is decoded, by tr()
+bad=$(printf '%s\n' "$live" | sed -n '/^<script>/,/^<\/script>/p' | grep -v -E -e '^ *(/[*]|[*]|//)' \
+    | sed -e "s/tr(\"[{][{] lang[.]_('/@/g" | grep -n -e 'lang[.]_')
+same "a text of the page is decoded by" "$(block 'function tr(s) {')" << 'EOF'
+function tr(s) {
+return plain(s.replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&#10;/g, '\n'));
+}
+EOF
+report "page: every text of the script is decoded, so no entity is shown" "$bad"
 
 # what adopting means and what comes after it is a section of the web page, which the dialog links
 printf '%s\n' "$live" | grep -q -F 'href="https://legotypes.github.io/wg-upstream-tunnels/#adopting-existing-tunnels"' && bad="" \
