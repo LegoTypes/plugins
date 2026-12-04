@@ -31,106 +31,230 @@
         function plain(s) {
             return String(s === undefined || s === null ? '' : s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
         }
+        /* a text of this page as it is meant. Core's lang._() escapes it for HTML, quotes included (ViewTranslator,
+           view_html_safe()), which .text() and .attr() would show as it is. Every text of this script goes through it,
+           as a translation can hold any of these characters */
+        function tr(s) {
+            return plain(s.replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&#10;/g, '\n'));
+        }
+        /* a text with its %s filled in, in order */
+        function fill(text, values) {
+            var next = 0;
+            return text.replace(/%s/g, function () { return values[next++]; });
+        }
+        /* the title, message or button label of a dialog: a text node, never a string, which BootstrapDialog would
+           render as HTML */
+        function asText(text) {
+            return $('<span/>').text(text);
+        }
+        /* a link to one of core's pages, in a new tab: what is set on this page stays as it is */
+        function link(text, href) {
+            return $('<a/>').attr({href: href, target: '_blank', rel: 'noopener noreferrer'}).text(text);
+        }
+        /* core's deep links (opnsense_ui.js getUrlHash()): the page's grid filters on the hash value */
+        function hashValue(value) {
+            return encodeURIComponent(plain(value));
+        }
+        /* the Rules page filtered to one rule, and the live log of its entries: an automatic rule's ID is its label */
+        function ruleHref(id) {
+            return '/ui/firewall/filter#search=' + hashValue(id);
+        }
+        function ruleLogHref(id) {
+            return '/ui/diagnostics/firewall/log#field=rid&operator==&value=' + hashValue(id);
+        }
+        function time(at) {
+            return new Date(at * 1000).toLocaleString();
+        }
         function yesno(b) {
-            return b ? "{{ lang._('yes') }}" : "{{ lang._('no') }}";
+            return b ? tr("{{ lang._('yes') }}") : tr("{{ lang._('no') }}");
         }
         function check(c) {
-            if (!c) { return "{{ lang._('not yet') }}"; }
-            return (c.ok ? "{{ lang._('ok') }}" : "{{ lang._('failed') }}") + ' (' + plain(c.member) + ', ' + new Date(c.at * 1000).toLocaleString() + ')';
+            if (!c) { return tr("{{ lang._('not yet') }}"); }
+            return (c.ok ? tr("{{ lang._('ok') }}") : tr("{{ lang._('failed') }}")) + ' (' + plain(c.member) + ', ' + time(c.at) + ')';
         }
         /* the member's reading: a settled window qualifies it for choice, and so does the one before a monitor
            restart while the new window fills (carried) */
         var readings = {
-            'settled': "{{ lang._('settled') }}",
-            'young': "{{ lang._('young (window not yet full)') }}",
-            'cached': "{{ lang._('cached (last reading of the gateway watcher)') }}",
-            'none': "{{ lang._('none') }}"
+            'settled': tr("{{ lang._('settled') }}"),
+            'young': tr("{{ lang._('young (window not yet full)') }}"),
+            'cached': tr("{{ lang._('cached (last reading of the gateway watcher)') }}"),
+            'none': tr("{{ lang._('none') }}")
         };
-        /* loaded, verifying (the ruleset changed since the last evaluation) or the named problems; then
-           the addresses the footprint block keeps while the plugin may still be using them, when there are any */
-        function rulesText(data) {
-            var r = data.rules || {};
-            var text = r.state === 'loaded' ? "{{ lang._('yes') }}"
-                : (r.state === 'verifying' ? "{{ lang._('verifying') }}"
-                    : "{{ lang._('no') }}" + ((r.problems || []).length ? ': ' + plain(r.problems.join('; ')) : ''));
-            if (r.verified_at !== null && r.verified_at !== undefined) {
-                text += ' (' + "{{ lang._('verified') }} " + new Date(r.verified_at * 1000).toLocaleString() + ')';
+        /* the firewall rules in one line, by the status's word for them, some with the mode; the word comes from what pf
+           holds, never from the saved boxes alone. Only blocking, which is plain text, says that they block as set */
+        var ruleSummaries = {
+            'blocking': tr("{{ lang._('Blocking') }}"),
+            'log': tr("{{ lang._('Log only. They block nothing.') }}"),
+            'none': tr("{{ lang._('None: left to you') }}"),
+            'leftover log': tr("{{ lang._('Blocking, although set to log only, until the next filter reload') }}"),
+            'leftover off': tr("{{ lang._('Blocking, although set to none, until the next filter reload') }}"),
+            'leftover block': tr("{{ lang._('Still blocking, until the next filter reload') }}"),
+            'stale': tr("{{ lang._('Rules of the previous setting are in pf until the next filter reload. They block nothing.') }}"),
+            'pending block': tr("{{ lang._('Not loaded yet: the rules do not block') }}"),
+            'pending': tr("{{ lang._('Not loaded yet') }}"),
+            'verifying': tr("{{ lang._('Being verified') }}"),
+            'unknown': tr("{{ lang._('Not known: pf could not be read') }}"),
+            'disabled': tr("{{ lang._('None: the plugin is off') }}"),
+            'no_group': tr("{{ lang._('None: no gateway group, or it was not found') }}"),
+            'footprint': tr("{{ lang._('Only for the address last used') }}"),
+            'pf_off': tr("{{ lang._('Packet filtering is off: no rule blocks anything') }}")
+        };
+        var ruleSummaryInfo = ['log', 'none', 'disabled', 'no_group', 'footprint', 'verifying'];
+        var ruleNames = {
+            'pass': tr("{{ lang._('DNS through this tunnel') }}"),
+            'count': tr("{{ lang._('Nothing else may reach the resolver (counted)') }}"),
+            'backstop': tr("{{ lang._('Nothing else may reach the resolver') }}"),
+            'log': tr("{{ lang._('Nothing else may reach the resolver') }}"),
+            'footprint_pass': tr("{{ lang._('DNS through this tunnel (the address last used)') }}"),
+            'footprint_block': tr("{{ lang._('Nothing else may reach the resolver (the address last used)') }}"),
+            'footprint_log': tr("{{ lang._('Nothing else may reach the resolver (the address last used)') }}")
+        };
+        var ruleStates = {
+            'pass': tr("{{ lang._('pass') }}"),
+            'blocking': tr("{{ lang._('blocking') }}"),
+            'log': tr("{{ lang._('log only') }}"),
+            'wrong': tr("{{ lang._('not as the plugin writes it') }}"),
+            'pending': tr("{{ lang._('not loaded yet') }}"),
+            'leftover': tr("{{ lang._('still in pf until the next reload') }}"),
+            'verifying': tr("{{ lang._('being verified') }}"),
+            'unknown': tr("{{ lang._('not known') }}")
+        };
+        /* the states of a rule that pf holds: only those have something to open */
+        var ruleInPf = ['pass', 'blocking', 'log', 'wrong', 'leftover'];
+        /* a rule's ID, its first characters, with the whole of it as the title */
+        function ruleIdCell(rule) {
+            var id = plain(rule.label);
+            var cell = $('<td/>');
+            if (id === '') {
+                return cell;
             }
-            var footprints = [];
-            if ((data.addresses || []).length <= 1) {
-                footprints = data.footprint ? [data.footprint] : [];
-            } else {
-                $.each(data.routes, function (addr, entry) {
-                    if (entry.footprint) {
-                        footprints.push(addr);
-                    }
-                });
+            var short = id.substring(0, 8) + '…';
+            if ($.inArray(rule.state, ruleInPf) === -1) {
+                return cell.append($('<span class="text-muted"/>').attr('title', id).text(short));
             }
-            return text + ', ' + (data.counter_armed && data.blocked !== null
-                ? data.blocked + " {{ lang._('blocked packets') }}" : "{{ lang._('counter not armed') }}")
-                + (footprints.length ? "; {{ lang._('footprint block for') }} " + plain(footprints.join(', ')) : '');
+            cell.append(link(short, ruleHref(rule.label)).attr('title', id));
+            if (rule.kind === 'count' || rule.kind === 'log') {
+                cell.append(' ', $('<small/>').append(link(tr("{{ lang._('log') }}"), ruleLogHref(rule.label))));
+            }
+            return cell;
+        }
+        /* the rows shown, as they came: the table is built again only when they change, so a click on an ID or a
+           selection of it outlives the next status */
+        var rulesShown = null;
+        function showRuleRows(rows) {
+            var now = JSON.stringify(rows);
+            if (now === rulesShown) {
+                return;
+            }
+            rulesShown = now;
+            var body = $('#unboundupstream-rules tbody').empty();
+            $.each(rows, function (i, rule) {
+                body.append($('<tr/>')
+                    .append($('<td/>').text(ruleNames[rule.kind] || plain(rule.kind)))
+                    .append($('<td/>').text(rule.interface === '' ? tr("{{ lang._('any') }}") : plain(rule.interface_name)))
+                    /* the counting rule goes to a table of pf's, which holds the addresses */
+                    .append($('<td/>').text(rule.kind === 'count' ? tr("{{ lang._('the resolvers\' addresses') }}") : plain(rule.to)))
+                    .append($('<td/>').text(ruleStates[rule.state] || plain(rule.state)))
+                    .append(ruleIdCell(rule)));
+            });
+            $('#unboundupstream-rules-list').toggle(rows.length > 0);
+        }
+        /* the firewall rules as pf holds them: the summary, when they were read and what they blocked, the gateways
+           whose pings they would block, and a row per rule */
+        function showRules(data) {
+            var rules = data.rules;
+            var info = $.inArray(rules.summary, ruleSummaryInfo) !== -1;
+            $('#unboundupstream-rules-summary')
+                .attr('class', rules.summary === 'blocking' ? '' : 'alert ' + (info ? 'alert-info' : 'alert-warning'))
+                .text(ruleSummaries[rules.summary + ' ' + rules.mode] || ruleSummaries[rules.summary] || plain(rules.summary));
+            var read = rules.verified_at === null ? [] : [tr("{{ lang._('Verified') }}") + ' ' + time(rules.verified_at)];
+            /* by the mode: pf keeps the counting table for a while after its rule is gone */
+            if (rules.mode === 'block') {
+                read.push(data.counter_armed && data.blocked !== null
+                    ? data.blocked + ' ' + tr("{{ lang._('blocked packets') }}") : tr("{{ lang._('counter not armed') }}"));
+            }
+            $('#unboundupstream-rules-read').text(read.join(', ')).toggle(read.length > 0);
+            var monitors = $('#unboundupstream-rules-monitors').empty();
+            $.each(rules.monitors, function (i, m) {
+                monitors.append($('<p/>').text(fill(tr("{{ lang._('The gateway %s uses %s as its monitor address. Once the rules block, its pings are blocked too, at the latest when its monitor restarts.') }}"),
+                    [plain(m.gateway), plain(m.address)])));
+            });
+            showRuleRows(rules.rows);
         }
         /* a route as a route row shows it: its next hop and device, or reject, with its flags */
         function routeText(route) {
             return route.present
-                ? plain((route.reject ? "{{ lang._('reject') }}" : route.gateway + ' ' + route.interface)
-                    + ' [' + (route.flags || []).join(' ') + ']'
-                    + (route.ours ? '' : " {{ lang._('(not made by this plugin)') }}"))
-                : "{{ lang._('absent') }}";
+                ? (route.reject ? tr("{{ lang._('reject') }}") : plain(route.gateway + ' ' + route.interface))
+                    + ' [' + plain((route.flags || []).join(' ')) + ']'
+                    + (route.ours ? '' : ' ' + tr("{{ lang._('(not made by this plugin)') }}"))
+                : tr("{{ lang._('absent') }}");
         }
         function lastDown(d) {
-            return d ? new Date(d.at * 1000).toLocaleString() + ': ' + plain(d.reason) : '';
+            return d ? time(d.at) + ': ' + plain(d.reason) : '';
         }
         function row(label, value) {
             return $('<tr/>').append($('<th/>').text(label)).append($('<td/>').text(value));
         }
+        /* counts the status requests: a reply that a newer one has overtaken is dropped, so an old state never comes
+           back over the one after an Apply */
+        var stateAsked = 0;
+        var stateShown = 0;
         function refreshState() {
-            ajaxGet('/api/unboundupstream/service/state', {}, function (data) {
+            var request = ++stateAsked;
+            ajaxGet('/api/unboundupstream/service/state', {}, function (data, status) {
+                if (request < stateShown) {
+                    return;
+                }
+                stateShown = request;
                 var body = $('#unboundupstream-state tbody').empty();
                 var members = $('#unboundupstream-members tbody').empty();
-                if (!data || data.status === 'failed') {
-                    body.append($('<tr/>').append($('<td colspan="2"/>').text("{{ lang._('Status unavailable.') }}")));
+                /* without a status nothing is claimed: the rules and the notes of the last one go too */
+                var known = status === 'success' && $.isPlainObject(data) && data.status !== 'failed';
+                $('#unboundupstream-rules-box').toggle(known);
+                if (!known) {
+                    $('#unboundupstream-notes').hide();
+                    body.append($('<tr/>').append($('<td colspan="2"/>').text(tr("{{ lang._('Status unavailable.') }}"))));
                     $('#unboundupstream-tunnel-note').hide();
                     return;
                 }
                 $('#unboundupstream-tunnel-note').toggle(data.mode === 'tunnel' && !data.dry_run);
+                showRules(data);
                 var route = data.route || {};
                 var contract = data.contract || {};
-                body.append(row("{{ lang._('Mode') }}", plain(data.mode) + (data.dry_run ? " ({{ lang._('dry run') }})" : '')));
-                body.append(row("{{ lang._('Member') }}", data.member === null ? '' : plain(data.member) + ' ({{ lang._('tier') }} ' + data.tier + ')'));
-                body.append(row("{{ lang._('Unbound') }}", data.unbound.running ? (data.unbound.control_ok ? "{{ lang._('running') }}" : "{{ lang._('running, control channel silent') }}") : "{{ lang._('not running') }}"));
-                body.append(row("{{ lang._('Live root forwarders') }}", data.live_root === null ? "{{ lang._('unknown') }}" : plain(data.live_root.join(', '))));
-                body.append(row("{{ lang._('Configured root forwarders') }}", plain((data.configured_root.addrs || []).join(', ')) + (data.configured_root.tls ? ' (TLS)' : '')));
-                body.append(row("{{ lang._('TLS flag last applied') }}", data.tls_applied === null ? '' : yesno(data.tls_applied)));
+                body.append(row(tr("{{ lang._('Mode') }}"), plain(data.mode) + (data.dry_run ? ' (' + tr("{{ lang._('dry run') }}") + ')' : '')));
+                body.append(row(tr("{{ lang._('Member') }}"), data.member === null ? '' : plain(data.member) + ' (' + tr("{{ lang._('tier') }}") + ' ' + data.tier + ')'));
+                body.append(row(tr("{{ lang._('Unbound') }}"), data.unbound.running ? (data.unbound.control_ok ? tr("{{ lang._('running') }}") : tr("{{ lang._('running, control channel silent') }}")) : tr("{{ lang._('not running') }}")));
+                body.append(row(tr("{{ lang._('Live root forwarders') }}"), data.live_root === null ? tr("{{ lang._('unknown') }}") : plain(data.live_root.join(', '))));
+                body.append(row(tr("{{ lang._('Configured root forwarders') }}"), plain((data.configured_root.addrs || []).join(', ')) + (data.configured_root.tls ? ' (TLS)' : '')));
+                body.append(row(tr("{{ lang._('TLS flag last applied') }}"), data.tls_applied === null ? '' : yesno(data.tls_applied)));
                 /* one address: one "Resolver route" row, from route; several: a row for each, named by its address */
                 if ((data.addresses || []).length <= 1) {
-                    body.append(row("{{ lang._('Resolver route') }}", routeText(route)));
+                    body.append(row(tr("{{ lang._('Resolver route') }}"), routeText(route)));
                 } else {
                     $.each(data.routes, function (addr, r) {
-                        body.append(row("{{ lang._('Resolver route') }} (" + plain(addr) + ')', routeText(r)));
+                        body.append(row(tr("{{ lang._('Resolver route') }}") + ' (' + plain(addr) + ')', routeText(r)));
                     });
                 }
-                body.append(row("{{ lang._('Rules loaded') }}", rulesText(data)));
-                body.append(row("{{ lang._('Fail closed') }}", plain((data.fail_closed || {}).label || "{{ lang._('off') }}")));
-                body.append(row("{{ lang._('Last direct check') }}", check((data.checks || {}).direct)));
-                body.append(row("{{ lang._('Last check through Unbound') }}", check((data.checks || {}).unbound)));
+                body.append(row(tr("{{ lang._('Fail closed') }}"), plain((data.fail_closed || {}).label) || tr("{{ lang._('off') }}")));
+                body.append(row(tr("{{ lang._('Last direct check') }}"), check((data.checks || {}).direct)));
+                body.append(row(tr("{{ lang._('Last check through Unbound') }}"), check((data.checks || {}).unbound)));
                 var ls = data.last_switch;
-                body.append(row("{{ lang._('Last switch') }}", ls ? new Date(ls.at * 1000).toLocaleString() + ': ' + plain(ls.from) + ' -> ' + plain(ls.to) + ' (' + plain(ls.reason) + ')' : ''));
-                body.append(row("{{ lang._('Next action') }}", plain(data.next.action) + (data.next.reasons.length ? ' (' + plain(data.next.reasons.join('; ')) + ')' : '')));
+                body.append(row(tr("{{ lang._('Last switch') }}"), ls ? time(ls.at) + ': ' + plain(ls.from) + ' -> ' + plain(ls.to) + ' (' + plain(ls.reason) + ')' : ''));
+                body.append(row(tr("{{ lang._('Next action') }}"), plain(data.next.action) + (data.next.reasons.length ? ' (' + plain(data.next.reasons.join('; ')) + ')' : '')));
                 $.each(data.members || [], function (i, m) {
                     members.append($('<tr/>')
                         .append($('<td/>').text(plain(m.name)))
                         .append($('<td/>').text(m.tier))
                         .append($('<td/>').text(plain(m.resolver)))
-                        .append($('<td/>').text(plain(readings[m.kind] || m.kind) + (m.carried ? "{{ lang._(', monitor restarted') }}" : '')))
-                        .append($('<td/>').text(plain(m.verdict === null ? "{{ lang._('up') }}" : m.verdict)))
+                        .append($('<td/>').text((readings[m.kind] || plain(m.kind)) + (m.carried ? tr("{{ lang._(', monitor restarted') }}") : '')))
+                        .append($('<td/>').text(m.verdict === null ? tr("{{ lang._('up') }}") : plain(m.verdict)))
                         .append($('<td/>').text(yesno(m.usable || m.carried)))
                         .append($('<td/>').text(m.resolver_failed_for === null ? '' : m.resolver_failed_for + ' s'))
                         .append($('<td/>').text(plain(m.healthy_for_text)))
                         .append($('<td/>').text(lastDown(m.last_down))));
                 });
                 var notes = [];
-                $.each(contract.failures || [], function (i, f) { notes.push("{{ lang._('Tunnel mode refused:') }} " + plain(f)); });
+                $.each(contract.failures || [], function (i, f) { notes.push(tr("{{ lang._('Tunnel mode refused:') }}") + ' ' + plain(f)); });
                 $.each(contract.notes || [], function (i, n) { notes.push(plain(n)); });
                 /* one line per refusal or note, each set as text */
                 var box = $('#unboundupstream-notes').empty();
@@ -145,10 +269,30 @@
             $('#unboundupstream\\.fail_closed, #unboundupstream\\.fail_closed_networks').closest('tr').toggle(on);
         }
         $('#unboundupstream\\.fallback').on('change', toggleFailClosed);
+        /* a box is greyed out while the box it belongs to is off, and keeps its value, also in what is saved */
+        function enabledFollows(owner, enabled) {
+            var settle = function () { enabled.prop('disabled', !owner.prop('checked')); };
+            owner.on('change', settle);
+            settle();
+        }
+        enabledFollows($('#unboundupstream\\.rules_create'), $('#unboundupstream\\.rules_enabled'));
+        /* the firewall rules' mode that the form asks for, when it would use the tunnel without rules that block: log or
+           off. Null for block, and while the plugin is off or in dry run */
+        function bareMode() {
+            var on = function (field) { return $('#unboundupstream\\.' + field).prop('checked'); };
+            if (!on('enabled') || on('dry_run')) {
+                return null;
+            }
+            return !on('rules_create') ? 'off' : (on('rules_enabled') ? null : 'log');
+        }
+        /* whether the settings last read or saved use the tunnel without rules that block: the user knows, and is not
+           asked again */
+        var bareSaved = false;
         mapDataToFormUI({'frm_general': '/api/unboundupstream/settings/get'}).done(function () {
             formatTokenizersUI();
             $('.selectpicker').selectpicker('refresh');
             toggleFailClosed();
+            bareSaved = bareMode() !== null;
         });
         /* the per-member resolvers: each row is saved by its own dialog, then applied (below) */
         /* core's row delete fires settings-changed whatever the reply, so a refused delete would be applied too;
@@ -160,7 +304,7 @@
             if (ids.length === 0) {
                 return;
             }
-            stdDialogRemoveItem(question, function () {
+            stdDialogRemoveItem(asText(question), function () {
                 ajaxCall('/api/unboundupstream/settings/del_resolver/' + ids.join(','), {}, function (data, status) {
                     $('#{{ formGridResolver['table_id'] }}').bootgrid('reload');
                     if (status === 'success' && data && data.result === 'deleted') {
@@ -180,22 +324,76 @@
                     method: function (event, cell, uuid) {
                         event.stopPropagation();
                         deleteResolvers([uuid || $(event.currentTarget).data('row-id')],
-                            "{{ lang._('Remove this per-member resolver?') }}");
+                            tr("{{ lang._('Remove this per-member resolver?') }}"));
                     }
                 },
                 'delete-selected': {
                     method: function (event) {
                         event.stopPropagation();
                         deleteResolvers($('#{{ formGridResolver['table_id'] }}').bootgrid('getSelectedRows') || [],
-                            "{{ lang._('Remove the selected per-member resolvers?') }}");
+                            tr("{{ lang._('Remove the selected per-member resolvers?') }}"));
                     }
                 }
             }
         });
+        /* the question before the tunnel is used without rules of the plugin's that block: what that means, for the
+           addresses the rules are for, the Default in the form and each saved row's. apply runs on Apply, cancel on
+           Cancel, which are the only ways out */
+        function askBare(mode, apply, cancel) {
+            ajaxCall('/api/unboundupstream/settings/search_resolver', {}, function (data, status) {
+                var addresses = [];
+                if (status === 'success' && data && $.isArray(data.rows)) {
+                    var rows = $.map(data.rows, function (r) { return plain(r.address); });
+                    $.each([$.trim($('#unboundupstream\\.resolver').val())].concat(rows), function (i, address) {
+                        if (address !== '' && $.inArray(address, addresses) === -1) {
+                            addresses.push(address);
+                        }
+                    });
+                }
+                var text = mode === 'log'
+                    ? tr("{{ lang._('The plugin\'s rules only log. When a tunnel restarts, Unbound\'s queries to %s can leave by the WAN unencrypted, unless rules of your own stop them. To let the plugin\'s rules stop them, turn Enabled on.') }}")
+                    : tr("{{ lang._('The plugin writes no rules. When a tunnel restarts, Unbound\'s queries to %s can leave by the WAN unencrypted, unless rules of your own stop them. To let the plugin\'s rules stop them, turn Create and Enabled on.') }}");
+                /* a dialog that is closing still takes clicks while it fades, so only the first click counts */
+                var answer = function (run) {
+                    return function (dialog) {
+                        if (dialog.isOpened()) {
+                            dialog.close();
+                            run();
+                        }
+                    };
+                };
+                BootstrapDialog.show({
+                    type: BootstrapDialog.TYPE_WARNING,
+                    title: asText(tr("{{ lang._('The plugin\'s firewall rules do not block') }}")),
+                    message: asText(fill(text, [addresses.join(', ') || tr("{{ lang._('the resolvers') }}")])),
+                    closable: false,
+                    buttons: [
+                        {label: asText(tr("{{ lang._('Cancel') }}")), action: answer(cancel)},
+                        {label: asText(tr("{{ lang._('Apply') }}")), cssClass: 'btn-warning', action: answer(apply)}
+                    ]
+                });
+            });
+        }
+        var asking = false;
         $('#reconfigureAct').SimpleActionButton({
             onPreAction: function () {
                 var dfObj = new $.Deferred();
-                saveFormToEndpoint('/api/unboundupstream/settings/set', 'frm_general', function () { dfObj.resolve(); }, true, function () { dfObj.reject(); });
+                /* a second click while the question is on its way: the first one's answer counts for both */
+                if (asking) {
+                    return dfObj;
+                }
+                var save = function () {
+                    asking = false;
+                    var bare = bareMode() !== null;
+                    saveFormToEndpoint('/api/unboundupstream/settings/set', 'frm_general', function () { bareSaved = bare; dfObj.resolve(); }, true, function () { dfObj.reject(); });
+                };
+                var mode = bareMode();
+                if (mode === null || bareSaved) {
+                    save();
+                } else {
+                    asking = true;
+                    askBare(mode, save, function () { asking = false; dfObj.reject(); });
+                }
                 return dfObj;
             },
             onAction: function () { refreshState(); }
@@ -213,7 +411,7 @@
                 } else {
                     BootstrapDialog.show({
                         type: BootstrapDialog.TYPE_WARNING,
-                        title: "{{ lang._('Error reconfiguring service.') }}",
+                        title: asText(tr("{{ lang._('Error reconfiguring service.') }}")),
                         message: $('<div/>').text(plain(data
                             && (data.status_msg || data.status || data.errorMessage))),
                         draggable: true
@@ -243,9 +441,41 @@
         </td></tr>
     </table>
 </div>
+<div class="content-box" id="unboundupstream-rules-box" style="display: none;">
+    <div style="padding: 0 20px;">
+        <h3>{{ lang._('Firewall rules') }}</h3>
+        <div id="unboundupstream-rules-summary"></div>
+        <p class="text-muted" id="unboundupstream-rules-read"></p>
+        <div id="unboundupstream-rules-monitors"></div>
+    </div>
+    <div id="unboundupstream-rules-list" style="display: none;">
+        <p style="padding: 0 20px;"><a href="/ui/firewall/filter#interface=__any" target="_blank" rel="noopener noreferrer">{{ lang._('See them in the full list of rules') }}</a></p>
+        <div class="table-responsive">
+            <table class="table table-condensed" id="unboundupstream-rules">
+                <thead>
+                    <tr>
+                        <th>{{ lang._('Rule') }}</th>
+                        <th>{{ lang._('Interface') }}</th>
+                        <th>{{ lang._('To') }}</th>
+                        <th>{{ lang._('State') }}</th>
+                        <th>{{ lang._('ID') }}</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
+        <div style="padding: 10px 20px;">
+            <p>{{ lang._("They are in the group Automatically generated rules: after OPNsense's own rules and before all of yours.") }}</p>
+            <p>{{ lang._('Open that group, as it is closed at first. An ID opens the rule alone, without its neighbours.') }}</p>
+        </div>
+    </div>
+</div>
 <div class="content-box">
     <div class="alert alert-info" id="unboundupstream-notes" style="display: none;"></div>
-    <p id="unboundupstream-tunnel-note" style="display: none;">{{ lang._("Unbound's own settings page keeps showing its configured forwarders while the tunnel is in use") }}</p>
+    <div style="padding: 10px 20px 0;">
+        <p id="unboundupstream-tunnel-note" style="display: none;">{{ lang._("Unbound's own settings page keeps showing its configured forwarders while the tunnel is in use") }}</p>
+        <p><a href="https://legotypes.github.io/unbound-upstream/#working" target="_blank" rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>{{ lang._('How to check that it works') }}</a></p>
+    </div>
     <table class="table table-condensed" id="unboundupstream-state">
         <tbody></tbody>
     </table>
