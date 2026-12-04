@@ -59,6 +59,7 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/lib/constants.php';
+require_once __DIR__ . '/lib/rulesmode.php';
 require_once __DIR__ . '/lib/state.php';
 require_once __DIR__ . '/lib/planner.php';
 require_once __DIR__ . '/lib/snapshot.php';
@@ -215,12 +216,13 @@ function uu_evaluate(?string $stop, array $named, bool $upgrade = false): int
 }
 
 /**
- * Snapshot (with the routes of every address the loaded state holds), the rules' verification saved when this run
- * made one, plan, apply, the view's file step (uu_view_file_follow()), the counting table's upkeep and blocked-count
- * line, save, the filter reload (and cron restart) when the footprint changed, except in remove itself
- * (uu_footprint_follow()), then the notification when the run switched or changed the fail-closed view's problem
- * (a cleared one included). A stop never lists the ruleset: it plans without the contract, and the filter reload it
- * ends with changes the checksum anyway.
+ * Snapshot (with the routes of every address the loaded state holds), the rules' mode recorded in the state and its
+ * change logged (uu_rules_mode_change(); before the plan, so every state apply saves has it), the rules' verification
+ * saved when this run made one, plan, apply, the view's file step (uu_view_file_follow()), the counting table's upkeep
+ * and blocked-count line (both in block only, uu_blocked_next()), save, the filter reload (and cron restart) when the
+ * footprint changed, except in remove itself (uu_footprint_follow()), then the notification when the run switched or
+ * changed the fail-closed view's problem (a cleared one included). A stop never lists the ruleset: it plans without the
+ * contract, and the filter reload it ends with changes the checksum anyway.
  *
  * @param array{enabled: bool, dry_run: bool, group: string, default: string,
  *     rows: array<string, string>, failback_delay: int, fallback: bool,
@@ -235,6 +237,13 @@ function uu_evaluate_once(array $settings, array $named, ?string $stop, bool $up
     $before = uu_state_footprint($st);
     $viewBefore = uu_state_view_footprint($st, uu_view_file_present());
     $s = uu_snapshot($settings, $named, $stop, $stop === null, $st, true, $upgrade);
+    $stops = uu_plan_stop_reason($s) !== null;
+    $change = uu_rules_mode_change($st['rules_mode'], $settings['rules_mode'], $s['contract_input']['rules']['grace'],
+        $s['rules']['state'] === 'loaded', $stops);
+    if ($change['line'] !== null) {
+        uu_log($change['line'], LOG_NOTICE);
+    }
+    $st['rules_mode'] = $change['mode'];
     if ($s['rules']['record'] !== null) {
         try {
             uu_rules_record_save(UU_RULES_PATH, $s['rules']['record']);
@@ -255,19 +264,15 @@ function uu_evaluate_once(array $settings, array $named, ?string $stop, bool $up
         $st = uu_apply($p, $s, uu_live_io(UU_STATE_PATH));
         $st = uu_view_file_follow($p, $s, $st);
 
-        $blocked = null;
-        if (uu_plan_stop_reason($s) === null) {
-            /* the removal marker can appear while this run holds the lock: a deinstall's remove waits for it */
-            if ($table['fill'] && !is_file(UU_REMOVING_PATH)) {
-                uu_block_table_fill($want, 'uu_core_shell', 'uu_log');
-            }
-            $blocked = $table['blocked'];
-            $line = uu_blocked_line($st['blocked'], $blocked);
-            if ($line !== null) {
-                uu_log($line, LOG_NOTICE);
-            }
+        /* the removal marker can appear while this run holds the lock: a deinstall's remove waits for it */
+        if (!$stops && $table['fill'] && !is_file(UU_REMOVING_PATH)) {
+            uu_block_table_fill($want, 'uu_core_shell', 'uu_log');
         }
-        $st['blocked'] = $blocked;
+        $blocked = uu_blocked_next($settings['rules_mode'], $stops, $st['blocked'], $table['blocked']);
+        if ($blocked['line'] !== null) {
+            uu_log($blocked['line'], LOG_NOTICE);
+        }
+        $st['blocked'] = $blocked['blocked'];
         uu_state_save(UU_STATE_PATH, $st);
     } finally {
         uu_footprint_follow($before, $viewBefore, $settings['enabled'], $stop);

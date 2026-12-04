@@ -28,7 +28,8 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * The mode of the plugin's firewall rules (lib/rulesmode.php): what the two settings give, the mode used when they
- * cannot be read, the grace of a change to block, what the state records and the line a change logs.
+ * cannot be read, the grace of a change to block, what the state records, the line a change logs, and both as an
+ * evaluation and a stop take them.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
@@ -125,5 +126,47 @@ uu_register_suite('rulesmode', function (): int {
         uu_check($t, sprintf('line: %s to %s, %s', $recorded, $next, $loaded ? 'in pf' : 'not in pf yet'),
             uu_try_case(fn (): bool => uu_rules_mode_line($recorded, $next, $loaded) === $want));
     }
+
+    $changes = [
+        'block to log, in pf' => ['block', 'log', false, true, false,
+            ['mode' => 'log', 'line' => 'firewall rules: log only now, they block nothing']],
+        'block to off, not in pf yet' => ['block', 'off', false, false, false, ['mode' => 'off',
+            'line' => 'firewall rules: set to none, the old rules are in pf until the filter reloads']],
+        'log to block in the grace, not in pf yet: the mode before, and no line' => ['log', 'block', true, false, false,
+            ['mode' => 'log', 'line' => null]],
+        'log to block in the grace, in pf' => ['log', 'block', true, true, false,
+            ['mode' => 'block', 'line' => 'firewall rules: blocking now']],
+        'log to block past the grace, not in pf yet' => ['log', 'block', false, false, false,
+            ['mode' => 'block', 'line' => 'firewall rules: set to block, not in pf yet']],
+        'no change' => ['block', 'block', false, false, false, ['mode' => 'block', 'line' => null]],
+        'none recorded' => [null, 'log', false, true, false, ['mode' => 'log', 'line' => null]],
+        'a stop in the grace: the settings\' mode, and no line' => ['log', 'block', true, false, true,
+            ['mode' => 'block', 'line' => null]],
+        'a stop after a change to log: the settings\' mode, and no line' => ['block', 'log', false, false, true,
+            ['mode' => 'log', 'line' => null]],
+    ];
+    foreach ($changes as $what => [$recorded, $mode, $grace, $loaded, $stops, $want]) {
+        uu_check($t, "change: $what",
+            uu_try_case(fn (): bool => uu_rules_mode_change($recorded, $mode, $grace, $loaded, $stops) === $want));
+    }
+    uu_check($t, 'change: log to block over several evaluations: no line in the grace, one when the blocks are in pf '
+        . 'or the grace is over, none after it',
+        uu_try_case(function (): bool {
+            foreach ([[true, 'firewall rules: blocking now'],
+                      [false, 'firewall rules: set to block, not in pf yet']] as [$loads, $line]) {
+                $recorded = 'log';
+                $lines = [];
+                foreach ([[5, false], [35, false], [65, $loads], [95, $loads]] as [$wall, $loaded]) {
+                    $change = uu_rules_mode_change($recorded, 'block', uu_rules_grace($recorded, 'block', 0, $wall),
+                        $loaded, false);
+                    $recorded = $change['mode'];
+                    $lines[] = $change['line'];
+                }
+                if ($lines !== [null, null, $line, null] || $recorded !== 'block') {
+                    return false;
+                }
+            }
+            return true;
+        }));
     return uu_tally_report('rulesmode', $t);
 });

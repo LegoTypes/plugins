@@ -78,6 +78,26 @@ function uu_blocked_line(?int $previous, ?int $now): ?string
 }
 
 /**
+ * The blocked packets' count an evaluation records, and the line it logs. Only block counts. In log and off the count
+ * of before stays, also at a stop: pf may keep the table, and without the count its old packets would be logged again
+ * as new ones once the rules block again. A stop in block records none.
+ *
+ * @param string $mode a UU_RULES_* mode
+ * @param bool $stops whether the run stops whatever else it reads (uu_plan_stop_reason())
+ * @param ?int $previous the state's blocked
+ * @param ?int $counted uu_block_table_view()'s blocked
+ * @return array{blocked: ?int, line: ?string}
+ */
+function uu_blocked_next(string $mode, bool $stops, ?int $previous, ?int $counted): array
+{
+    if ($mode !== UU_RULES_BLOCK) {
+        return ['blocked' => $previous, 'line' => null];
+    }
+    return $stops ? ['blocked' => null, 'line' => null]
+        : ['blocked' => $counted, 'line' => uu_blocked_line($previous, $counted)];
+}
+
+/**
  * The flags of `route -n get`'s answer.
  *
  * @return list<string>

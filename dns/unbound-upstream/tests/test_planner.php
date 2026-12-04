@@ -770,6 +770,57 @@ uu_register_suite('planner', function (): int {
         && uu_test_reason_has($inTunnel['reasons'], 'fib sync delay unreadable')
         && uu_test_reason_has($inFallback['reasons'], 'fib sync delay unreadable'));
 
+    /* the rules not in pf as the mode asks, from the state's recorded mode and the time of the save: the plan, with
+     * the tunnel on $member, or in fallback when it is null */
+    $problem = 'no pass rule for wg-a (opt1)';
+    $rulesPlan = function (?string $recorded, string $mode, ?int $ago, ?string $member = 'wg-a')
+        use ($usable, $problem): array {
+        $s = $member === null ? uu_test_snapshot() : uu_test_in_tunnel(uu_test_snapshot(), $member);
+        $s['settings']['rules_mode'] = $mode;
+        $s['settings']['saved_at'] = $ago === null ? null : $s['wall'] - $ago;
+        $s['contract_input']['rules'] = ['state' => 'missing', 'problems' => $mode === UU_RULES_OFF ? [] : [$problem],
+            'leftovers' => $mode === UU_RULES_BLOCK ? [] : ['still in pf: a block to 10.2.0.1'], 'mode' => $mode,
+            'grace' => uu_rules_grace($recorded, $mode, $s['settings']['saved_at'], $s['wall']), 'live' => true];
+        return uu_plan($s, ['rules_mode' => $recorded] + uu_test_plan_state($member, $usable));
+    };
+    $stays = fn (array $p): bool => $p['action'] === 'none' && $p['state']['mode'] === 'tunnel'
+        && $p['state']['member'] === 'wg-a' && !$p['reassert'] && !$p['route_repair'] && $p['reasons'] === [];
+    $leaves = fn (array $p): bool => $p['action'] === 'fallback'
+        && $p['reasons'] === ['contract: firewall rules: ' . $problem];
+    uu_check($t, 'rules: going to block from log or off, saved 5 s ago and not in pf yet: the tunnel stays, no switch',
+        uu_try_case(fn (): bool => $stays($rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, 5))
+            && $stays($rulesPlan(UU_RULES_OFF, UU_RULES_BLOCK, 5))));
+    uu_check($t, 'rules: the same 60 s after the save, and with the time of the save not known: the tunnel is left, '
+        . 'the problem named',
+        uu_try_case(fn (): bool => $leaves($rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, 60))
+            && $leaves($rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, null))));
+    uu_check($t, 'rules: block recorded, or no mode recorded, and the blocks not in pf: the tunnel is left at once, '
+        . 'also just after a save, and is not entered',
+        uu_try_case(function () use ($rulesPlan, $leaves): bool {
+            foreach ([UU_RULES_BLOCK, null] as $recorded) {
+                $fallback = $rulesPlan($recorded, UU_RULES_BLOCK, 5, null);
+                if (!$leaves($rulesPlan($recorded, UU_RULES_BLOCK, 5)) || $fallback['action'] !== 'none'
+                    || $fallback['state']['mode'] !== 'fallback') {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'rules: log and off with their rules not in pf, or old ones still there: the tunnel stays, and is '
+        . 'entered from fallback, whatever was recorded',
+        uu_try_case(function () use ($rulesPlan, $stays): bool {
+            foreach ([UU_RULES_LOG, UU_RULES_OFF] as $mode) {
+                foreach ([UU_RULES_BLOCK, UU_RULES_LOG, UU_RULES_OFF, null] as $recorded) {
+                    $enters = $rulesPlan($recorded, $mode, 3600, null);
+                    if (!$stays($rulesPlan($recorded, $mode, 3600)) || $enters['action'] !== 'tunnel'
+                        || ($enters['candidates'][0] ?? null) !== 'wg-a') {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }));
+
     /* a zone read that failed never lets the plan enter tunnel mode, and in tunnel it falls back */
     $plans = null;
     try {
