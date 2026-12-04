@@ -272,7 +272,7 @@ for w in $words; do
     case "$w" in
     none) keys="" ;;
     blocking | partial | log | pending | unknown) keys="$w" ;;
-    shared-endpoint) keys="blocking+$w partial+$w log+$w" ;;
+    shared-endpoint) keys="blocking+$w partial+$w log+$w none+$w" ;;
     *) keys="none+$w" ;;
     esac
     for k in $keys; do
@@ -315,6 +315,7 @@ log|Log only
 log shared-endpoint|Log only, though another enforced tunnel blocks one of its endpoints
 pending|Not loaded yet
 unknown|Not known: pf could not be read. Open this again.
+none shared-endpoint|None of its own, though another enforced tunnel blocks one of its endpoints
 none left-to-you|None: left to you
 none option-off|None: off in Settings
 none plugin-off|None: the plugin is disabled

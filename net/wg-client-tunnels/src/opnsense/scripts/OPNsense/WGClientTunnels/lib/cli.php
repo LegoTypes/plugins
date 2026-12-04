@@ -78,9 +78,11 @@ const WGCT_CLI_ARGUMENTS = [
 /* the word a notice's line starts with, by its level */
 const WGCT_CLI_NOTICE_WORDS = ['block' => 'BLOCKED', 'warn' => 'WARNING', 'info' => 'NOTE'];
 
-/* what a rule row says of its state and of the reason beside it (wgct_rule_rows()) */
+/* what a rule row says of its state and of the reason beside it (wgct_rule_rows()); "state reason" where the two are one
+ * statement */
 const WGCT_CLI_RULE_STATES = ['blocking' => 'blocking', 'partial' => 'blocking, but not for every peer', 'log' => 'log only',
-    'pending' => 'not loaded yet', 'unknown' => 'not known: pf could not be read, show the rules again', 'none' => 'no rule'];
+    'pending' => 'not loaded yet', 'unknown' => 'not known: pf could not be read, show the rules again', 'none' => 'no rule',
+    'none shared-endpoint' => 'no rule of its own, though another tunnel blocks one of its endpoints'];
 const WGCT_CLI_RULE_REASONS = [
     'shared-endpoint' => 'another tunnel with the same endpoint blocks', 'plugin-off' => 'the plugin is disabled', 'option-off' => 'off in Settings',
     'left-to-you' => 'left to you', 'tunnel-off' => 'the tunnel is disabled', 'unbound' => 'not bound to a WAN, use rebind',
@@ -381,10 +383,11 @@ function wgct_cli_uuid(string $value): string {
  *        one of wgct_rule_rows()
  */
 function wgct_cli_rule_line(array $row): string {
-    $line = WGCT_RULE_LABELS[$row['type']] . ': ' . wgct_rule_boxes_text($row) . '; ' . WGCT_CLI_RULE_STATES[$row['state']];
+    $both = WGCT_CLI_RULE_STATES["{$row['state']} {$row['reason']}"] ?? null;
+    $line = WGCT_RULE_LABELS[$row['type']] . ': ' . wgct_rule_boxes_text($row) . '; ' . ($both ?? WGCT_CLI_RULE_STATES[$row['state']]);
     /* a reason says why there should be no rule, which tells nothing of what pf holds while it could not be read */
     $unread = $row['state'] === 'unknown';
-    if ($row['reason'] !== '' && !$unread) {
+    if ($both === null && $row['reason'] !== '' && !$unread) {
         $line .= ': ' . WGCT_CLI_RULE_REASONS[$row['reason']];
     }
     if ($row['held_by'] !== []) {
@@ -845,6 +848,13 @@ function wgct_cli_own_selftest(): int {
         $emit(['ok' => true, 'rules' => [$row(['create' => false, 'mode' => 'none', 'state' => 'none', 'reason' => 'left-to-you'])]], true)
             === "  WAN pins: Create off, Enabled on; no rule: left to you\n"
         && $emit(['ok' => true, 'rules' => [$row(['state' => 'pending'])]], true) === "  WAN pins: Create on, Enabled on; not loaded yet\n");
+    $theirs = [['id' => $id, 'loaded' => true, 'shared' => true, 'everywhere' => false]];
+    $sharedOff = fn (string $state): array => $row(['create' => false, 'mode' => 'none', 'state' => $state, 'reason' => 'shared-endpoint', 'ids' => $theirs]);
+    wgct_check($t, 'cli: a rule type without a rule of its own says what another tunnel\'s rule blocks, and names that rule',
+        $emit(['ok' => true, 'rules' => [$sharedOff('blocking')]], true)
+            === "  WAN pins: Create off, Enabled on; blocking: another tunnel with the same endpoint blocks; rule {$id}\n"
+        && $emit(['ok' => true, 'rules' => [$sharedOff('none')]], true)
+            === "  WAN pins: Create off, Enabled on; no rule of its own, though another tunnel blocks one of its endpoints; rule {$id}\n");
     $unread = ['state' => 'unknown', 'ids' => [['id' => $id, 'loaded' => false, 'shared' => true, 'everywhere' => false]]];
     wgct_check($t, 'cli: with pf not read a rule type says that, and neither that its rule is not loaded nor why it should have none',
         $emit(['ok' => true, 'rules' => [$row($unread)]], true)
@@ -862,6 +872,10 @@ function wgct_cli_own_selftest(): int {
     $saved = ['ok' => true, 'saved' => true, 'changes' => ['a change']];
     wgct_check($t, 'cli: a save without an error and without a rule that waits ends with APPLIED, with or without rows',
         str_ends_with($emit($saved), "\nAPPLIED\n") && str_ends_with($emit(['rules' => $shown] + $saved), "\nAPPLIED\n"));
+    /* Create turned off while another tunnel's rule blocks the same endpoint: the save has done all it can */
+    wgct_check($t, 'cli: Create off while another tunnel blocks the endpoint is a complete save: APPLIED, and nothing says that pf waits',
+        array_filter(['blocking', 'none'], fn (string $state): bool => wgct_rules_unloaded([$sharedOff($state)], ['wan_pins'], ['block drop all'], true) !== null
+            || !str_ends_with($emit(['rules' => [$sharedOff($state)]] + $saved), "\nAPPLIED\n")) === []);
     $waits = [$row(), $row(['type' => 'inner_source', 'state' => 'pending'])];
     $unfinished = [['errors' => ['apply' => 'saved, but pf does not hold the new rules yet'], 'rules' => $waits], ['errors' => ['apply' => 'a step failed']],
         ['errors' => ['pending' => 'the record could not be cleared']], ['rules' => $waits], ['rules' => [$row(), $row($unread)]]];
