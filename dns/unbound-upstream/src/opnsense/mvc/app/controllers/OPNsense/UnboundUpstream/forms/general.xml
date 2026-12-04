@@ -9,7 +9,7 @@
         <id>unboundupstream.dry_run</id>
         <label>Dry run</label>
         <type>checkbox</type>
-        <help>Decide and log only: Unbound's forwarders and the resolvers' routes are left alone. The block and pass rules are still loaded. A fail-closed view file left by a real run is deleted only once dry run is off.</help>
+        <help>Decide and log only: Unbound's forwarders and the resolvers' routes are left alone. The firewall rules have their own switches below. A fail-closed view file left by a real run is deleted only once dry run is off.</help>
     </field>
     <field>
         <id>unboundupstream.gateway_group</id>
@@ -48,6 +48,22 @@
         <style>tokenize</style>
         <allownew>true</allownew>
         <help>Source networks routed to the firewall whose clients use it for DNS, such as a Tailscale tailnet (100.64.0.0/10 and fd7a:115c:a1e0::/48). They get REFUSED for internet names while no member is usable; local names still resolve. A tailnet only fails closed if the firewall is its only global nameserver.</help>
+    </field>
+    <field>
+        <type>header</type>
+        <label>Firewall rules</label>
+    </field>
+    <field>
+        <id>unboundupstream.rules_create</id>
+        <label>Create firewall rules</label>
+        <type>checkbox</type>
+        <help>The plugin writes its own rules: DNS to each resolver may leave only through its tunnel, and nothing else may reach that address. Off: the plugin writes none, and they are left to you. They load while the plugin is enabled, in dry run too.</help>
+    </field>
+    <field>
+        <id>unboundupstream.rules_enabled</id>
+        <label>Enabled: firewall rules</label>
+        <type>checkbox</type>
+        <help>On: the rules block. Off: log only. The rules are in the same place and log what they would block, and the tunnel is used all the same. Look at them under Firewall rules below before you turn this on.</help>
     </field>
     <field>
         <id>unboundupstream.notify</id>

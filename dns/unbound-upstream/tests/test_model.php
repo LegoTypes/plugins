@@ -30,8 +30,9 @@ declare(strict_types=1);
  * The settings model: defaults and Save-time validation. Needs the OPNsense model
  * classes, so it runs only on the test VM (vm_selftest.sh) and reports a skip anywhere else.
  *
- * The suite does not write config.xml. Some cases change Unbound's settings in the configuration object in memory
- * and put them back (uu_test_model_with_unbound()), with the file's md5 as the guard.
+ * The suite does not write config.xml. Some cases change Unbound's settings, or the plugin's own section, in the
+ * configuration object in memory and put them back (uu_test_model_with_unbound(), uu_test_model_with_section()), with
+ * the file's md5 as the guard.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
@@ -137,6 +138,104 @@ function uu_test_model_with_unbound(callable $change, callable $body): bool
         }
     }
     return $ok && !$written;
+}
+
+/**
+ * $body's verdict with the plugin's own section of the configuration replaced by $section, or taken out (null), in the
+ * configuration object only (never saved). The section that was there is put back where it was, whatever happens.
+ * config.xml's md5 across the whole is the guard, as in uu_test_model_with_unbound().
+ *
+ * @param ?string $section the section's XML
+ * @param callable(): bool $body
+ */
+function uu_test_model_with_section(?string $section, callable $body): bool
+{
+    $config = '/conf/config.xml';
+    $before = md5_file($config);
+    $parent = dom_import_simplexml(\OPNsense\Core\Config::getInstance()->object()->OPNsense);
+    $find = function () use ($parent): ?\DOMNode {
+        foreach ($parent->childNodes as $node) {
+            if ($node->nodeName === 'UnboundUpstream') {
+                return $node;
+            }
+        }
+        return null;
+    };
+    $own = $find();
+    $next = $own?->nextSibling;
+    $ok = false;
+    try {
+        if ($own !== null) {
+            $parent->removeChild($own);
+        }
+        if ($section !== null) {
+            $new = $parent->ownerDocument->createDocumentFragment();
+            $new->appendXML($section);
+            $parent->insertBefore($new, $next);
+        }
+        $ok = (bool)$body();
+    } finally {
+        $left = $find();
+        if ($left !== null) {
+            $parent->removeChild($left);
+        }
+        if ($own !== null) {
+            $parent->insertBefore($own, $next);
+        }
+        $written = md5_file($config) !== $before;
+        if ($written) {
+            printf("  config.xml was written while the plugin's section was changed in memory: restore the VM to the "
+                . "'unbound-upstream base' checkpoint before anything else runs\n");
+        }
+    }
+    return $ok && !$written;
+}
+
+/**
+ * The plugin's section as 1.8 stored it: model version 1.0.0, without the firewall rules' two fields.
+ */
+function uu_test_model_section(string $enabled, string $dryRun, string $group): string
+{
+    return '<UnboundUpstream version="1.0.0" persisted_at="1792400000.00"><enabled>' . $enabled . '</enabled><dry_run>'
+        . $dryRun . '</dry_run><gateway_group>' . $group . '</gateway_group><resolver>10.2.0.1</resolver><resolvers/>'
+        . '<failback_delay>180</failback_delay><fallback>1</fallback><fail_closed/><fail_closed_networks/>'
+        . '<notify>0</notify><notify_url/></UnboundUpstream>';
+}
+
+/**
+ * What core's migration run makes of the plugin's section: runMigrations()' answer, the version and the two fields a
+ * new model then reads, whether every other setting reads as before, and whether the section's XML is untouched.
+ *
+ * @param ?string $section the section's XML, null for none
+ * @return ?array{done: bool, version: string, create: string, enabled: string, others_same: bool, untouched: bool}
+ *         null when the configuration was written or a step threw
+ */
+function uu_test_model_migrated(?string $section): ?array
+{
+    $got = null;
+    /* the resolvers' rows are left out: a model without one makes an empty row with an id of its own */
+    $others = function (\OPNsense\UnboundUpstream\UnboundUpstream $m): array {
+        $values = [];
+        foreach ($m->getFlatNodes() as $ref => $node) {
+            if (!str_starts_with($ref, 'resolvers.') && !in_array($ref, ['rules_create', 'rules_enabled'], true)) {
+                $values[$ref] = $node->getValue();
+            }
+        }
+        return $values;
+    };
+    $xml = fn (): string => (string)\OPNsense\Core\Config::getInstance()->object()->OPNsense->asXML();
+    $kept = uu_test_model_with_section($section, function () use (&$got, $others, $xml): bool {
+        $m = new \OPNsense\UnboundUpstream\UnboundUpstream();
+        $values = $others($m);
+        $text = $xml();
+        $done = $m->runMigrations();
+        $new = new \OPNsense\UnboundUpstream\UnboundUpstream();
+        $got = ['done' => $done, 'version' => $new->getVersion(), 'create' => $new->rules_create->getValue(),
+                'enabled' => $new->rules_enabled->getValue(), 'others_same' => $others($new) === $values,
+                'untouched' => $xml() === $text];
+        return true;
+    });
+    return $kept ? $got : null;
 }
 
 /**
@@ -496,6 +595,51 @@ uu_register_suite('model', function (): int {
             }
         })
     );
+
+    uu_check($t, 'model: rules_create and rules_enabled default to 1',
+        uu_try_case(fn (): bool => uu_test_model_with_section(null, function (): bool {
+            $m = new \OPNsense\UnboundUpstream\UnboundUpstream();
+            return $m->rules_create->isEqual('1') && $m->rules_enabled->isEqual('1');
+        })));
+    /* the migration to 1.1.0: each case its section, and the Enabled a new model reads after it */
+    $configured = (string)\OPNsense\Core\Config::getInstance()->object()->asXML();
+    $migrates = function (?string $section, string $enabled): bool {
+        $got = uu_test_model_migrated($section);
+        $ok = $got === ['done' => true, 'version' => '1.1.0', 'create' => '1', 'enabled' => $enabled,
+                        'others_same' => true, 'untouched' => false];
+        if (!$ok) {
+            printf("  %s\n", json_encode($got));
+        }
+        return $ok;
+    };
+    uu_check($t, 'migration 1.1.0: no section at all (a new install): Enabled off',
+        uu_try_case(fn (): bool => $migrates(null, '0')));
+    uu_check($t, 'migration 1.1.0: a 1.0.0 section with an empty group (never set up): Enabled off',
+        uu_try_case(fn (): bool => $migrates(uu_test_model_section('0', '1', ''), '0')));
+    $group = uu_test_model_group_uuid('proton_test_grp');
+    foreach (['a group set and enabled' => ['1', '0'], 'a group set and disabled' => ['0', '0'],
+              'a group set and dry run on' => ['1', '1']] as $what => [$on, $dry]) {
+        if ($group === '') {
+            printf("  no proton_test_grp on this box: not run\n");
+            uu_check($t, "migration 1.1.0: $what: skipped, no gateway group here", true);
+            continue;
+        }
+        uu_check($t, "migration 1.1.0: $what: Enabled stays on",
+            uu_try_case(fn (): bool => $migrates(uu_test_model_section($on, $dry, $group), '1')));
+    }
+    uu_check($t, 'migration 1.1.0: a section whose validation fails (enabled with an empty group): not migrated, '
+        . 'nothing saved, both fields read 1',
+        uu_try_case(function (): bool {
+            $got = uu_test_model_migrated(uu_test_model_section('1', '0', ''));
+            $ok = $got === ['done' => false, 'version' => '1.0.0', 'create' => '1', 'enabled' => '1',
+                            'others_same' => true, 'untouched' => true];
+            if (!$ok) {
+                printf("  %s\n", json_encode($got));
+            }
+            return $ok;
+        }));
+    uu_check($t, 'migration 1.1.0: the cases left the configuration as it was',
+        (string)\OPNsense\Core\Config::getInstance()->object()->asXML() === $configured);
 
     $bad = ['59', '3601'];
     $refused = array_map(fn (string $v): bool => in_array('failback_delay', uu_test_model_refused(['failback_delay' => $v]), true), $bad);

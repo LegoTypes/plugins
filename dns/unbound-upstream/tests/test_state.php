@@ -58,13 +58,14 @@ uu_register_suite('state', function (): int {
     $path = $dir . '/run/state.json';
 
     $new = uu_state_new();
-    uu_check($t, 'new state: version 7, fallback, no member, no timers, no failures, not silent, no switch',
-        UU_STATE_VERSION === 7 && $new['version'] === UU_STATE_VERSION && $new['mode'] === 'fallback'
+    uu_check($t, 'new state: version 8, fallback, no member, no timers, no failures, not silent, no switch',
+        UU_STATE_VERSION === 8 && $new['version'] === UU_STATE_VERSION && $new['mode'] === 'fallback'
         && $new['member'] === null && $new['timers'] === [] && $new['control_failures'] === 0
         && $new['control_silent_since'] === null && $new['last_switch'] === null);
-    uu_check($t, 'new state: no checks yet, no TLS flag applied, no blocked count, no address recorded',
+    uu_check($t, 'new state: no checks yet, no TLS flag applied, no blocked count, no address, no rules mode recorded',
         $new['checks'] === ['direct' => null, 'unbound' => null] && $new['tls_applied'] === null
-        && $new['blocked'] === null && $new['addresses'] === [] && count($new) === 12);
+        && $new['blocked'] === null && $new['addresses'] === [] && count($new) === 13
+        && array_key_exists('rules_mode', $new) && $new['rules_mode'] === null);
 
     uu_check($t, 'missing file loads as a new state', uu_state_load($path) === $new);
 
@@ -212,7 +213,8 @@ uu_register_suite('state', function (): int {
         && uu_state_from_doc(['version' => UU_STATE_VERSION]) === null);
 
     $v11 = json_decode((string)json_encode($s), true);
-    unset($v11['addresses'], $v11['view'], $v11['timers']['wg-a']['last_down'], $v11['timers']['wg-a']['resolver']);
+    unset($v11['addresses'], $v11['view'], $v11['rules_mode'], $v11['timers']['wg-a']['last_down'],
+        $v11['timers']['wg-a']['resolver']);
     $v11['version'] = 5;
     $v11['route_installed'] = null;
     $v11['resolver'] = null;
@@ -373,7 +375,7 @@ uu_register_suite('state', function (): int {
                 'resolver_failed_until' => null, 'probe_failures' => 0, 'last_down' => null, 'resolver' => 5]];
             return $d;
         },
-        'eleven keys plus one' => function (array $d): array {
+        'one key too many' => function (array $d): array {
             $d['resolver'] = '2001:db8:a::53';
             return $d;
         },
@@ -409,7 +411,7 @@ uu_register_suite('state', function (): int {
     ];
     $converted = uu_state_from_doc($v5);
     uu_check($t, 'state v6 (s4): a version 5 tunnel-mode file converts to one forwarded entry with its route kept',
-        $converted !== null && $converted['version'] === 7 && $converted['mode'] === 'tunnel'
+        $converted !== null && $converted['version'] === 8 && $converted['mode'] === 'tunnel'
         && $converted['member'] === 'wg-a' && $converted['control_failures'] === 2
         && $converted['addresses'] === ['10.2.0.1' => ['route' => $v5['route_installed'], 'forwarded' => true,
                                                         'released_at' => null]]
@@ -485,21 +487,22 @@ uu_register_suite('state', function (): int {
             return uu_state_load($path) === $v6Round;
         }));
 
-    uu_check($t, 'state: a version 6 file converts with the view none',
+    uu_check($t, 'state: a version 6 file converts with the view none and no rules mode',
         uu_try_case(function () use ($s, $new): bool {
             $v6 = json_decode((string)json_encode($s), true);
             if (!is_array($v6)) {
                 return false;
             }
-            unset($v6['view']);
+            unset($v6['view'], $v6['rules_mode']);
             $v6['version'] = 6;
             $converted = uu_state_from_doc($v6);
             $extra = $v6;
             $extra['view'] = $new['view'];
             $short = $v6;
             unset($short['blocked']);
-            return $converted === $s && $s['view'] === ['refuse' => 'none', 'scope' => 'none', 'nets' => [],
-                'problem' => null, 'restarted' => null, 'unwritable' => 0] && uu_state_from_doc($extra) === null
+            return $converted === $s && $s['rules_mode'] === null
+                && $s['view'] === ['refuse' => 'none', 'scope' => 'none', 'nets' => [], 'problem' => null,
+                    'restarted' => null, 'unwritable' => 0] && uu_state_from_doc($extra) === null
                 && uu_state_from_doc($short) === null;
         }));
     uu_check($t, 'state: a view record of another shape is refused',
@@ -551,13 +554,59 @@ uu_register_suite('state', function (): int {
     uu_check($t, 'state: a file on disk is a footprint',
         uu_try_case(fn (): bool => uu_state_view_footprint(uu_state_new(), true)
             && uu_state_footprint(uu_state_new()) === []));
-    uu_check($t, 'state: a version 5 file converts through 6 to 7',
+    uu_check($t, 'state: a version 5 file converts to version 8 with the view none and no rules mode',
         uu_try_case(function () use ($v5): bool {
             $st = uu_state_from_doc($v5);
-            return $st !== null && $st['version'] === 7
+            return $st !== null && $st['version'] === 8 && array_key_exists('rules_mode', $st)
+                && $st['rules_mode'] === null
                 && $st['view'] === ['refuse' => 'none', 'scope' => 'none', 'nets' => [], 'problem' => null,
                     'restarted' => null, 'unwritable' => 0];
         }));
+
+    // State version 8: the mode of the plugin's firewall rules.
+    $viewed = $s;
+    $viewed['view'] = ['refuse' => 'armed', 'scope' => 'selected', 'nets' => ['192.0.2.0/24'], 'problem' => 'x',
+        'restarted' => hash('sha256', ''), 'unwritable' => 2];
+    foreach ([UU_RULES_BLOCK, UU_RULES_LOG, UU_RULES_OFF, null] as $mode) {
+        uu_check($t, 'state v8: the rules mode ' . ($mode ?? 'null') . ' survives save and read',
+            uu_try_case(function () use ($viewed, $mode, $path): bool {
+                $st = ['rules_mode' => $mode] + $viewed;
+                uu_state_save($path, $st);
+                return uu_state_load($path) === array_replace($viewed, ['rules_mode' => $mode])
+                    && uu_state_read($path)['problem'] === null;
+            }));
+    }
+    $refused = [
+        'an unknown rules mode' => fn (array $d): array => ['rules_mode' => 'sideways'] + $d,
+        'an empty rules mode' => fn (array $d): array => ['rules_mode' => ''] + $d,
+        'a rules mode that is no string' => fn (array $d): array => ['rules_mode' => true] + $d,
+        'no rules_mode' => fn (array $d): array => array_diff_key($d, ['rules_mode' => null]),
+        'another key in place of rules_mode' => fn (array $d): array => array_diff_key($d, ['rules_mode' => null])
+            + ['rules' => 'log'],
+        'a key beside rules_mode' => fn (array $d): array => $d + ['rules' => 'log'],
+    ];
+    foreach ($refused as $what => $break) {
+        uu_check($t, "state v8: a version 8 file with $what is not this version's shape",
+            uu_try_case(function () use ($viewed, $break, $path, $new): bool {
+                file_put_contents($path, json_encode($break($viewed)));
+                return uu_state_read($path) === ['state' => $new, 'problem' => 'not this version\'s shape'];
+            }));
+    }
+    $v7 = array_diff_key($viewed, ['rules_mode' => null]);
+    $v7['version'] = 7;
+    uu_check($t, 'state v8: a version 7 file converts with no rules mode, its view and everything else as they were',
+        uu_try_case(function () use ($v7, $viewed, $path): bool {
+            file_put_contents($path, json_encode($v7));
+            return count($v7) === 12 && uu_state_read($path) === ['state' => $viewed, 'problem' => null]
+                && $viewed['rules_mode'] === null;
+        }));
+    uu_check($t, 'state v8: a version 7 file that is not exactly its shape is not converted: a rules_mode, no view, a '
+        . 'missing field',
+        uu_try_case(fn (): bool => uu_state_from_doc($v7) !== null
+            && uu_state_from_doc($v7 + ['rules_mode' => 'log']) === null
+            && uu_state_from_doc($v7 + ['rules_mode' => null]) === null
+            && uu_state_from_doc(array_diff_key($v7, ['view' => null])) === null
+            && uu_state_from_doc(array_diff_key($v7, ['blocked' => null])) === null));
 
     // The footprint: the map's keys, and what an evaluation that changed it runs.
     $recorded = uu_state_new();

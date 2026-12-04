@@ -1,0 +1,121 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Copyright (C) 2026 cayossarian
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright notice,
+ *    this list of conditions and the following disclaimer.
+ *
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
+ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+ * AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
+ * OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ * The mode of the plugin's firewall rules (lib/rulesmode.php): what the two settings give, the mode used when they
+ * cannot be read, the grace of a change to block, what the state records and the line a change logs.
+ */
+
+require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
+require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/rulesmode.php';
+require_once __DIR__ . '/scratch.php';
+
+uu_register_suite('rulesmode', function (): int {
+    $t = ['fail' => 0, 'total' => 0];
+    uu_check($t, 'constants: the modes are block, log and off, the grace is 60 s',
+        uu_try_case(fn (): bool => UU_RULES_BLOCK === 'block' && UU_RULES_LOG === 'log' && UU_RULES_OFF === 'off'
+            && UU_RULES_GRACE_SECONDS === 60));
+
+    foreach ([[true, true, 'block'], [true, false, 'log'], [false, true, 'off'], [false, false, 'off']]
+             as [$create, $enabled, $mode]) {
+        uu_check($t, sprintf('mode: Create %s, Enabled %s is %s', $create ? 'on' : 'off', $enabled ? 'on' : 'off',
+            $mode),
+            uu_try_case(fn (): bool => uu_rules_mode($create, $enabled) === $mode));
+    }
+
+    foreach ([[null, 'block'], ['log', 'log'], ['off', 'off'], ['block', 'block']] as [$recorded, $mode]) {
+        uu_check($t, sprintf('fallback: settings unreadable, recorded %s: %s', $recorded ?? 'none', $mode),
+            uu_try_case(fn (): bool => uu_rules_mode_fallback($recorded) === $mode));
+    }
+
+    $graces = [
+        'log to block, saved this second' => ['log', 'block', 1000, 1000, true],
+        'off to block, saved 59 s ago' => ['off', 'block', 1000, 1059, true],
+        'log to block, saved 60 s ago' => ['log', 'block', 1000, 1060, false],
+        'log to block, saved in the future' => ['log', 'block', 1001, 1000, false],
+        'log to block, the time of the save not known' => ['log', 'block', null, 1000, false],
+        'no mode recorded, block' => [null, 'block', 1000, 1000, false],
+        'block already recorded' => ['block', 'block', 1000, 1000, false],
+        'block to log' => ['block', 'log', 1000, 1000, false],
+        'block to off' => ['block', 'off', 1000, 1000, false],
+        'off to log' => ['off', 'log', 1000, 1000, false],
+        'log to off' => ['log', 'off', 1000, 1000, false],
+    ];
+    foreach ($graces as $what => [$recorded, $mode, $savedAt, $wall, $want]) {
+        uu_check($t, sprintf('grace: %s: %s', $what, $want ? 'yes' : 'no'),
+            uu_try_case(fn (): bool => uu_rules_grace($recorded, $mode, $savedAt, $wall) === $want));
+    }
+
+    $records = [
+        'in the grace, not loaded: the mode before' => ['log', 'block', true, false, 'log'],
+        'in the grace, loaded: the new mode' => ['log', 'block', true, true, 'block'],
+        'past the grace, not loaded: the new mode' => ['log', 'block', false, false, 'block'],
+        'to log, not loaded: the new mode' => ['block', 'log', false, false, 'log'],
+        'none recorded: the mode' => [null, 'block', false, false, 'block'],
+    ];
+    foreach ($records as $what => [$recorded, $mode, $grace, $loaded, $want]) {
+        uu_check($t, "recorded: $what",
+            uu_try_case(fn (): bool => uu_rules_mode_recorded($recorded, $mode, $grace, $loaded) === $want));
+    }
+
+    uu_check($t, 'line: none when no mode was recorded, loaded or not',
+        uu_try_case(function (): bool {
+            $lines = [];
+            foreach (['block', 'log', 'off'] as $next) {
+                array_push($lines, uu_rules_mode_line(null, $next, true), uu_rules_mode_line(null, $next, false));
+            }
+            return $lines === array_fill(0, 6, null);
+        }));
+    uu_check($t, 'line: none when the mode is the recorded one, loaded or not',
+        uu_try_case(function (): bool {
+            $lines = [];
+            foreach (['block', 'log', 'off'] as $next) {
+                array_push($lines, uu_rules_mode_line($next, $next, true), uu_rules_mode_line($next, $next, false));
+            }
+            return $lines === array_fill(0, 6, null);
+        }));
+    $lines = [
+        ['block', 'log', true, 'firewall rules: log only now, they block nothing'],
+        ['off', 'log', true, 'firewall rules: log only now, they block nothing'],
+        ['block', 'off', true, 'firewall rules: none written any more, they are left to you'],
+        ['log', 'off', true, 'firewall rules: none written any more, they are left to you'],
+        ['log', 'block', true, 'firewall rules: blocking now'],
+        ['off', 'block', true, 'firewall rules: blocking now'],
+        ['block', 'log', false, 'firewall rules: set to log only, the old rules are in pf until the filter reloads'],
+        ['off', 'log', false, 'firewall rules: set to log only, the old rules are in pf until the filter reloads'],
+        ['block', 'off', false, 'firewall rules: set to none, the old rules are in pf until the filter reloads'],
+        ['log', 'off', false, 'firewall rules: set to none, the old rules are in pf until the filter reloads'],
+        ['log', 'block', false, 'firewall rules: set to block, not in pf yet'],
+        ['off', 'block', false, 'firewall rules: set to block, not in pf yet'],
+    ];
+    foreach ($lines as [$recorded, $next, $loaded, $want]) {
+        uu_check($t, sprintf('line: %s to %s, %s', $recorded, $next, $loaded ? 'in pf' : 'not in pf yet'),
+            uu_try_case(fn (): bool => uu_rules_mode_line($recorded, $next, $loaded) === $want));
+    }
+    return uu_tally_report('rulesmode', $t);
+});

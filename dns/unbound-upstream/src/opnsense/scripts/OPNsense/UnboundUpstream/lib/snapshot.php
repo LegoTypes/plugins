@@ -41,6 +41,7 @@ require_once __DIR__ . '/zone.php';
 require_once __DIR__ . '/log.php';
 require_once __DIR__ . '/pfobserve.php';
 require_once __DIR__ . '/state.php';
+require_once __DIR__ . '/rulesmode.php';
 require_once __DIR__ . '/planner.php';
 require_once __DIR__ . '/views.php';
 require_once __DIR__ . '/control.php';
@@ -409,7 +410,8 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  * @param array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
  *         rows: array<string, string>, failback_delay: int, fallback: bool,
- *         fail_closed: list<string>, fail_closed_networks: list<string>},
+ *         fail_closed: list<string>, fail_closed_networks: list<string>,
+ *         rules_mode: string, saved_at: ?int},
  *     trigger: string, tiers: list<list<string>>, family: string,
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
@@ -444,7 +446,8 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  * @return array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
  *         rows: array<string, string>, failback_delay: int, fallback: bool,
- *         fail_closed: list<string>, fail_closed_networks: list<string>},
+ *         fail_closed: list<string>, fail_closed_networks: list<string>,
+ *         rules_mode: string, saved_at: ?int},
  *     trigger: string, tiers: list<list<string>>, family: string,
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
@@ -574,11 +577,13 @@ function uu_settings_clean(array $raw): array
  * UUID points at, '' when the group is gone or none is chosen. default is the Default resolver, rows the per-member
  * rows by gateway UUID. $warn logs each
  * substitution at LOG_WARNING: the evaluations pass it, status (polled every 30 s, so it would repeat the line) and
- * record do not.
+ * record do not. rules_mode is the firewall rules' mode (uu_rules_mode()), whatever enabled and the group say; saved_at
+ * is when the settings were last saved, in whole wall-clock seconds, null when the configuration does not say.
  *
  * @return array{enabled: bool, dry_run: bool, group: string, default: string,
  *     rows: array<string, string>, failback_delay: int, fallback: bool,
- *     fail_closed: list<string>, fail_closed_networks: list<string>}
+ *     fail_closed: list<string>, fail_closed_networks: list<string>,
+ *     rules_mode: string, saved_at: ?int}
  */
 function uu_settings(bool $warn = false): array
 {
@@ -609,6 +614,7 @@ function uu_settings(bool $warn = false): array
             $group = $item->name->getValue();
         }
     }
+    $savedAt = (int)\OPNsense\UnboundUpstream\UnboundUpstream::persistedAt();
     return [
         'enabled' => $mdl->enabled->isEqual('1'),
         'dry_run' => $mdl->dry_run->isEqual('1'),
@@ -619,6 +625,8 @@ function uu_settings(bool $warn = false): array
         'fallback' => $clean['settings']['fallback'],
         'fail_closed' => $clean['settings']['fail_closed'],
         'fail_closed_networks' => $clean['settings']['fail_closed_networks'],
+        'rules_mode' => uu_rules_mode($mdl->rules_create->isEqual('1'), $mdl->rules_enabled->isEqual('1')),
+        'saved_at' => $savedAt === 0 ? null : $savedAt,
     ];
 }
 
@@ -896,7 +904,8 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  * @param array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
  *         rows: array<string, string>, failback_delay: int, fallback: bool,
- *         fail_closed: list<string>, fail_closed_networks: list<string>},
+ *         fail_closed: list<string>, fail_closed_networks: list<string>,
+ *         rules_mode: string, saved_at: ?int},
  *     trigger: string, tiers: list<list<string>>, family: string,
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
@@ -930,7 +939,8 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  * @return array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
  *         rows: array<string, string>, failback_delay: int, fallback: bool,
- *         fail_closed: list<string>, fail_closed_networks: list<string>},
+ *         fail_closed: list<string>, fail_closed_networks: list<string>,
+ *         rules_mode: string, saved_at: ?int},
  *     trigger: string, tiers: list<list<string>>, family: string,
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
@@ -993,9 +1003,11 @@ function uu_wait_control(array $s, string $mode, ?callable $liveRoot = null, ?ca
  * recording has no route_flags, which reads as no flags read (only the status shows them), placed right after routes
  * so the top-level order is this version's; one made before 1.5 has no view and no upgrade, which read as no view
  * command run and no upgrade, last; one made before 1.6 has no contract_input.core_paths, which reads as no path
- * changed, since that version did not check. A recording made before 1.4 (a route and no routes) is refused: it has
- * one resolver's route and none of the per-member fields, and a recording is a diagnostic of one box at one time, so
- * it is recorded again rather than converted. Anything else is as recorded; replay checks the top-level shape.
+ * changed, since that version did not check; one made before 1.9 has no settings.rules_mode and no settings.saved_at,
+ * which read as block, since that version's rules always blocked, and as not known. A recording made before 1.4 (a
+ * route and no routes) is refused: it has one resolver's route and none of the per-member fields, and a recording is a
+ * diagnostic of one box at one time, so it is recorded again rather than converted. Anything else is as recorded;
+ * replay checks the top-level shape.
  *
  * @param array<string, mixed> $snapshot
  * @param string $path the recording's file, which the refusal names
@@ -1024,6 +1036,9 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
             'zones' => null, 'data' => null, 'loaded' => 'skipped', 'view_zones' => [], 'view_data' => [],
             'file' => null, 'copy' => null, 'file_present' => false]];
     }
+    if (is_array($snapshot['settings'] ?? null)) {
+        $snapshot['settings'] += ['rules_mode' => UU_RULES_BLOCK, 'saved_at' => null];
+    }
     return $snapshot;
 }
 
@@ -1032,7 +1047,8 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  *
  * @param array{enabled: bool, dry_run: bool, group: string, default: string,
  *     rows: array<string, string>, failback_delay: int, fallback: bool,
- *     fail_closed: list<string>, fail_closed_networks: list<string>} $settings uu_settings()
+ *     fail_closed: list<string>, fail_closed_networks: list<string>,
+ *     rules_mode: string, saved_at: ?int} $settings uu_settings()
  * @param list<string> $named the gateways the monitor hook passed
  * @param ?string $stop why this run stops whatever the settings say (a UU_STOP_* cause), or null
  * @param bool $listRules whether the ruleset may be listed when no verification of the live checksum is saved, or
@@ -1046,7 +1062,8 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  * @return array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
  *         rows: array<string, string>, failback_delay: int, fallback: bool,
- *         fail_closed: list<string>, fail_closed_networks: list<string>},
+ *         fail_closed: list<string>, fail_closed_networks: list<string>,
+ *         rules_mode: string, saved_at: ?int},
  *     trigger: string, tiers: list<list<string>>, family: string,
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,

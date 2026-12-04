@@ -96,7 +96,8 @@ function uu_test_snapshot(): array
         'wall' => 1792400000,
         'settings' => ['enabled' => true, 'dry_run' => false, 'group' => 'grp_test',
                        'default' => '10.2.0.1', 'rows' => [], 'failback_delay' => 120,
-                       'fail_closed' => [], 'fail_closed_networks' => []],
+                       'fail_closed' => [], 'fail_closed_networks' => [], 'rules_mode' => 'block',
+                       'saved_at' => null],
         'trigger' => 'downloss',
         'tiers' => [['wg-a'], ['wg-b']],
         'family' => 'inet',
@@ -423,7 +424,7 @@ function uu_test_default(array $s, string $address): array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_test_plan_state(
     ?string $member,

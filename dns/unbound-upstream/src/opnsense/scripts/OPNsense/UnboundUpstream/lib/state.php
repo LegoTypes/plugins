@@ -32,7 +32,7 @@ declare(strict_types=1);
  * State = array{version: int, mode: string, member: ?string, timers: Timers, control_failures: int,
  *               control_silent_since: ?int, last_switch: ?array{at: int, from: string, to: string, reason: string},
  *               checks: array{direct: ?Check, unbound: ?Check}, tls_applied: ?bool, blocked: ?int,
- *               addresses: array<string, Entry>, view: ViewRecord}
+ *               addresses: array<string, Entry>, view: ViewRecord, rules_mode: ?string}
  * Check = array{ok: bool, at: int, member: string}
  * Entry = array{route: ?RouteRecord, forwarded: bool, released_at: ?int}
  * RouteRecord = array{kind: string, next_hop: string, if: string}  (kind 'member' or 'reject'; a reject route is
@@ -51,13 +51,15 @@ declare(strict_types=1);
  * after its delete), so the route stays the plugin's own when the group that explained it is renamed or deleted;
  * released_at is the monotonic second an address became an orphan (no member's resolver, not forwarded to), null
  * otherwise; a drain deletes an orphan's route and entry at least UU_OLD_ADDRESS_HOLD later (apply.php). A version 5
- * file (one resolver and one route_installed) and a version 6 file (no view) convert on read. view records the fail-closed
+ * file (one resolver and one route_installed), a version 6 file (no view) and a version 7 file (no rules_mode) convert
+ * on read. view records the fail-closed
  * view: refuse is armed while Unbound refuses internet names to the scope's clients, lifted while the plugin has lifted
  * the refusal for a healthy tunnel, none when no view is rendered; scope the setting's scope; nets the netblocks last
  * rendered; problem the last reason the view is not armed, stuck or not rendered; restarted the hash of the node lines
  * the file step last restarted Unbound for, until Unbound's copy holds them (no second restart for the same lines);
  * unwritable the count of mirrored records the file on disk could not carry, which the reconcile copies into the view
- * at run time (a note on the status, never a problem). A
+ * at run time (a note on the status, never a problem). rules_mode is the mode of the plugin's firewall rules last
+ * applied (a UU_RULES_* mode, rulesmode.php), null while none is recorded. A
  * file that cannot be read back exactly as written is discarded: the planner derives the mode from the live forwarders
  * and route, so a fresh state costs only the failback timers. The file lives in the root-only run directory and is
  * read as a regular file only.
@@ -66,7 +68,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/constants.php';
 require_once __DIR__ . '/address.php';
 
-const UU_STATE_VERSION = 7;
+const UU_STATE_VERSION = 8;
 
 /**
  * The plugin's runtime directory (UU_RUN_DIR by default), root's alone, since what it holds is trusted: created
@@ -159,7 +161,7 @@ function uu_read_regular_file(string $path, int $maxBytes = UU_FILE_MAX_BYTES): 
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_state_new(): array
 {
@@ -177,6 +179,7 @@ function uu_state_new(): array
         'addresses' => [],
         'view' => ['refuse' => 'none', 'scope' => 'none', 'nets' => [], 'problem' => null, 'restarted' => null,
                    'unwritable' => 0],
+        'rules_mode' => null,
     ];
 }
 
@@ -234,7 +237,7 @@ function uu_state_route_ok(mixed $route): bool
 }
 
 /**
- * The fields version 5 and version 6 share: mode, member, the counters, timers (as the version has them), checks, the
+ * The fields every version read here shares: mode, member, the counters, timers (as the version has them), checks, the
  * TLS flag, the blocked count and the last switch.
  *
  * @param array<array-key, mixed> $doc
@@ -309,7 +312,7 @@ function uu_state_view_ok(mixed $view): bool
 
 /**
  * Whether a decoded document's addresses is a map of canonical addresses, each with an entry of exactly route,
- * forwarded and released_at. Versions 6 and 7 share it.
+ * forwarded and released_at. Versions 6, 7 and 8 share it.
  *
  * @param array<array-key, mixed> $doc
  */
@@ -331,14 +334,27 @@ function uu_state_addresses_ok(array $doc): bool
 }
 
 /**
- * Whether a decoded document has exactly this version's State shape: 12 keys, every key of addresses an address in its
- * canonical form with an entry of exactly route, forwarded and released_at, and a ViewRecord.
+ * Whether a decoded document has exactly this version's State shape: 13 keys, every key of addresses an address in its
+ * canonical form with an entry of exactly route, forwarded and released_at, a ViewRecord, and a rules mode or null.
  *
  * @param array<array-key, mixed> $doc
  */
 function uu_state_valid(array $doc): bool
 {
-    return count($doc) === 12 && ($doc['version'] ?? null) === UU_STATE_VERSION && uu_state_common_ok($doc, true)
+    return count($doc) === 13 && ($doc['version'] ?? null) === UU_STATE_VERSION && uu_state_common_ok($doc, true)
+        && uu_state_addresses_ok($doc) && uu_state_view_ok($doc['view'] ?? null)
+        && array_key_exists('rules_mode', $doc)
+        && in_array($doc['rules_mode'], [UU_RULES_BLOCK, UU_RULES_LOG, UU_RULES_OFF, null], true);
+}
+
+/**
+ * Whether a decoded document has exactly 1.5's State shape (version 7): version 8's without the rules mode.
+ *
+ * @param array<array-key, mixed> $doc
+ */
+function uu_state_valid_v7(array $doc): bool
+{
+    return count($doc) === 12 && ($doc['version'] ?? null) === 7 && uu_state_common_ok($doc, true)
         && uu_state_addresses_ok($doc) && uu_state_view_ok($doc['view'] ?? null);
 }
 
@@ -367,8 +383,9 @@ function uu_state_valid_v5(array $doc): bool
 }
 
 /**
- * The State's fields that versions 5, 6 and 7 share, from a document that passed its version's check, with the addresses
- * given and the view (none when null); a timer without a resolver or last_down gets them empty.
+ * The State's fields that every version read here shares, from a document that passed its version's check, with the
+ * addresses given, the view (none when null) and the rules mode; a timer without a resolver or last_down gets them
+ * empty.
  *
  * @param array<array-key, mixed> $doc
  * @param array<string, array{route: ?array{kind: string, next_hop: string, if: string}, forwarded: bool,
@@ -385,9 +402,9 @@ function uu_state_valid_v5(array $doc): bool
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
-function uu_state_assemble(array $doc, array $addresses, ?array $view = null): array
+function uu_state_assemble(array $doc, array $addresses, ?array $view = null, ?string $rulesMode = null): array
 {
     $state = uu_state_new();
     $state['mode'] = (string)$doc['mode'];
@@ -434,6 +451,7 @@ function uu_state_assemble(array $doc, array $addresses, ?array $view = null): a
                           'restarted' => $view['restarted'] === null ? null : (string)$view['restarted'],
                           'unwritable' => (int)$view['unwritable']];
     }
+    $state['rules_mode'] = $rulesMode;
     return $state;
 }
 
@@ -466,7 +484,7 @@ function uu_state_route_from(?array $route): ?array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_state_from_v5(array $doc): ?array
 {
@@ -483,8 +501,8 @@ function uu_state_from_v5(array $doc): ?array
 }
 
 /**
- * A decoded document as a State, or null when it is not exactly this version's shape, version 6's or version 5's. Shared by the
- * state file and evaluate.php's replay.
+ * A decoded document as a State, or null when it is not exactly this version's shape, version 7's, 6's or 5's. Shared
+ * by the state file and evaluate.php's replay.
  *
  * @param array<array-key, mixed> $doc
  * @return ?array{version: int, mode: string, member: ?string,
@@ -498,15 +516,19 @@ function uu_state_from_v5(array $doc): ?array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_state_from_doc(array $doc): ?array
 {
     if (($doc['version'] ?? null) === 5) {
         return uu_state_from_v5($doc);
     }
-    $current = ($doc['version'] ?? null) !== 6;
-    if ($current ? !uu_state_valid($doc) : !uu_state_valid_v6($doc)) {
+    $valid = match ($doc['version'] ?? null) {
+        6 => uu_state_valid_v6($doc),
+        7 => uu_state_valid_v7($doc),
+        default => uu_state_valid($doc),
+    };
+    if (!$valid) {
         return null;
     }
     $addresses = [];
@@ -516,7 +538,8 @@ function uu_state_from_doc(array $doc): ?array
                                         'released_at' => $entry['released_at'] === null ? null
                                             : (int)$entry['released_at']];
     }
-    return uu_state_assemble($doc, $addresses, $current ? $doc['view'] : null);
+    /* each check holds the exact keys: version 6 has no view, versions 6 and 7 have no rules_mode */
+    return uu_state_assemble($doc, $addresses, $doc['view'] ?? null, $doc['rules_mode'] ?? null);
 }
 
 /**
@@ -534,7 +557,7 @@ function uu_state_from_doc(array $doc): ?array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}},
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string},
  *     problem: ?string}
  */
 function uu_state_read(string $path): array
@@ -567,7 +590,7 @@ function uu_state_read(string $path): array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_state_load(string $path): array
 {
@@ -711,7 +734,7 @@ function uu_footprint_actions(array $before, array $after, bool $enabled, ?strin
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}} $state
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $state
  */
 function uu_state_save(string $path, array $state): void
 {

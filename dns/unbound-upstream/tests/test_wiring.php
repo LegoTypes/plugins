@@ -1574,7 +1574,8 @@ VOLT;
             $swapped = uu_try_case(function (): bool {
                 $s = uu_snapshot(['enabled' => true, 'dry_run' => true, 'group' => 'uu_far6_grp',
                     'default' => '2001:db8:a::53', 'rows' => [], 'failback_delay' => 120,
-                    'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => []],
+                    'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => [],
+                    'rules_mode' => 'block', 'saved_at' => null],
                     [], null, false, []);
                 return ($s['contract_input']['unbound_conf'] ?? null) === ['do_ip4' => true, 'do_ip6' => false,
                         'outgoing_interface' => false]
