@@ -377,7 +377,7 @@ function wgct_cli_uuid(string $value): string {
 /**
  * A rule row as a line: the type, its boxes, its state with the reason or who holds it, and its rules' IDs. Pure.
  *
- * @param array{type: string, create: bool, enabled: bool, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool}>} $row
+ * @param array{type: string, create: bool, enabled: bool, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool, everywhere: bool}>} $row
  *        one of wgct_rule_rows()
  */
 function wgct_cli_rule_line(array $row): string {
@@ -835,9 +835,9 @@ function wgct_cli_own_selftest(): int {
         return (string)ob_get_clean();
     };
     $id = str_repeat('a1', 16);
-    $shown = [$row(['ids' => [['id' => $id, 'loaded' => true, 'shared' => true]]]),
+    $shown = [$row(['ids' => [['id' => $id, 'loaded' => true, 'shared' => true, 'everywhere' => false]]]),
         $row(['type' => 'inner_source', 'enabled' => false, 'mode' => 'log', 'state' => 'log', 'held_by' => ['settings', 'tunnel'],
-            'ids' => [['id' => $id, 'loaded' => false, 'shared' => false]]])];
+            'ids' => [['id' => $id, 'loaded' => false, 'shared' => false, 'everywhere' => false]]])];
     wgct_check($t, 'cli: rules shows a line per rule type with its boxes, its state, who holds it at log only and its rules, and no "nothing to change"',
         $emit(['ok' => true, 'rules' => $shown], true) === "  WAN pins: Create on, Enabled on; blocking; rule {$id}\n"
             . "  Only NATed traffic into tunnels: Create on, Enabled off; log only (held by Enabled in Settings and the tunnel's own); rule {$id} (not loaded)\n");
@@ -845,7 +845,7 @@ function wgct_cli_own_selftest(): int {
         $emit(['ok' => true, 'rules' => [$row(['create' => false, 'mode' => 'none', 'state' => 'none', 'reason' => 'left-to-you'])]], true)
             === "  WAN pins: Create off, Enabled on; no rule: left to you\n"
         && $emit(['ok' => true, 'rules' => [$row(['state' => 'pending'])]], true) === "  WAN pins: Create on, Enabled on; not loaded yet\n");
-    $unread = ['state' => 'unknown', 'ids' => [['id' => $id, 'loaded' => false, 'shared' => true]]];
+    $unread = ['state' => 'unknown', 'ids' => [['id' => $id, 'loaded' => false, 'shared' => true, 'everywhere' => false]]];
     wgct_check($t, 'cli: with pf not read a rule type says that, and neither that its rule is not loaded nor why it should have none',
         $emit(['ok' => true, 'rules' => [$row($unread)]], true)
             === "  WAN pins: Create on, Enabled on; not known: pf could not be read, show the rules again; rule {$id}\n"

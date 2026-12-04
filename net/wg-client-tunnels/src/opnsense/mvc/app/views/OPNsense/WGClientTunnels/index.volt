@@ -504,7 +504,9 @@
                     line.append($('<span class="text-muted"/>').attr('title', id).text(short));
                 }
                 if (rule.shared === true) {
-                    line.append(' ', $('<small/>').text("{{ lang._('This rule covers every enforced tunnel on this WAN.') }}"));
+                    line.append(' ', $('<small/>').text(rule.everywhere === true
+                        ? "{{ lang._('This rule covers every enforced tunnel whose WAN the plugin cannot use, and blocks its connection on every interface.') }}"
+                        : "{{ lang._('This rule covers every enforced tunnel on this WAN.') }}"));
                 }
                 node.append(line);
             });

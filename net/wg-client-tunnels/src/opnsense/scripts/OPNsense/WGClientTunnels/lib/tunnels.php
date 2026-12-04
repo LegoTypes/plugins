@@ -1705,6 +1705,17 @@ function wgct_sorted_endpoints(array $endpoints): array {
 }
 
 /**
+ * The label of the block rule for the endpoints whose WAN cannot be resolved, which blocks them on every interface. Every
+ * such tunnel shares it. Pure.
+ *
+ * @param string $family inet or inet6
+ * @return string
+ */
+function wgct_anywhere_label(string $family): string {
+    return md5('wgct-pin-wan-anywhere-' . $family);
+}
+
+/**
  * registerFilterRule() confs for the block rules of a pin set, in a stable order. Labels are
  * md5 hashes: core's live log (scripts/filter/read_log.py) only resolves a
  * rule id back to its description when the label is at least 32 hex
@@ -1725,7 +1736,7 @@ function wgct_pin_rules(array $pinSet) {
             $rules[] = [
                 'type' => 'block', 'direction' => 'out', 'quick' => true, 'log' => true,
                 'ipprotocol' => $w['family'], 'protocol' => 'udp', 'to' => implode(',', $w['endpoints']),
-                'label' => md5('wgct-pin-wan-anywhere-' . $w['family']),
+                'label' => wgct_anywhere_label($w['family']),
                 'descr' => "WireGuard Upstream Tunnels: this tunnel's bound WAN is unavailable, so its handshakes leave by no interface",
             ];
             continue;

@@ -400,10 +400,11 @@ function wgct_no_rule_reason(array $t, array $switch, bool $create): string {
  * @param array<string, array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}> $choices
  *        wgct_rule_choices()
  * @param list<string>|null $pfLines `pfctl -sr` lines (wgct_pf_rule_lines()), null when pf could not be read
- * @return list<array{type: string, create: bool, enabled: bool, mode: string, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool}>}>
+ * @return list<array{type: string, create: bool, enabled: bool, mode: string, held_by: list<string>, state: string, reason: string, ids: list<array{id: string, loaded: bool, shared: bool, everywhere: bool}>}>
  *         in WGCT_RULE_TYPES order. held_by is empty unless the mode is log. ids are the labels of the rules the tunnel
  *         should have, loaded when pf holds one with every endpoint the tunnel has in it, shared for the WAN pin that
- *         blocks; with shared-endpoint the rule that blocks comes first. state is blocking, partial, log, none, pending or unknown
+ *         blocks, and everywhere for the one of those that blocks on every interface, because the WAN cannot be used
+ *         (wgct_anywhere_label()); with shared-endpoint the rule that blocks comes first. state is blocking, partial, log, none, pending or unknown
  * @throws \InvalidArgumentException when $derived has no such tunnel
  */
 function wgct_rule_rows(array $derived, string $uuid, array $switches, array $choices, ?array $pfLines): array {
@@ -423,8 +424,7 @@ function wgct_rule_rows(array $derived, string $uuid, array $switches, array $ch
         $ids = [];
         foreach ($rules as $rule) {
             $parts = wgct_rule_parts([$rule]);
-            $ids[] = ['id' => $rule['label'], 'loaded' => wgct_parts_in_pf($lines, $parts) === $parts,
-                'shared' => $type === 'wan_pins' && $mode === 'block'];
+            $ids[] = wgct_rule_id($rule['label'], wgct_parts_in_pf($lines, $parts) === $parts, $type === 'wan_pins' && $mode === 'block');
         }
         $loaded = !in_array(false, array_column($ids, 'loaded'), true);
         $logs = array_filter(wgct_tunnel_rules($any, $type, 'log'),
@@ -449,7 +449,7 @@ function wgct_rule_rows(array $derived, string $uuid, array $switches, array $ch
             };
             if ($forOthers !== [] && $state !== 'pending') {
                 $reason = 'shared-endpoint';
-                $ids = [...array_map(fn (string $label): array => ['id' => $label, 'loaded' => true, 'shared' => true],
+                $ids = [...array_map(fn (string $label): array => wgct_rule_id($label, true, true),
                     array_values(array_unique(array_column($forOthers, 'label')))), ...$ids];
             }
         }
@@ -458,6 +458,19 @@ function wgct_rule_rows(array $derived, string $uuid, array $switches, array $ch
             'state' => $pfLines === null ? 'unknown' : $state, 'reason' => $reason, 'ids' => $ids];
     }
     return $rows;
+}
+
+/**
+ * A rule's ID as a row lists it. Pure.
+ *
+ * @param string $label  the rule's label
+ * @param bool   $loaded pf holds it, with every endpoint the tunnel has in it
+ * @param bool   $shared it is the WAN pin that blocks, which is one rule for several tunnels
+ * @return array{id: string, loaded: bool, shared: bool, everywhere: bool}
+ */
+function wgct_rule_id(string $label, bool $loaded, bool $shared): array {
+    return ['id' => $label, 'loaded' => $loaded, 'shared' => $shared,
+        'everywhere' => in_array($label, [wgct_anywhere_label('inet'), wgct_anywhere_label('inet6')], true)];
 }
 
 /**
@@ -580,16 +593,16 @@ function wgct_rules_selftest(): int {
     wgct_check($t, 'rows: one per type in order, with the stored boxes, the mode and the rules as pf holds them; only the WAN pin is shared',
         wgct_rule_rows(wgct_derive($core, $both), 'i-a', $allOn, [], $pf($core, [])) === [
             ['type' => 'wan_pins', 'create' => true, 'enabled' => true, 'mode' => 'block', 'held_by' => [], 'state' => 'blocking',
-             'reason' => '', 'ids' => [['id' => $wanLabel, 'loaded' => true, 'shared' => true]]],
+             'reason' => '', 'ids' => [['id' => $wanLabel, 'loaded' => true, 'shared' => true, 'everywhere' => false]]],
             ['type' => 'inner_source', 'create' => true, 'enabled' => true, 'mode' => 'block', 'held_by' => [], 'state' => 'blocking',
-             'reason' => '', 'ids' => [['id' => $innerLabel, 'loaded' => true, 'shared' => false]]],
+             'reason' => '', 'ids' => [['id' => $innerLabel, 'loaded' => true, 'shared' => false, 'everywhere' => false]]],
         ]);
     $logged = ['i-a' => wgct_rule_with($logPins, 'inner_source', 'log')];
     wgct_check($t, 'rows: log only, loaded => log, each rule under its own label and none shared',
         array_map(fn (array $r): array => [$r['mode'], $r['held_by'], $r['state'], $r['reason'], $r['ids']],
             $rows($core, $logged, $pf($core, $logged))) === [
-                'wan_pins' => ['log', ['tunnel'], 'log', '', [['id' => $logLabel($logPins), 'loaded' => true, 'shared' => false]]],
-                'inner_source' => ['log', ['tunnel'], 'log', '', [['id' => $logLabel($logInner), 'loaded' => true, 'shared' => false]]],
+                'wan_pins' => ['log', ['tunnel'], 'log', '', [['id' => $logLabel($logPins), 'loaded' => true, 'shared' => false, 'everywhere' => false]]],
+                'inner_source' => ['log', ['tunnel'], 'log', '', [['id' => $logLabel($logInner), 'loaded' => true, 'shared' => false, 'everywhere' => false]]],
             ]);
     $settingsLog = array_fill_keys(WGCT_RULE_TYPES, ['plugin' => true, 'option' => true, 'enabled' => false]);
     wgct_check($t, 'rows: log only is held by the settings, the tunnel or both; a rule that is not log only is held by none',
@@ -624,7 +637,7 @@ function wgct_rules_selftest(): int {
     $row = $rows($core, [], $joining)['wan_pins'];
     wgct_check($t, 'rows: the shared WAN pin with only the other tunnel\'s endpoint, the old log-only rule still there => pending, and not loaded',
         str_contains(implode("\n", $joining), $wanLabel) && $row['state'] === 'pending'
-        && $row['ids'] === [['id' => $wanLabel, 'loaded' => false, 'shared' => true]]
+        && $row['ids'] === [['id' => $wanLabel, 'loaded' => false, 'shared' => true, 'everywhere' => false]]
         && $state('wan_pins', $core, [], $joining, null, 'i-b') === ['blocking', '']);
     wgct_check($t, 'rows: 198.51.100.1 is not found in the line for 198.51.100.10',
         $state('wan_pins', $core, [], $pf($core, ['i-a' => $noPins])) === ['pending', '']
@@ -644,6 +657,18 @@ function wgct_rules_selftest(): int {
     $down['interfaces']['opt1']['enable'] = false;
     wgct_check($t, 'rows: the bound WAN is unavailable => the rule on every interface is the one looked for',
         $state('wan_pins', $down, [], $pf($down, [])) === ['blocking', ''] && $state('wan_pins', $down, [], $pf($core, [])) === ['pending', '']);
+    $unsaved = $core;
+    $unsaved['routes']['r-a']['gateway'] = 'WAN_DHCP';
+    $ids = fn (array $core, array $choices, array $lines): array => array_map(fn (array $id): array => [$id['loaded'], $id['shared'], $id['everywhere']],
+        $rows($core, $choices, $lines)['wan_pins']['ids']);
+    wgct_check($t, 'rows: the WAN pin of a tunnel whose WAN cannot be used is marked as the one on every interface, loaded or not; its log-only rule is not',
+        $ids($down, [], $pf($down, [])) === [[true, true, true]] && $ids($unsaved, [], $pf($unsaved, [])) === [[true, true, true]]
+        && $ids($unsaved, [], $pf($core, [])) === [[false, true, true]]
+        && $ids($unsaved, ['i-a' => $logPins], $pf($unsaved, ['i-a' => $logPins])) === [[true, false, false]]);
+    $sameDown = $down;
+    $sameDown['peers']['p-b']['serveraddress'] = '198.51.100.1';
+    wgct_check($t, 'rows: log only with the endpoint of a tunnel that blocks, on a WAN that cannot be used => the rule that blocks is marked so too',
+        $ids($sameDown, ['i-a' => $logPins], $pf($sameDown, ['i-a' => $logPins])) === [[true, true, true], [true, false, false]]);
     $onB = $core;
     $onB['routes']['r-b']['gateway'] = 'WAN_B';
     $bothOnB = $onB;
@@ -659,8 +684,8 @@ function wgct_rules_selftest(): int {
     $row = $rows($same, ['i-a' => $logPins], $pf($same, ['i-a' => $logPins]))['wan_pins'];
     wgct_check($t, 'rows: log only with the endpoint of a tunnel that blocks => blocking, shared-endpoint, and the rule that blocks is named first',
         [$row['mode'], $row['state'], $row['reason']] === ['log', 'blocking', 'shared-endpoint']
-        && $row['ids'] === [['id' => $wanLabel, 'loaded' => true, 'shared' => true],
-                            ['id' => $logLabel($logPins), 'loaded' => true, 'shared' => false]]);
+        && $row['ids'] === [['id' => $wanLabel, 'loaded' => true, 'shared' => true, 'everywhere' => false],
+                            ['id' => $logLabel($logPins), 'loaded' => true, 'shared' => false, 'everywhere' => false]]);
     $bothLog = ['i-a' => $logPins, 'i-b' => $logPins];
     wgct_check($t, 'rows: the same endpoint and neither blocks => log; pf still with a block rule for it => pending',
         $state('wan_pins', $same, $bothLog, $pf($same, $bothLog)) === ['log', '']
