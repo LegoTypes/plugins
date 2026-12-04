@@ -249,7 +249,8 @@ uu_register_suite('snapshot_vm', function (): int {
     uu_check($t, 'contract input: the rules\' state, problems and leftovers, their mode, no grace, and not live in '
         . 'dry run',
         $c['rules'] === ['state' => $r['state'], 'problems' => $r['problems'], 'leftovers' => $r['leftovers'],
-            'mode' => 'block', 'grace' => false, 'live' => false]);
+            'mode' => 'block', 'grace' => false, 'live' => false,
+            'blocks_left' => uu_rules_blocks_left($r['rows'])]);
     uu_check($t, 'block table: no addresses without the table',
         $s['block_table']['table'] !== null || $s['block_table']['addresses'] === []);
     /* an evaluation snapshot under the test settings, which the VM does not render rules for: a record made for

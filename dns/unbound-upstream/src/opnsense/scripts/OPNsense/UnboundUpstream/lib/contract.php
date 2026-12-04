@@ -92,14 +92,15 @@ function uu_contract_scoped(array $c, bool $anyResolver): array
  *     unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *     resolver_notes: list<string>, no_next_hop: list<string>,
  *     rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string, grace: bool,
- *         live: bool},
+ *         live: bool, blocks_left: bool},
  *     zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *     fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *     core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *     group_family: string, mixed_family: bool, family_mismatch: list<string>} $c
  *   monitors and statics are keyed by address (the gateways whose monitor it is, the static routes it lies in),
  *   rules is what uu_rules_snapshot() tells the contract: the verdict's state, problems and leftovers, the rules' mode,
- *   whether a change to block is in its grace, and whether the plugin is on and not in dry run (live),
+ *   whether a change to block is in its grace, whether the plugin is on and not in dry run (live), and whether a block
+ *   of the plugin's is in pf that the settings do not ask for (blocks_left),
  *   foreign lists the addresses whose route the plugin did not make, member_resolvers is each member's effective
  *   resolver ('' for none), resolver_notes uu_member_resolvers()'s notes, no_next_hop the members whose gateway
  *   record has no address to route through, unbound_conf uu_unbound_conf_facts() of the generated unbound.conf (null:
@@ -178,9 +179,11 @@ function uu_contract(array $c): array
     foreach ($rules['leftovers'] as $leftover) {
         $notes[] = 'firewall rules: ' . $leftover;
     }
-    if ($rules['live'] && $rules['mode'] === UU_RULES_LOG) {
+    /* not while an old block is in pf: it still stops something, and its own note says so */
+    $bare = $rules['live'] && !$rules['blocks_left'];
+    if ($bare && $rules['mode'] === UU_RULES_LOG) {
         $notes[] = "the plugin's firewall rules only log: they stop nothing that leaves another way";
-    } elseif ($rules['live'] && $rules['mode'] === UU_RULES_OFF) {
+    } elseif ($bare && $rules['mode'] === UU_RULES_OFF) {
         $notes[] = 'the plugin writes no firewall rules: they are left to you';
     }
 

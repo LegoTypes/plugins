@@ -103,8 +103,8 @@ function uu_rules_row_state(array $conf, array $lines, array $devices): string
  * @param list<array<string, string|bool>> $confs uu_rule_confs()
  * @param ?list<string> $lines uu_rules_own_lines(); null: no verdict for what pf holds now
  * @param string $checkState loaded, missing, verifying or unknown
- * @param array<string, string> $devices interface key to device (opt14 => wg1), from the members and the gateway
- *     records
+ * @param array<string, string> $devices interface key to device (opt14 => wg1), from the members, the footprints'
+ *     routes and the gateway records
  * @return list<array{kind: string, label: string, interface: string, to: string, family: string, state: string}>
  */
 function uu_rules_rows(array $confs, ?array $lines, string $checkState, array $devices): array
@@ -148,6 +148,18 @@ function uu_rules_rows(array $confs, ?array $lines, string $checkState, array $d
 }
 
 /**
+ * Whether a block of the plugin's is in pf that the settings do not ask for.
+ *
+ * @param list<array{kind: string, label: string, interface: string, to: string, family: string, state: string}> $rows
+ *     uu_rules_rows()
+ */
+function uu_rules_blocks_left(array $rows): bool
+{
+    return array_filter($rows, fn (array $row): bool => $row['state'] === 'leftover'
+        && in_array($row['kind'], UU_RULES_BLOCK_KINDS, true)) !== [];
+}
+
+/**
  * One word for the rules, the first that fits. It never says that they block unless every block is in pf as written and
  * pf is on, never that there is none, or only log-only rules, while pf holds a block of the plugin's, and never that
  * they log while pf holds no log-only rule of the setting.
@@ -186,7 +198,7 @@ function uu_rules_summary(string $mode, bool $enabled, bool $groupFound, ?bool $
     $leftovers = array_filter($rows, fn (array $row): bool => $row['state'] === 'leftover');
     $rendered = array_filter($rows, fn (array $row): bool => $row['state'] !== 'leftover');
     $setting = array_filter($rendered, fn (array $row): bool => !str_starts_with($row['kind'], 'footprint_'));
-    if (array_filter($leftovers, $isBlock) !== [] && ($mode !== UU_RULES_BLOCK || $setting === [])) {
+    if (uu_rules_blocks_left($rows) && ($mode !== UU_RULES_BLOCK || $setting === [])) {
         return 'leftover';
     }
     if ($rendered === [] && !$enabled) {

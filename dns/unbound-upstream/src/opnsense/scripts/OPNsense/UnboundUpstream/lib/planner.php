@@ -49,8 +49,9 @@ declare(strict_types=1);
  *   zone.php's; ContractInput is uu_contract()'s input (contract.php). rules is uu_rules_check()'s answer
  *   (pfobserve.php; record is the verification an evaluation saves) with pf_enabled, whether pf is on, confs, the rules
  *   the hook would register, and rows and summary, what the status shows of them (rulesview.php); ContractInput.rules
- *   has its state, problems and leftovers with the rules' mode, the grace and whether the plugin is live
- *   (uu_rules_snapshot()), and its problems refuse tunnel mode only in block, outside the grace (uu_contract());
+ *   has its state, problems and leftovers with the rules' mode, the grace, whether the plugin is live and whether an
+ *   old block is still in pf (uu_rules_snapshot()), and its problems refuse tunnel mode only in block, outside the
+ *   grace (uu_contract());
  *   block_table the counting table's facts as pf printed them (table null: no such table); the caller turns it into
  *   uu_block_table_view() with the setting's addresses (uu_setting_addresses()).
  * Plan     = array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
@@ -491,7 +492,7 @@ function uu_plan_view(array $s): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -798,7 +799,7 @@ function uu_plan_steps(array $s, array $st): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},

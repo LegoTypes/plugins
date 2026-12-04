@@ -61,7 +61,7 @@ require_once __DIR__ . '/scratch.php';
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},

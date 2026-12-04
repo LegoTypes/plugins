@@ -65,7 +65,7 @@ require_once __DIR__ . '/scratch.php';
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -152,7 +152,7 @@ function uu_test_snapshot(): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -183,7 +183,7 @@ function uu_test_snapshot(): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -228,7 +228,7 @@ function uu_test_in_tunnel(array $s, string $member): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -260,7 +260,7 @@ function uu_test_in_tunnel(array $s, string $member): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -302,7 +302,7 @@ function uu_test_route(array $s, array $route, ?string $address = null): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -333,7 +333,7 @@ function uu_test_route(array $s, array $route, ?string $address = null): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -382,7 +382,7 @@ function uu_test_resolver(array $s, string $member, string $address): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -413,7 +413,7 @@ function uu_test_resolver(array $s, string $member, string $address): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -780,7 +780,8 @@ uu_register_suite('planner', function (): int {
         $s['settings']['saved_at'] = $ago === null ? null : $s['wall'] - $ago;
         $s['contract_input']['rules'] = ['state' => 'missing', 'problems' => $mode === UU_RULES_OFF ? [] : [$problem],
             'leftovers' => $mode === UU_RULES_BLOCK ? [] : ['still in pf: a block to 10.2.0.1'], 'mode' => $mode,
-            'grace' => uu_rules_grace($recorded, $mode, $s['settings']['saved_at'], $s['wall']), 'live' => true];
+            'grace' => uu_rules_grace($recorded, $mode, $s['settings']['saved_at'], $s['wall']), 'live' => true,
+            'blocks_left' => $mode !== UU_RULES_BLOCK];
         return uu_plan($s, ['rules_mode' => $recorded] + uu_test_plan_state($member, $usable));
     };
     $stays = fn (array $p): bool => $p['action'] === 'none' && $p['state']['mode'] === 'tunnel'
@@ -794,6 +795,14 @@ uu_register_suite('planner', function (): int {
         . 'the problem named',
         uu_try_case(fn (): bool => $leaves($rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, 60))
             && $leaves($rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, null))));
+    uu_check($t, 'rules: going to block from log and not in pf yet, in fallback: the tunnel is entered through the '
+        . 'first member 5 s after the save, and not 60 s after it',
+        uu_try_case(function () use ($rulesPlan): bool {
+            $enters = $rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, 5, null);
+            $late = $rulesPlan(UU_RULES_LOG, UU_RULES_BLOCK, 60, null);
+            return $enters['action'] === 'tunnel' && ($enters['candidates'][0] ?? null) === 'wg-a'
+                && $late['action'] === 'none' && $late['state']['mode'] === 'fallback';
+        }));
     uu_check($t, 'rules: block recorded, or no mode recorded, and the blocks not in pf: the tunnel is left at once, '
         . 'also just after a save, and is not entered',
         uu_try_case(function () use ($rulesPlan, $leaves): bool {
