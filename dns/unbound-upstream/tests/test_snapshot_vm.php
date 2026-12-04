@@ -75,8 +75,8 @@ uu_register_suite('snapshot_vm', function (): int {
             }
             return $ok;
         }));
-    uu_check($t, 'settings_vm: the rules mode follows the two fields, whatever enabled says; saved_at is the save in '
-        . 'whole seconds, null when the configuration has none',
+    uu_check($t, 'settings_vm: the rules mode follows the two fields, whatever enabled says, and a field that is empty '
+        . 'or damaged is on; saved_at is the save in whole seconds, null when the configuration has none',
         uu_try_case(function (): bool {
             $mdl = new \OPNsense\UnboundUpstream\UnboundUpstream();
             $stored = ['enabled' => $mdl->enabled->getValue(), 'rules_create' => $mdl->rules_create->getValue(),
@@ -84,7 +84,8 @@ uu_register_suite('snapshot_vm', function (): int {
             $got = [];
             $from = time();
             try {
-                foreach ([['1', '1'], ['1', '0'], ['0', '1'], ['0', '0']] as [$create, $enabled]) {
+                foreach ([['1', '1'], ['1', '0'], ['0', '1'], ['0', '0'], ['', ''], ['x', 'x'], ['', '0'],
+                          ['0', 'x']] as [$create, $enabled]) {
                     $mdl = new \OPNsense\UnboundUpstream\UnboundUpstream();
                     $mdl->setNodes(['enabled' => '0', 'rules_create' => $create, 'rules_enabled' => $enabled]);
                     $mdl->serializeToConfig(false, true);
@@ -100,8 +101,8 @@ uu_register_suite('snapshot_vm', function (): int {
                 $mdl->setNodes($stored);
                 $mdl->serializeToConfig(false, true);
             }
-            $ok = $got === ['block', 'log', 'off', 'off'] && is_int($saved) && $saved >= $from
-                && $saved <= time() + 1 && $none === null;
+            $ok = $got === ['block', 'log', 'off', 'off', 'block', 'block', 'log', 'off'] && is_int($saved)
+                && $saved >= $from && $saved <= time() + 1 && $none === null;
             if (!$ok) {
                 printf("  modes %s; saved_at %s from %d, then %s\n", json_encode($got), json_encode($saved), $from,
                     json_encode($none));

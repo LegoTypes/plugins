@@ -577,7 +577,8 @@ function uu_settings_clean(array $raw): array
  * UUID points at, '' when the group is gone or none is chosen. default is the Default resolver, rows the per-member
  * rows by gateway UUID. $warn logs each
  * substitution at LOG_WARNING: the evaluations pass it, status (polled every 30 s, so it would repeat the line) and
- * record do not. rules_mode is the firewall rules' mode (uu_rules_mode()), whatever enabled and the group say; saved_at
+ * record do not. rules_mode is the firewall rules' mode (uu_rules_mode()), whatever enabled and the group say: each of
+ * its two fields is on unless it is stored as 0, so an empty or damaged value blocks, as a missing one does. saved_at
  * is when the settings were last saved, in whole wall-clock seconds, null when the configuration does not say.
  *
  * @return array{enabled: bool, dry_run: bool, group: string, default: string,
@@ -625,7 +626,7 @@ function uu_settings(bool $warn = false): array
         'fallback' => $clean['settings']['fallback'],
         'fail_closed' => $clean['settings']['fail_closed'],
         'fail_closed_networks' => $clean['settings']['fail_closed_networks'],
-        'rules_mode' => uu_rules_mode($mdl->rules_create->isEqual('1'), $mdl->rules_enabled->isEqual('1')),
+        'rules_mode' => uu_rules_mode(!$mdl->rules_create->isEqual('0'), !$mdl->rules_enabled->isEqual('0')),
         'saved_at' => $savedAt === 0 ? null : $savedAt,
     ];
 }
