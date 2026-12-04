@@ -165,9 +165,10 @@ function uu_rulesview_probe(): array
                                         '$1 $2', $p), $unasked), $leftTo) === [],
                                 'a leftover block row is a block nobody asked for' => !$live
                                     || ($leftBlocks === []) === ($unasked === []),
-                                'disabled and no_group never with a block nobody asked for' => !$live
-                                    || !in_array($summary, ['disabled', 'no_group'], true) || $unasked === [],
-                                'leftover only with a block' => $summary !== 'leftover' || $unasked !== [],
+                                'leftover exactly while a block nobody asked for is in pf, with pf on, unless the '
+                                    . 'setting\'s own blocks are rendered; so never footprint, pending, disabled or '
+                                    . 'no_group then' => ($summary === 'leftover') === ($pf === true && $live
+                                    && $unasked !== [] && !($mode === UU_RULES_BLOCK && $rendered)),
                                 'loaded in log and off means no block' => !$verdict['loaded']
                                     || $mode === UU_RULES_BLOCK || $blocks === [],
                                 'loaded in block means that every block of the settings\' is in pf'
@@ -377,6 +378,12 @@ uu_register_suite('rulesview', function (): int {
         'the plugin off, its blocks still in pf' => ['block', false, true, true, 'missing', $r('backstop leftover'),
             'leftover'],
         'no group, the blocks still in pf' => ['block', true, false, true, 'missing', $r('count leftover'), 'leftover'],
+        'the plugin off, a footprint in pf and the setting\'s blocks still there' => ['block', false, true, true,
+            'missing', $r('footprint_pass pass', 'footprint_block blocking', 'count leftover', 'backstop leftover'),
+            'leftover'],
+        'the plugin off, a footprint not in pf yet and the setting\'s blocks still there' => ['block', false, true,
+            true, 'missing', $r('footprint_pass pending', 'footprint_block pending', 'count leftover', 'backstop leftover'),
+            'leftover'],
         'off, a footprint block still in pf' => ['off', true, true, true, 'missing', $r('footprint_block leftover'),
             'leftover'],
         'log, a log-only rule of before in pf' => ['log', true, true, true, 'missing',
