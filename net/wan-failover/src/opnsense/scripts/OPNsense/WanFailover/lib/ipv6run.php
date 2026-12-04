@@ -447,7 +447,8 @@ function wf6_set_tables(array $want, ?array $found, ?array $tables, array $io): 
 /**
  * Ask for a filter reload when pf lacks a rule it should have or has one it should not, as nothing else brings a rule back
  * that a reload left out. For the same rules it is asked again only after a while, which doubles each time, so a rule that
- * pf never takes does not reload the filter for ever. Once pf has had the right rules for that while, it starts anew.
+ * pf never takes does not reload the filter for ever. Once pf has had the right rules for that while, it starts anew, and
+ * also when the plugin is started (wf6_evaluate()).
  *
  * With the plugin off and pf unread it is asked for too, as no later run may come, and a reload drops the rules.
  *
@@ -953,12 +954,16 @@ function wf6_end_failed(string $path, int $now, array $io): void
  * The file is written once before pf is touched. If it cannot be, the step fails there: a refusal that is not remembered
  * would end the same connections again each minute. With nothing selected the file goes once pf is clean.
  *
+ * A start forgets the last filter reload that was asked for, so it asks for a missing rule at once. The stop before it can have
+ * dropped the rules and left the file (wf6_end_outside()). No job and no alarm starts the plugin, so this does not repeat by itself.
+ *
  * @param array $in wf6_run()'s
  * @param bool $removing the package is being removed: the tables are emptied, and nothing else is done
  * @param array $io wf6_live_io()
+ * @param bool $starting the plugin is being started (configd's start and restart)
  * @return array{refuse: list<string>, allow: list<string>} the gateways whose refusal really began or ended
  */
-function wf6_evaluate(array $in, string $path, bool $removing, array $io): array
+function wf6_evaluate(array $in, string $path, bool $removing, array $io, bool $starting = false): array
 {
     $none = ['refuse' => [], 'allow' => []];
     $selected = $in['ipv6']['gateways'] !== [] || $in['ipv6']['error'] !== null;
@@ -971,6 +976,9 @@ function wf6_evaluate(array $in, string $path, bool $removing, array $io): array
         return $none;
     }
     $state = wf6_state_load($path, $in['boot_id']);
+    if ($starting) {
+        $state['reload'] = null;
+    }
     wf_state_save($path, $state);
     $r = wf6_run($in, $state, $io);
     if ($selected || !wf6_state_idle($r['state'])) {
@@ -987,13 +995,14 @@ function wf6_evaluate(array $in, string $path, bool $removing, array $io): array
  * End the refusals from outside a run, when none could do it.
  *
  * A stop that failed or did not get the lock empties the tables and asks for a filter reload. With the plugin off the hook
- * writes no rule, so the reload ends the refusal also when the evaluation that has the lock fills a table after this. The file
- * goes, and the next start begins anew. One line says what was done.
+ * writes no rule, so the reload ends the refusal also when the evaluation that has the lock fills a table after this. One line
+ * says what was done. With the lock the file goes too, and the next start begins anew.
  *
  * Any other failure ends them once no run has finished for WF_UNKNOWN_MAX_SECONDS, by the age of the file that each run writes
  * (wf6_end_failed()).
  *
- * Without the evaluate lock the tables are emptied all the same, and the file is left to the run that has the lock.
+ * Without the evaluate lock the tables are emptied all the same, and the file is left to the run that has the lock. It can then
+ * name a reload that loaded the rules which the stop has dropped, so a start does not go by it (wf6_evaluate()).
  *
  * @param bool $selected whether a gateway is selected; with neither that nor a file nothing is done
  * @param bool $locked whether the caller has the evaluate lock
@@ -1012,7 +1021,7 @@ function wf6_end_outside(string $path, bool $selected, bool $stopping, bool $loc
         ($io['log'])(sprintf('IPv6: the plugin is stopping; its pf tables %s, filter reload %s',
             $emptied ? 'were emptied' : 'could not all be emptied', $asked ? 'requested' : 'could not be requested'),
             $emptied && $asked ? LOG_NOTICE : LOG_WARNING);
-        /* what it remembers of the rules is no longer so, and the next start has to ask for them at once */
+        /* what it remembers of the rules and the refusals is no longer so */
         if ($locked) {
             @unlink($path);
         }

@@ -381,6 +381,12 @@ wf_register_suite('wiring', function (): int {
         && str_contains($after, "wf6_end_failed(WF6_STATE, \$snap['now'], wf6_live_io());")
         && !str_contains($after, 'throw') && !str_contains($after, 'return') && !str_contains($after, '$failed')
         && substr_count($src, 'wf6_evaluate([') === 1);
+    wf_check($t, 'only a start tells the IPv6 step that it is one: the mode is read before it becomes an evaluation',
+        str_contains($src, "    \$stopping = \$mode === 'stop';\n    \$starting = \$mode === 'start';\n"
+            . "    if (\$mode === 'start' || \$mode === 'stop') {\n")
+        && str_contains($src, "        ], WF6_STATE, wf_removing(), wf6_live_io(), \$starting);\n") && substr_count($src, '$starting') === 2
+        && preg_match_all('/^command:.*evaluate\.php start$/m',
+            (string)file_get_contents(__DIR__ . '/../src/opnsense/service/conf/actions.d/actions_wanfailover.conf')) === 2);
     $write = $event6 === false ? '' : substr($src, (int)strrpos(substr($src, 0, $event6), "\n    if ("), 1200);
     wf_check($t, 'IPv6 has an event of its own after its step, only when a refusal began or ended, and one that cannot be written is '
         . 'logged and is no exit status',

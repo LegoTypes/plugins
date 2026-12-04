@@ -1385,6 +1385,59 @@ wf_register_suite('ipv6run', function (): int {
                 && file_exists($path) && $was === [(string)file_get_contents($path), fileinode($path), filemtime($path)]);
         }
 
+        /* what an evaluation asks of the filter, by start or not. Returns the filter reloads it asked for */
+        $step = function (WfT6Box $b, int $now, bool $starting) use ($path): int {
+            $b->reloads = 0;
+            $b->calls = [];
+            $ipv4 = $b->ipv4;
+            $ipv4['WAN_B']['judgement']['last_settled_at'] = $now;
+            wf6_evaluate(['now' => $now, 'ipv4' => $ipv4, 'ipv6' => ['mode' => $b->mode, 'gateways' => $b->gateways, 'duplicates' => [],
+                'unresolved' => [], 'error' => null]] + array_diff_key($b->in, ['error' => true]), $path, false, $b->io(), $starting);
+            return $b->reloads;
+        };
+        /* refused at 1060 with the rules asked for at 1000, and then a stop at 1120 that did not get the lock */
+        $stopped = function () use ($step, $path): array {
+            @unlink($path);
+            $b = new WfT6Box(WF6_OFF);
+            $asked = $step($b, 1000, true) === 1;
+            $b->load(WF6_BLOCK, 'wan');
+            $refused = $step($b, 1060, false) === 0 && $b->filled() === [1, 1, null];
+            wf6_end_outside($path, true, true, false, $b->io());
+            $b->load(WF6_OFF);
+            $b->tables = [];
+            return [$b, $asked && $refused && (wf6_state_load($path, 'b1')['reload']['at'] ?? null) === 1000];
+        };
+        [$b, $ready] = $stopped();
+        $asked = $step($b, 1180, true);
+        $record = wf6_state_load($path, 'b1')['reload'];
+        $b->load(WF6_BLOCK, 'wan');
+        $again = $step($b, 1240, false);
+        wf_check($t, 'a start after a stop without the lock: it asks for its rules in that run, and the next one refuses',
+            $ready && $asked === 1 && ($record['at'] ?? null) === 1180 && ($record['window'] ?? null) === WF6_RELOAD_SECONDS
+            && $again === 0 && $b->filled() === [1, 1, null] && wf6_state_load($path, 'b1')['refusing'] === ['wan' => true]);
+        [$b, $ready] = $stopped();
+        wf_check($t, 'an evaluation that is no start waits for the end of the window there', $ready && $step($b, 1180, false) === 0
+            && $step($b, 1540, false) === 0 && $step($b, 1600, false) === 1);
+        unlink($path);
+        $b = new WfT6Box(WF6_OFF);
+        $asked = [$step($b, 1000, true)];
+        for ($now = 1060; $now <= 2860; $now += 60) {
+            $asked[] = $step($b, $now, false);
+        }
+        wf_check($t, 'a rule that pf never takes: after a start it is asked for again at the end of each window only',
+            array_keys(array_filter($asked)) === [0, 10, 30]);
+        wf_check($t, 'a rule that pf never takes: another start asks at once, and the evaluations after it wait again',
+            [$step($b, 2920, true), $step($b, 2980, false), $step($b, 3460, false), $step($b, 3520, false)] === [1, 0, 0, 1]);
+        unlink($path);
+        $b = new WfT6Box(WF6_OFF);
+        $step($b, 1000, true);
+        $b->load(WF6_BLOCK, 'wan');
+        $step($b, 1060, false);
+        wf_check($t, 'a start with the right rules in pf asks for no reload, and ends no connection again',
+            $step($b, 1120, true) === 0 && $b->changes() === [] && $b->filled() === [1, 1, null]
+            && wf6_state_load($path, 'b1')['reload'] === null);
+        unlink($path);
+
         /* an error in the step: the tables are emptied and the file follows */
         $busy = ['excluded' => ['TUNNEL_IPV6' => true], 'reset_until' => ['opt2' => 5000], 'refusing' => ['wan' => true],
                  'kill_pending' => ['wan' => true]] + $full;

@@ -181,6 +181,7 @@ function wf_main(string $mode, array $args): int
         return 0;
     }
     $stopping = $mode === 'stop';
+    $starting = $mode === 'start';
     if ($mode === 'start' || $mode === 'stop') {
         (new \OPNsense\Core\Backend())->configdRun('cron restart');
         $mode = $stopping ? 'release' : 'evaluate';
@@ -355,7 +356,7 @@ function wf_main(string $mode, array $args): int
                 && $snap['now'] - $state['contract_judging_since'] >= WF_UNKNOWN_MAX_SECONDS,
             'ipv6' => $snap['ipv6'], 'drift' => $snap['contract']['ipv6'],
             'ipv4' => wf6_ipv4_view($snap['wans'], $state['judgements'], $held, $plan['held_now']),
-        ], WF6_STATE, wf_removing(), wf6_live_io());
+        ], WF6_STATE, wf_removing(), wf6_live_io(), $starting);
     } catch (Throwable $e) {
         wf_log('IPv6: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . '); no IPv6 is refused until the '
             . 'next evaluation', LOG_ERR);
