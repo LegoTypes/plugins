@@ -33,8 +33,8 @@ declare(strict_types=1);
  * gateways wg-far-a-ipv6 and wg-far-b-ipv6. Without core it reports a skip; without a group or a gateway it fails.
  *
  * The suite does not write config.xml. Some cases change Unbound's settings, or the plugin's own section, in the
- * configuration object in memory and put them back (uu_test_model_with_unbound(), uu_test_model_with_section()), with
- * the file's md5 as the guard.
+ * configuration object in memory and put them back (uu_test_model_with_unbound(), uu_test_with_section()), with the
+ * file's md5 as the guard.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
@@ -143,57 +143,6 @@ function uu_test_model_with_unbound(callable $change, callable $body): bool
 }
 
 /**
- * $body's verdict with the plugin's own section of the configuration replaced by $section, or taken out (null), in the
- * configuration object only (never saved). The section that was there is put back where it was, whatever happens.
- * config.xml's md5 across the whole is the guard, as in uu_test_model_with_unbound().
- *
- * @param ?string $section the section's XML
- * @param callable(): bool $body
- */
-function uu_test_model_with_section(?string $section, callable $body): bool
-{
-    $config = '/conf/config.xml';
-    $before = md5_file($config);
-    $parent = dom_import_simplexml(\OPNsense\Core\Config::getInstance()->object()->OPNsense);
-    $find = function () use ($parent): ?\DOMNode {
-        foreach ($parent->childNodes as $node) {
-            if ($node->nodeName === 'UnboundUpstream') {
-                return $node;
-            }
-        }
-        return null;
-    };
-    $own = $find();
-    $next = $own?->nextSibling;
-    $ok = false;
-    try {
-        if ($own !== null) {
-            $parent->removeChild($own);
-        }
-        if ($section !== null) {
-            $new = $parent->ownerDocument->createDocumentFragment();
-            $new->appendXML($section);
-            $parent->insertBefore($new, $next);
-        }
-        $ok = (bool)$body();
-    } finally {
-        $left = $find();
-        if ($left !== null) {
-            $parent->removeChild($left);
-        }
-        if ($own !== null) {
-            $parent->insertBefore($own, $next);
-        }
-        $written = md5_file($config) !== $before;
-        if ($written) {
-            printf("  config.xml was written while the plugin's section was changed in memory: restore the "
-                . "test VM's snapshot before anything else runs\n");
-        }
-    }
-    return $ok && !$written;
-}
-
-/**
  * The plugin's section as 1.8 stored it: model version 1.0.0, without the firewall rules' two fields.
  */
 function uu_test_model_section(string $enabled, string $dryRun, string $group): string
@@ -226,7 +175,7 @@ function uu_test_model_migrated(?string $section): ?array
         return $values;
     };
     $xml = fn (): string => (string)\OPNsense\Core\Config::getInstance()->object()->OPNsense->asXML();
-    $kept = uu_test_model_with_section($section, function () use (&$got, $others, $xml): bool {
+    $kept = uu_test_with_section($section, function () use (&$got, $others, $xml): bool {
         $m = new \OPNsense\UnboundUpstream\UnboundUpstream();
         $values = $others($m);
         $text = $xml();
@@ -599,7 +548,7 @@ uu_register_suite('model', function (): int {
     );
 
     uu_check($t, 'model: rules_create and rules_enabled default to 1',
-        uu_try_case(fn (): bool => uu_test_model_with_section(null, function (): bool {
+        uu_try_case(fn (): bool => uu_test_with_section(null, function (): bool {
             $m = new \OPNsense\UnboundUpstream\UnboundUpstream();
             return $m->rules_create->isEqual('1') && $m->rules_enabled->isEqual('1');
         })));
@@ -618,6 +567,10 @@ uu_register_suite('model', function (): int {
         uu_try_case(fn (): bool => $migrates(null, '0')));
     uu_check($t, 'migration 1.1.0: a 1.0.0 section with an empty group (never set up): Enabled off',
         uu_try_case(fn (): bool => $migrates(uu_test_model_section('0', '1', ''), '0')));
+    uu_check($t, 'migration 1.1.0: a 1.0.0 section with an empty group and both fields stored as 1: Enabled stays on',
+        uu_try_case(fn (): bool => $migrates(str_replace('<failback_delay>',
+            '<rules_create>1</rules_create><rules_enabled>1</rules_enabled><failback_delay>',
+            uu_test_model_section('0', '1', '')), '1')));
     $group = uu_test_model_group_uuid('wg_test_grp');
     foreach (['a group set and enabled' => ['1', '0'], 'a group set and disabled' => ['0', '0'],
               'a group set and dry run on' => ['1', '1']] as $what => [$on, $dry]) {
