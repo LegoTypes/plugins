@@ -392,6 +392,14 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  * contract is told. The contract's grace is uu_rules_grace()'s, from the mode the state records; live is a plugin that
  * is on and not in dry run.
  *
+ * When the ruleset changed, or pfctl cut the listing short, at every try, an evaluation keeps the record made for these
+ * inputs (uu_rules_check()). The rows and the summary then come from that record's lines, so they speak for the ruleset
+ * at verified_at and not for the one in pf now. A status call never lists, so it reads verifying there.
+ *
+ * The devices of the rows come from the members and then from every gateway record. A footprint's interface is that of
+ * a record on its route's device (uu_footprints_from_state()), so it is among them, also once the state records the
+ * footprint no more.
+ *
  * @param array{enabled: bool, dry_run: bool, default: string, rules_mode: string, saved_at: ?int} $settings
  * @param array<string, array{name: string, interface: string, if: string, resolver: string, next_hop: string,
  *     disabled: bool, force_down: bool, monitor_disable: bool, monitor: string, time_period: int, interval: int,
@@ -433,11 +441,8 @@ function uu_rules_snapshot(array $settings, bool $groupFound, array $members, ar
         $record, $wall, $listRules, $pfctl);
     $rules = $pf['rules'];
     $devices = array_column($ruled, 'if', 'interface');
-    foreach ($footprints as $footprint) {
-        $route = uu_state_route_record($st, $footprint['resolver']);
-        if ($footprint['interface'] !== '' && $route !== null) {
-            $devices += [$footprint['interface'] => $route['if']];
-        }
+    foreach ($records as $gateway) {
+        $devices += [(string)($gateway['interface'] ?? '') => (string)($gateway['if'] ?? '')];
     }
     $checkState = $rules['state'] === 'missing' && $rules['lines'] === null ? 'unknown' : $rules['state'];
     $rows = uu_rules_rows($rules['confs'], $rules['lines'], $checkState, $devices);

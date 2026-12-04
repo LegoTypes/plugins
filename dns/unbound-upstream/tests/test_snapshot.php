@@ -483,7 +483,7 @@ uu_register_suite('snapshot', function (): int {
         return implode("\n", [...$lines, $last]) . "\n";
     };
     uu_check($t, 'rules: a footprint\'s rules are rows on its route\'s interface and no leftover while the state '
-        . 'records it, in block and in log; once it does not, they are',
+        . 'records it, in block and in log; once it does not, they are, still of their kind and on that interface',
         uu_try_case(function () use ($rulesOf, $log, $fpState, $fpLines): bool {
             $blockLine = 'block drop out log quick inet from any to 192.0.2.1 label "' . uu_label_footprint() . '"';
             $logLine = 'match out log inet from any to 192.0.2.1 label "' . uu_label_footprint_log('192.0.2.1') . '"';
@@ -500,7 +500,10 @@ uu_register_suite('snapshot', function (): int {
                     'footprint_log' => 'log'] && $logged['rules']['state'] === 'loaded'
                 && $logged['rules']['summary'] === 'log' && $cleared['lists'] === 0
                 && $cleared['rules']['leftovers'] === ['still in pf: a pass to 192.0.2.1',
-                    'still in pf: a log-only rule to 192.0.2.1'] && $cleared['rules']['summary'] === 'stale';
+                    'still in pf: a log-only rule to 192.0.2.1'] && $cleared['rules']['summary'] === 'stale'
+                && array_map(fn (array $row): array => [$row['kind'], $row['interface'], $row['state']],
+                    array_slice($cleared['rules']['rows'], 3)) === [['footprint_pass', 'opt9', 'leftover'],
+                        ['footprint_log', '', 'leftover']];
         }));
     uu_check($t, 'rules: only a footprint is rendered while the plugin is off',
         uu_try_case(function () use ($rulesOf, $fpState): bool {

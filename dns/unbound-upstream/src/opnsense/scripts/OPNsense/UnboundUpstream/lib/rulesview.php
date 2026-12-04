@@ -103,8 +103,8 @@ function uu_rules_row_state(array $conf, array $lines, array $devices): string
  * @param list<array<string, string|bool>> $confs uu_rule_confs()
  * @param ?list<string> $lines uu_rules_own_lines(); null: no verdict for what pf holds now
  * @param string $checkState loaded, missing, verifying or unknown
- * @param array<string, string> $devices interface key to device (opt14 => wg1), from the members and the footprints'
- *     routes
+ * @param array<string, string> $devices interface key to device (opt14 => wg1), from the members and the gateway
+ *     records
  * @return list<array{kind: string, label: string, interface: string, to: string, family: string, state: string}>
  */
 function uu_rules_rows(array $confs, ?array $lines, string $checkState, array $devices): array
@@ -149,7 +149,8 @@ function uu_rules_rows(array $confs, ?array $lines, string $checkState, array $d
 
 /**
  * One word for the rules, the first that fits. It never says that they block unless every block is in pf as written and
- * pf is on, and never that there is none, or only log-only rules, while pf holds a block of the plugin's.
+ * pf is on, never that there is none, or only log-only rules, while pf holds a block of the plugin's, and never that
+ * they log while pf holds no log-only rule of the setting.
  *
  *   pf_off     packet filtering is off, so no rule does anything, whatever pf lists
  *   unknown    pf could not be read
@@ -163,7 +164,8 @@ function uu_rules_rows(array $confs, ?array $lines, string $checkState, array $d
  *   log        in log, the rules are in pf as written, and nothing else of the plugin's is
  *   stale      in log or off, a pass or a log-only rule that the settings no longer ask for is in pf
  *   none       in off, no rule of the plugin's is in pf
- *   pending    a rule is not in pf, or not as written
+ *   pending    a rule is not in pf, or not as written; or, in block and log, the settings name no address, so there is
+ *              no rule to write
  *
  * @param string $mode a UU_RULES_* mode
  * @param ?bool $pfEnabled uu_pf_enabled()
@@ -211,5 +213,8 @@ function uu_rules_summary(string $mode, bool $enabled, bool $groupFound, ?bool $
     if ($leftovers !== []) {
         return 'stale';
     }
-    return $mode === UU_RULES_LOG ? 'log' : 'none';
+    if ($mode === UU_RULES_LOG) {
+        return $rendered === [] ? 'pending' : 'log';
+    }
+    return 'none';
 }
