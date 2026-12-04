@@ -55,7 +55,7 @@ function wanfailover_cron()
 }
 
 /**
- * The IPv6 rules, at every filter reload and whenever core lists the rules. The library is loaded in here and not with
+ * The IPv6 rules, at every filter reload. The library is loaded in here and not with
  * this file, so one that is missing or broken costs the plugin's own rules only: core's reload and the other plugins'
  * hooks go on. The line goes through logger(1), as an openlog() in core's process would replace core's syslog name.
  */

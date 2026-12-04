@@ -43,8 +43,8 @@ declare(strict_types=1);
  * name only, without persist and without a file, so a table goes with its rule and the ruleset never depends on a file
  * of the plugin's.
  *
- * Core calls the hook for a real reload and also to list the rules for display, so the hook only registers. Core's own
- * process loads this file, so it needs nothing of core's until wf6_wanted() runs.
+ * Core calls the hook at each filter reload, and the hook only registers. Core's own process loads this file, so it needs
+ * nothing of core's until wf6_wanted() runs.
  */
 
 require_once __DIR__ . '/constants.php';

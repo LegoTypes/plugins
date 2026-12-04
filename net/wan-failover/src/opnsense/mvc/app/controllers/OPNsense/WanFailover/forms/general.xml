@@ -43,7 +43,7 @@
         <id>wanfailover.ipv6_gateways</id>
         <label>IPv6 gateways</label>
         <type>select_multiple</type>
-        <help>The IPv6 gateways to watch. While one is lossy and an IPv4 WAN works, the plugin refuses outgoing IPv6 on it, so that devices use IPv4. Each must be enabled with gateway monitoring on. Empty: the plugin leaves IPv6 alone.</help>
+        <help>The IPv6 gateways to watch. While one is lossy and an IPv4 WAN works, the rules below log outgoing IPv6 on it or, once they are enabled, refuse it, so that devices use IPv4. Only saved gateways are listed. Each must be enabled with gateway monitoring on. Empty: the plugin leaves IPv6 alone.</help>
     </field>
     <field>
         <id>wanfailover.ipv6_create</id>
