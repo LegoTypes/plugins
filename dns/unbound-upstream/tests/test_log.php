@@ -549,19 +549,24 @@ uu_register_suite('log', function (): int {
         && $doc['addresses'] === ['198.51.100.10', '198.51.100.20']);
 
     /* the rules in the status, from what pf prints: the document for a mode and a listing, with the tunnel on wg-a and
-     * the counting table still in pf. over: the state, the settings, the monitors and the interfaces' names */
+     * the counting table still in pf. over: the state, the settings, more gateway records, whether
+     * the group is found, and the interfaces' names */
     $names = ['opt1' => 'WG_A', 'opt2' => "Bob's \"B\" <& co>", 'opt9' => 'WG_OLD'];
     $rulesDoc = function (string $mode, string $listing, array $over = []) use ($names): array {
         $s = uu_test_in_tunnel(uu_test_snapshot(), 'wg-a');
         $s['settings'] = ['rules_mode' => $mode] + ($over['settings'] ?? []) + $s['settings'];
-        $s['contract_input']['monitors'] = $over['monitors'] ?? [];
+        $s['contract_input']['group_found'] = $over['found'] ?? true;
+        $records = ($over['records'] ?? [])
+            + ['wg-old' => ['interface' => 'opt9', 'if' => 'wg9', 'gateway' => '192.0.2.2']];
+        /* the contract's own list, as uu_snapshot() makes it */
+        $s['contract_input']['monitors'] = array_filter(['10.2.0.1' => uu_resolver_monitors($records, '10.2.0.1')]);
         $st = $over['state'] ?? uu_test_plan_state('wg-a');
         $out = ['-si -v' => uu_pfobserve_fixture('pfctl_si_v.txt'), '-vsr' => $listing,
                 '-vvsTables' => uu_snapshot_fixture('pfctl_vvsTables.txt'),
                 '-t ' . UU_BLOCK_TABLE . ' -T show' => "   10.2.0.1\n"];
-        $pf = uu_rules_snapshot($s['settings'], true, $s['members'],
-            ['wg-old' => ['interface' => 'opt9', 'if' => 'wg9', 'gateway' => '192.0.2.2']], $st, null, $s['wall'],
-            $over['list'] ?? true, fn (array $args): array => ['out' => $out[implode(' ', $args)] ?? '', 'err' => '']);
+        $pf = uu_rules_snapshot($s['settings'], $s['contract_input']['group_found'], $s['members'], $records, $st, null,
+            $s['wall'], $over['list'] ?? true,
+            fn (array $args): array => ['out' => $out[implode(' ', $args)] ?? '', 'err' => '']);
         $s['rules'] = $pf['rules'];
         $s['contract_input']['rules'] = $pf['contract'];
         $table = uu_block_table_view($pf['block_table']['table'], $pf['block_table']['addresses'],
@@ -637,18 +642,23 @@ uu_register_suite('log', function (): int {
             }
             return true;
         }));
-    uu_check($t, '(l16) status: monitors are the gateways that have a resolver as their monitor, in log only; the '
-        . 'contract\'s verdict on them is the same in every mode',
+    uu_check($t, '(l16) status: monitors name a gateway in log only, with the plugin on, its group found and its '
+        . 'monitoring on; the contract\'s failures name it in every case, as before',
         uu_try_case(function () use ($rulesDoc): bool {
-            $monitors = ['10.2.0.1' => ['wg-a', 'wg-x'], '2001:db8:a::53' => ['wg-six']];
-            $of = fn (string $mode): array => $rulesDoc($mode, '', ['monitors' => $monitors]);
-            $log = $of(UU_RULES_LOG);
-            return $log['rules']['monitors'] === [['gateway' => 'wg-a', 'address' => '10.2.0.1'],
-                    ['gateway' => 'wg-x', 'address' => '10.2.0.1'],
-                    ['gateway' => 'wg-six', 'address' => '2001:db8:a::53']]
-                && $of(UU_RULES_BLOCK)['rules']['monitors'] === [] && $of(UU_RULES_OFF)['rules']['monitors'] === []
-                && in_array('resolver is the monitor of wg-a', $log['contract']['failures'], true)
-                && in_array('resolver is the monitor of wg-a', $of(UU_RULES_OFF)['contract']['failures'], true);
+            $x = ['interface' => 'opt7', 'if' => 'wg7', 'gateway' => '192.0.2.7', 'monitor' => '10.2.0.1'];
+            $records = ['records' => ['wg-x' => $x]];
+            $quiet = ['records' => ['wg-x' => ['monitor_disable' => '1'] + $x]];
+            $named = [['gateway' => 'wg-x', 'address' => '10.2.0.1']];
+            foreach ([[$named, UU_RULES_LOG, $records], [[], UU_RULES_LOG, $quiet], [[], UU_RULES_BLOCK, $records],
+                      [[], UU_RULES_OFF, $records], [[], UU_RULES_LOG, ['settings' => ['enabled' => false]] + $records],
+                      [[], UU_RULES_LOG, ['found' => false] + $records]] as [$want, $mode, $over]) {
+                $doc = $rulesDoc($mode, '', $over);
+                if ($doc['rules']['monitors'] !== $want
+                    || !in_array('resolver is the monitor of wg-x', $doc['contract']['failures'], true)) {
+                    return false;
+                }
+            }
+            return true;
         }));
     uu_check($t, '(l17) status: an address the plugin last used is a footprint block in block only, though the state '
         . 'records it in every mode; its rows are in block and log',

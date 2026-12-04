@@ -74,7 +74,8 @@ require_once __DIR__ . '/scratch.php';
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_snapshot(): array
@@ -118,7 +119,7 @@ function uu_test_snapshot(): array
         'contract_input' => $contract,
         'rules' => ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => [],
                     'verified_at' => 1792399000, 'record' => null, 'pf_enabled' => true, 'confs' => [], 'rows' => [],
-                    'summary' => 'blocking'],
+                    'summary' => 'blocking', 'monitors' => []],
         'block_table' => ['table' => ['addresses' => 1, 'references' => 1, 'out_block' => 37],
                           'addresses' => ['10.2.0.1']],
         'upgrade' => false,
@@ -161,7 +162,8 @@ function uu_test_snapshot(): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}} $s
  * @return array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
@@ -192,7 +194,8 @@ function uu_test_snapshot(): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_in_tunnel(array $s, string $member): array
@@ -237,7 +240,8 @@ function uu_test_in_tunnel(array $s, string $member): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}} $s
  * @param array{present: bool, gateway: string, interface: string, reject: bool, ours: bool} $route
  * @return array{now: int, wall: int,
@@ -269,7 +273,8 @@ function uu_test_in_tunnel(array $s, string $member): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_route(array $s, array $route, ?string $address = null): array
@@ -311,7 +316,8 @@ function uu_test_route(array $s, array $route, ?string $address = null): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}} $s
  * @return array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
@@ -342,7 +348,8 @@ function uu_test_route(array $s, array $route, ?string $address = null): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_resolver(array $s, string $member, string $address): array
@@ -391,7 +398,8 @@ function uu_test_resolver(array $s, string $member, string $address): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}} $s
  * @return array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
@@ -422,7 +430,8 @@ function uu_test_resolver(array $s, string $member, string $address): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_default(array $s, string $address): array
