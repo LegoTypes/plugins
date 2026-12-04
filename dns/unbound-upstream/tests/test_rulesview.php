@@ -171,6 +171,12 @@ function uu_rulesview_probe(): array
                                 'log only with the setting\'s rules in pf, so with a log-only rule of its own'
                                     => $summary !== 'log' || ($live && $mode === UU_RULES_LOG && $logsWhole),
                                 'stale only without a block' => $summary !== 'stale' || $blocks === [],
+                                'disabled and no_group never with a rule of the plugin\'s known to be in pf'
+                                    => !in_array($summary, ['disabled', 'no_group'], true) || !$live
+                                    || $listing === [],
+                                'stale with the plugin off or no group, exactly while what is in pf is no block and '
+                                    . 'no footprint asks for a rule' => ($enabled && $found) || ($summary === 'stale')
+                                    === ($pf === true && $live && $listing !== [] && $blocks === [] && $confs === []),
                                 'each block nobody asked for is a leftover row' => !$live || array_diff(array_map(
                                     fn (string $p): string => (string)preg_replace('/^(inet6?) from any to (\S+) .*$/',
                                         '$1 $2', $p), $unasked), $leftTo) === [],
@@ -455,8 +461,18 @@ uu_register_suite('rulesview', function (): int {
             ...$r('backstop leftover')], 'blocking'],
         '8: a rule missing before one of before' => ['log', true, true, true, 'missing', $r('log pending',
             'log leftover'), 'pending'],
-        '9 after 4: off with a leftover pass, the plugin off' => ['off', false, true, true, 'missing',
-            $r('pass leftover'), 'disabled'],
+        '8 before 4: the plugin off, its passes and log-only rule still in pf' => ['log', false, true, true, 'missing',
+            $r('pass leftover', 'pass leftover', 'log leftover'), 'stale'],
+        '8 before 4: no group, its passes and log-only rule still in pf' => ['log', true, false, true, 'missing',
+            $r('pass leftover', 'pass leftover', 'log leftover'), 'stale'],
+        '8 before 4: the plugin off, in block only its passes still in pf' => ['block', false, true, true, 'missing',
+            $r('pass leftover'), 'stale'],
+        '8 before 4: the plugin and the mode off, a pass still in pf' => ['off', false, true, true, 'missing',
+            $r('pass leftover'), 'stale'],
+        '3 before 8: the plugin off, a block and the passes still in pf' => ['log', false, true, true, 'missing',
+            $r('pass leftover', 'log leftover', 'backstop leftover'), 'leftover'],
+        '3 before 8: no group, a block and the passes still in pf' => ['log', true, false, true, 'missing',
+            $r('pass leftover', 'log leftover', 'backstop leftover'), 'leftover'],
     ];
     foreach ($cases as $what => [$mode, $enabled, $found, $pf, $checkState, $rows, $want]) {
         uu_check($t, "summary, $what: $want",
