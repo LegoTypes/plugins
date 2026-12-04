@@ -474,8 +474,9 @@ uu_register_suite('pfobserve', function (): int {
         }));
 
     /*
-     * log: the listing with the log-only rule as pf 26.7.10 printed it on a test VM. The IPv6 form has not been seen:
-     * it is written by analogy, in place of the IPv6 capture's blocks.
+     * log: the listing with the log-only rule as pf 26.7.10 printed it on a test VM. The two IPv6 rules are text of the
+     * same pf, put in the IPv6 capture in place of its blocks. They were read with pfctl -vvsr and stand here without
+     * the number it puts in front of a rule (@99 and @100), as pfctl -vsr prints them.
      */
     $vsrLog = uu_pfobserve_vsr_log();
     $log = fn (string $text, array $previous = []): array
@@ -485,14 +486,20 @@ uu_register_suite('pfobserve', function (): int {
     uu_check($t, 'log: the passes and the log-only rule are loaded, and nothing is left over',
         uu_try_case(fn (): bool => str_contains($vsrLog, $logLine . "\n  [ Evaluations:") && $log($vsrLog) === $none));
     $vsrLog6 = (string)preg_replace('/^block drop out log quick inet6 from any to <.*(\n  .*)*\n/m', '', $vsrV6);
-    $vsrLog6 = (string)preg_replace_callback('/^block drop out log quick inet6 from any to (\S+) label "\w+"/m',
-        fn (array $m): string => 'match out log inet6 from any to ' . $m[1] . ' label "' . uu_label_log($m[1]) . '"',
-        $vsrLog6);
+    $logLines6 = [
+        '2001:db8:a::53' => 'match out log inet6 from any to 2001:db8:a::53 label "6f0edef948d061c757ae285db2979a86"',
+        '2001:db8:b::53' => 'match out log inet6 from any to 2001:db8:b::53 label "e65dd164b9852d3fbdf6ee47b336163f"',
+    ];
+    foreach ($logLines6 as $address => $line) {
+        $vsrLog6 = (string)preg_replace('/^block drop out log quick inet6 from any to ' . $address . ' label "\w+"$/m',
+            $line, $vsrLog6);
+    }
     $log6 = fn (string $text): array => uu_pfobserve_verdict(UU_RULES_LOG, true, $text,
         [['name' => 'wg-a6', 'interface' => 'opt1', 'if' => 'wg1', 'resolver' => '2001:db8:a::53'],
          ['name' => 'wg-b6', 'interface' => 'opt2', 'if' => 'wg2', 'resolver' => '2001:db8:b::53']], $setting6);
-    uu_check($t, 'log, IPv6 (by analogy): one log-only rule per address is loaded; without one it is named missing',
-        uu_try_case(fn (): bool => substr_count($vsrLog6, "\nmatch out log inet6 from any to 2001:db8:") === 2
+    uu_check($t, 'log, IPv6: one log-only rule per address is loaded, in pf\'s own text; without one it is named missing',
+        uu_try_case(fn (): bool => uu_rules_own_lines($vsrLog6, array_map('uu_label_log', array_keys($logLines6)))
+                === array_values($logLines6)
             && !str_contains($vsrLog6, 'block') && $log6($vsrLog6) === $none
             && $log6(str_replace(uu_label_log('2001:db8:b::53'), md5('x'), $vsrLog6))
                 === $noteOf('log rule for 2001:db8:b::53 missing')));

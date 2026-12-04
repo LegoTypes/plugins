@@ -154,7 +154,7 @@ uu_register_suite('snapshot_vm', function (): int {
         && $c['foreign'] === [] && $c['unmonitored_members'] === [] && $c['monitors'] === []
         && $c['statics'] === [] && $c['fib_sync_ms'] === 1000 && $c['zone'] === $s['zone']
         && $c['cacheflush'] === false);
-    /* (c6) the generated configuration, read as core wrote it, on a base that allows both families */
+    /* (c6) the generated configuration, read as core wrote it on a machine that allows both families */
     uu_check($t, '(c6) the live unbound.conf reads do-ip4 and do-ip6 on and no outgoing interface; the contract input '
         . 'carries them with the group\'s family and no mix or mismatch',
         uu_try_case(fn (): bool => uu_unbound_conf_facts((string)uu_conf_expanded_text())
@@ -342,7 +342,7 @@ uu_register_suite('snapshot_vm', function (): int {
     $records = (new \OPNsense\Routing\Gateways())->gatewaysIndexedByName(true);
     $uuid529 = (string)($records['wg-test-529']['uuid'] ?? '');
     $p18 = null;
-    $p18ok = uu_try_case(function () use ($settings, $uuid529, &$p18): bool {
+    $p18ok = uu_try_case(function () use ($settings, $uuid529, $recorded, &$p18): bool {
         $rowed = ['rows' => [$uuid529 => '192.0.2.9']] + $settings;
         $p18 = uu_snapshot($rowed, [], null, false, $recorded);
         return true;
@@ -433,7 +433,7 @@ uu_register_suite('snapshot_vm', function (): int {
 
     /* the constants are where this VM's core keeps dpinger's and Unbound's files, so a path note means core moved
      * one; both checks judged something (a member with a loss, a readable unbound.conf) */
-    uu_check($t, 'snapshot_vm: on the base, the copied core paths match core',
+    uu_check($t, 'snapshot_vm: the copied core paths match core',
         uu_try_case(function () use ($s, $c): bool {
             $conf = uu_conf_expanded_text();
             $losses = array_map(fn (array $p): string => $p['loss'], $s['probes']);

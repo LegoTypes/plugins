@@ -29,7 +29,8 @@ declare(strict_types=1);
  *
  * The settings model: defaults, Save-time validation and the migration. Needs core's model classes and the Phalcon
  * extension, so it runs only on a disposable test VM: an OPNsense with the plugin's src/ put over the installed package,
- * and the gateway groups wg_test_grp (IPv4) and uu_far6_grp (IPv6). Anywhere else it reports a skip.
+ * the gateway group wg_test_grp (IPv4) with the gateway wg-test-429, and the gateway group uu_far6_grp (IPv6) with the
+ * gateways wg-far-a-ipv6 and wg-far-b-ipv6. Without core it reports a skip; without a group or a gateway it fails.
  *
  * The suite does not write config.xml. Some cases change Unbound's settings, or the plugin's own section, in the
  * configuration object in memory and put them back (uu_test_model_with_unbound(), uu_test_model_with_section()), with
@@ -687,7 +688,7 @@ uu_register_suite('model', function (): int {
     $gwA = uu_test_model_gateway_uuid('wg-far-a-ipv6');
     $gwB = uu_test_model_gateway_uuid('wg-far-b-ipv6');
     if ($v4 === '' || $v6 === '' || $gw429 === '' || $gwA === '' || $gwB === '') {
-        uu_check($t, 'model: the WireGuard and far-end groups and gateways are not on this box (base missing)', false);
+        uu_check($t, 'model: this machine has the gateway groups and gateways the header names', false);
         return uu_tally_report('model', $t);
     }
     uu_check(
