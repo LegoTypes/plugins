@@ -1104,7 +1104,7 @@ function wgct_edit_selftest(): int {
     $p = $plan(['nat' => ['inet' => [], 'inet6' => ['opt3']]] + $keepA);
     wgct_check($t, 'edit: the last IPv4 source unticked => both rules deleted, with a nat-missing warning',
         $p['nat']['delete'] === ['s-a1', 's-a2'] && $has($p['changes'], 'WARNING nat-missing: no IPv4'));
-    $drops = '; the inner-source block drops everything a LAN sends into this tunnel';
+    $drops = '; the rule Only NATed traffic into tunnels drops everything a LAN sends into this tunnel';
     $logs = $snap;
     $logs['rule_choices']['i-a'] = wgct_rule_with_words(wgct_rule_default(), ['inner_source' => 'log']);
     $off = $snap;
