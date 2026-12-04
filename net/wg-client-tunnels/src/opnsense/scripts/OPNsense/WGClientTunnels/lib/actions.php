@@ -591,15 +591,20 @@ function wgct_nat_only_notice(array $core, array $t, string $mode): ?array {
 }
 
 /**
- * What a person must know before WAN pins block for a tunnel with a pin that has no WAN (wgct_binding_target()): it blocks
- * the endpoint on every interface, which stops a tunnel that works, as over a gateway core knows and the configuration does
- * not. The finding wan-unavailable alone does not mean that: a disabled gateway on an enabled interface keeps its WAN. Pure.
+ * What a person must know before WAN pins block for a tunnel whose WAN the plugin cannot use (wgct_binding_target()). Two cases:
+ *   - the pin has no WAN interface: it blocks the endpoint on every interface, which stops a tunnel that works, as over a
+ *     gateway core knows and the configuration does not;
+ *   - the gateway is disabled and its interface is not: the pin keeps that interface, but core adds no static route through a
+ *     disabled gateway, so the connection may leave by another WAN, where the pin blocks it.
+ * A disabled route gives no pin. Core can lack the route in ways the configuration does not show, and of those nothing is
+ * said: a gateway that takes its address from DHCP or a router and has none yet (core 26.7 routes to the interface then, its
+ * development version adds no route), or a gateway address the WAN cannot reach as it is now, for which the route is refused. Pure.
  *
  * @param array  $core wgct_core_snapshot(), with the routes that bind the tunnel
  * @param array  $t    a record derived from it: its pins
  * @param string $mode the WAN pins' mode for the tunnel: block, log or none
  * @param bool   $chosen the WAN is being chosen for a tunnel with one peer, so no route has named it yet
- * @return list<array{level: 'block'|'warn'|'info', text: string, page: string, id: string}> one for each endpoint with such a pin;
+ * @return list<array{level: 'block'|'warn'|'info', text: string, page: string, id: string}> one for each endpoint with such a WAN;
  *         none when the pins do not block. With several peers each names its endpoint, as the others may keep working
  */
 function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen = false): array {
@@ -610,7 +615,7 @@ function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen 
     $notices = [];
     foreach (array_unique(array_column($t['pins']['wan'], 0)) as $ip) {
         $target = wgct_binding_target($core, $gateways[$ip], (string)wgct_ip_family($ip));
-        if ($target['interface'] !== null) {
+        if ($target['problem'] === null) {
             continue;
         }
         [$wan, $server, $who] = match (true) {
@@ -618,8 +623,9 @@ function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen 
             count($t['pins']['peers']) > 1 => ["that the route to {$ip} names", $ip, 'that peer'],
             default => ["that this tunnel's route names", 'its server', 'the tunnel'],
         };
+        [$but, $if] = $target['interface'] === null ? ['', ''] : [" but that WAN's", ' if the connection leaves by another one'];
         $notices[] = wgct_notice('warn', "The plugin cannot use the WAN {$wan}: {$target['problem']}. Until that is fixed, WAN pins would block the tunnel's"
-            . " connection to {$server} on every interface, and {$who} would stop working. Fix it first, or turn Enabled off for WAN pins.", 'gateways');
+            . " connection to {$server} on every interface{$but}, and {$who} would stop working{$if}. Fix it first, or turn Enabled off for WAN pins.", 'gateways');
     }
     return $notices;
 }
@@ -2092,6 +2098,11 @@ function wgct_actions_selftest(): int {
     $cutOff = fn (string $detail, string $wan = "that this tunnel's route names", string $server = 'its server', string $who = 'the tunnel'): array => ['level' => 'warn',
         'text' => "The plugin cannot use the WAN {$wan}: {$detail}. Until that is fixed, WAN pins would block the tunnel's connection to {$server}"
             . " on every interface, and {$who} would stop working. Fix it first, or turn Enabled off for WAN pins.", 'page' => 'gateways', 'id' => ''];
+    /* the same for a disabled gateway whose interface is enabled */
+    $otherWan = fn (string $gateway, string $wan = "that this tunnel's route names", string $server = 'its server', string $who = 'the tunnel'): array => ['level' => 'warn',
+        'text' => "The plugin cannot use the WAN {$wan}: {$gateway} or its interface is disabled. Until that is fixed, WAN pins would block the tunnel's connection to"
+            . " {$server} on every interface but that WAN's, and {$who} would stop working if the connection leaves by another one. Fix it first, or turn Enabled"
+            . ' off for WAN pins.', 'page' => 'gateways', 'id' => ''];
     $chosen = fn (string $wan): array => $cutOff("{$wan} or its interface is disabled", 'chosen for this tunnel');
     $wanOff = function (array $s, string $interface): array {
         $s['core']['interfaces'][$interface]['enable'] = false;
@@ -2109,8 +2120,10 @@ function wgct_actions_selftest(): int {
         && wgct_plan_create($wanOff($snap, 'opt1'), $req, $conf)['notices'] === [$chosen('WAN_A')]
         && wgct_plan_create($wanOff($routed, 'opt1'), $req, $conf)['notices'] === [$chosen('WAN_A')]
         && wgct_plan_create($wanOff($routed, 'opt1'), $req, $conf)['route']['action'] === 'keep');
-    wgct_check($t, 'create: only the gateway of the WAN chosen is disabled => its pin lets that WAN through, so no such notice',
-        wgct_plan_create($gwOff($snap, 'WAN_A'), $req, $conf)['errors'] === [] && wgct_plan_create($gwOff($snap, 'WAN_A'), $req, $conf)['notices'] === []);
+    wgct_check($t, 'create: only the gateway of the WAN chosen is disabled => the notice says that WAN pins would block every other interface; not at log only',
+        wgct_plan_create($gwOff($snap, 'WAN_A'), $req, $conf)['errors'] === []
+        && wgct_plan_create($gwOff($snap, 'WAN_A'), $req, $conf)['notices'] === [$otherWan('WAN_A', 'chosen for this tunnel')]
+        && wgct_plan_create($gwOff($snap, 'WAN_A'), $pinChoice('log') + $req, $conf)['notices'] === []);
     wgct_check($t, 'create: the same with WAN pins at log only or left to the user => no such notice',
         wgct_plan_create($wanOff($snap, 'opt1'), $pinChoice('log') + $req, $conf)['notices'] === []
         && wgct_plan_create($wanOff($snap, 'opt1'), $pinChoice('off') + $req, $conf)['notices'] === []);
@@ -2207,9 +2220,9 @@ function wgct_actions_selftest(): int {
     wgct_check($t, 'rebind: to a WAN whose interface is disabled => accepted, with the notice that the WAN pins that start would cut the tunnel off',
         wgct_plan_rebind($wanOff($moved, 'opt2'), 'i-a', 'WAN_B', 'r-a')['errors'] === []
         && wgct_plan_rebind($wanOff($moved, 'opt2'), 'i-a', 'WAN_B', 'r-a')['notices'] === [$chosen('WAN_B')]);
-    wgct_check($t, 'rebind: to a WAN of which only the gateway is disabled => its pin lets that WAN through, so no such notice',
+    wgct_check($t, 'rebind: to a WAN of which only the gateway is disabled => the notice says that the WAN pins would block every other interface',
         wgct_plan_rebind($gwOff($moved, 'WAN_B'), 'i-a', 'WAN_B', '')['errors'] === []
-        && wgct_plan_rebind($gwOff($moved, 'WAN_B'), 'i-a', 'WAN_B', '')['notices'] === []);
+        && wgct_plan_rebind($gwOff($moved, 'WAN_B'), 'i-a', 'WAN_B', '')['notices'] === [$otherWan('WAN_B', 'chosen for this tunnel')]);
     $log = $wanOff($moved, 'opt2');
     $log['rule_choices']['i-a'] = wgct_rule_with(wgct_rule_default(), 'wan_pins', 'log');
     $tunOff = $wanOff($moved, 'opt2');
@@ -2358,6 +2371,7 @@ function wgct_actions_selftest(): int {
     };
     $unusable = [
         'a gateway that was never saved' => [$routeVia('WAN_DHCP'), $cutOff('WAN_DHCP is not a saved gateway; save it once on System > Gateways')],
+        'a disabled gateway, whose interface is enabled' => [$gwOff($site, 'WAN_A'), $otherWan('WAN_A')],
         'a disabled WAN interface' => [$wanOff($site, 'opt1'), $cutOff('WAN_A or its interface is disabled')],
         'a disabled gateway on a disabled interface' => [$gwOff($wanOff($site, 'opt1'), 'WAN_A'), $cutOff('WAN_A or its interface is disabled')],
         'an IPv4 gateway for an IPv6 endpoint' => [$routeVia('WAN_A', '2001:db8:5::1'), $cutOff('WAN_A is IPv4; an IPv6 endpoint needs an IPv6 gateway')],
@@ -2388,10 +2402,15 @@ function wgct_actions_selftest(): int {
             && wgct_plan_rules($stored($s, 'block'), 'i-x', ['wan_pins' => 'log', 'inner_source' => 'keep'], $switches)['notices'] === []
             && wgct_plan_rules($stored($s, 'block'), 'i-x', ['wan_pins' => 'keep', 'inner_source' => 'log'], $switches)['notices'] === []);
     }
-    $p = $adopt($gwOff($site, 'WAN_A'));
-    wgct_check($t, "adopt and rules: only the gateway is disabled, so the pin lets its WAN through => no such notice, and Adopt keeps the finding's sentence",
-        !$has($texts($p), $cuts) && $has($texts($p, 'warn'), $step)
-        && wgct_plan_rules($stored($gwOff($site, 'WAN_A'), 'log'), 'i-x', $toBlock, $switches)['notices'] === []);
+    $s = $site;
+    $s['core']['gateways']['WAN_A']['gateway'] = '';
+    wgct_check($t, 'adopt and rules: a saved gateway that takes its address from DHCP => no such notice, as only the running system knows whether it has one',
+        !$has($texts($adopt($s)), $cuts) && !$has($texts($adopt($s)), $step)
+        && wgct_plan_rules($stored($s, 'log'), 'i-x', $toBlock, $switches)['notices'] === []);
+    $s = $gwOff($site, 'WAN_A');
+    $s['core']['routes']['r-x']['enabled'] = false;
+    wgct_check($t, 'adopt and rules: the route is disabled too => the tunnel has no WAN pin, so no such notice',
+        !$has($texts($adopt($s)), $cuts) && wgct_plan_rules($stored($s, 'log'), 'i-x', $toBlock, $switches)['notices'] === []);
     wgct_check($t, 'adopt and rules: a WAN that can carry the tunnel => no such notice',
         !$has($texts($adopt($site)), $cuts) && wgct_plan_rules($stored($site, 'log'), 'i-x', $toBlock, $switches)['notices'] === []);
     $s = $routeVia('WAN_DHCP');
@@ -2405,6 +2424,11 @@ function wgct_actions_selftest(): int {
     wgct_check($t, 'adopt and rules: several peers, one with a WAN the plugin cannot use => the notice names that peer alone, and does not say the tunnel stops',
         array_values(array_filter($p['notices'], fn (array $n): bool => str_contains($n['text'], $cuts))) === [$one] && $p['notices'][0]['level'] === 'block'
         && wgct_plan_rules($stored($s, 'log'), 'i-x', $toBlock, $switches)['notices'] === [$one] && !$has($texts($adopt($s, $logPins)), $cuts));
+    $s = $gwOff($site, 'WAN_A');
+    $s['core']['instances']['i-x']['peers'] = ['p-x', 'p-b'];
+    wgct_check($t, 'adopt: several peers, one over a disabled gateway => the notice names that peer alone',
+        array_values(array_filter($adopt($s)['notices'], fn (array $n): bool => str_contains($n['text'], $cuts)))
+            === [$otherWan('WAN_A', 'that the route to 203.0.113.200 names', '203.0.113.200', 'that peer')]);
 
     /* the NAT-only notice */
     $derive = fn (array $s): array => wgct_derive($s['core'], ['i-x'])['tunnels'][0];
