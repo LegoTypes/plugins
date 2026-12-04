@@ -2239,7 +2239,7 @@ function uu_test_apply_cases(array &$t): void
         $calls !== null && uu_test_logged($calls, LOG_ERR, 'the filter reload failed', 'configctl exit 1', 'exited 1',
             'next filter reload') && !uu_test_logged($calls, LOG_NOTICE, 'queued'));
     $out = null;
-    $ok = uu_try_case(function () use (&$out): bool {
+    $ok = uu_try_case(function () use ($ctl, &$out): bool {
         $r = uu_test_runner([$ctl => [0, "C18B2884-B530-40E4-AE7F-761324E280F5x\n"]]);
         $out = uu_core_command('filter reload', UU_CORE_FILTER_RELOAD, $r['run'], true)['path'];
         return true;

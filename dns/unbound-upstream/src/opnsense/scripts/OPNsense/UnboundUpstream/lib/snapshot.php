@@ -396,9 +396,10 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  * inputs (uu_rules_check()). The rows and the summary then come from that record's lines, so they speak for the ruleset
  * at verified_at and not for the one in pf now. A status call never lists, so it reads verifying there.
  *
- * The devices of the rows come from the members and then from every gateway record. A footprint's interface is that of
- * a record on its route's device (uu_footprints_from_state()), so it is among them, also once the state records the
- * footprint no more.
+ * The devices of the rows come from the members, then from the footprints' own routes, then from every gateway record.
+ * An interface with 6rd or 6to4 has a second device for IPv6 (core's Util::getRealInterface()), so a record alone could
+ * name the IPv4 one for an IPv6 footprint. The records name the interface of a footprint's rules once the state records
+ * the footprint no more.
  *
  * @param array{enabled: bool, dry_run: bool, default: string, rules_mode: string, saved_at: ?int} $settings
  * @param array<string, array{name: string, interface: string, if: string, resolver: string, next_hop: string,
@@ -441,6 +442,12 @@ function uu_rules_snapshot(array $settings, bool $groupFound, array $members, ar
         $record, $wall, $listRules, $pfctl);
     $rules = $pf['rules'];
     $devices = array_column($ruled, 'if', 'interface');
+    foreach ($footprints as $footprint) {
+        $route = uu_state_route_record($st, $footprint['resolver']);
+        if ($footprint['interface'] !== '' && $route !== null) {
+            $devices += [$footprint['interface'] => $route['if']];
+        }
+    }
     foreach ($records as $gateway) {
         $devices += [(string)($gateway['interface'] ?? '') => (string)($gateway['if'] ?? '')];
     }
