@@ -50,6 +50,18 @@
         <help>Source networks routed to the firewall whose clients use it for DNS, such as a Tailscale tailnet (100.64.0.0/10 and fd7a:115c:a1e0::/48). They get REFUSED for internet names while no member is usable; local names still resolve. A tailnet only fails closed if the firewall is its only global nameserver.</help>
     </field>
     <field>
+        <id>unboundupstream.notify</id>
+        <label>Notify on switch</label>
+        <type>checkbox</type>
+        <help>POST each switch between a member and the fallback to the URL below as JSON, for example to a Home Assistant webhook.</help>
+    </field>
+    <field>
+        <id>unboundupstream.notify_url</id>
+        <label>Notify URL</label>
+        <type>text</type>
+        <help>The http or https URL that receives each switch.</help>
+    </field>
+    <field>
         <type>header</type>
         <label>Firewall rules</label>
     </field>
@@ -64,17 +76,5 @@
         <label>Enabled: firewall rules</label>
         <type>checkbox</type>
         <help>On: the rules block. Off: log only. The rules are in the same place and log what they would block, and the tunnel is used all the same. Look at them under Firewall rules below before you turn this on.</help>
-    </field>
-    <field>
-        <id>unboundupstream.notify</id>
-        <label>Notify on switch</label>
-        <type>checkbox</type>
-        <help>POST each switch between a member and the fallback to the URL below as JSON, for example to a Home Assistant webhook.</help>
-    </field>
-    <field>
-        <id>unboundupstream.notify_url</id>
-        <label>Notify URL</label>
-        <type>text</type>
-        <help>The http or https URL that receives each switch.</help>
     </field>
 </form>
