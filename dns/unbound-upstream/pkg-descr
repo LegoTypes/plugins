@@ -4,20 +4,56 @@ Forwards Unbound's root zone to a resolver that is reached through a
 gateway group, using the group's best member, and switches to another
 member when the best one changes. Each member can have its own resolver,
 or use a default one, IPv4 or IPv6 (one family per group). The resolver
-is reached by a host route and a firewall rule the plugin adds for it, so
-its queries leave through that member's tunnel and never the WAN.
+is reached by a host route the plugin adds for it, through that member's
+tunnel, and the plugin's firewall rules keep its queries off the WAN.
 
 - When no member is usable or the resolver stops answering, the root zone
   returns to Unbound's own forwarders (or to recursion), without flushing
   the cache; a recovered member is used again only after a failback delay
 - Plan and log only (dry run) is the default; nothing changes in Unbound
   or the routing table until it is turned off
+- The firewall rules can only log at first, so that you can look at them
+  in their place before they block, or be left to you
 - Never writes the configuration at run time: the only writer is Save
 - Can POST each switch to a URL, and has a read-only status privilege
   for pollers such as Home Assistant
 
 Plugin Changelog
 ================
+
+1.9
+
+* The firewall rules have two boxes of their own, under Firewall rules
+  in the settings. With "Enabled: firewall rules" off they are log only:
+  the same passes, and in the place of the blocks one rule per resolver
+  that logs what the blocks would stop and stops nothing. With "Create
+  firewall rules" off the plugin writes none, and they are left to you.
+  The tunnel is used in each case
+* An upgrade changes nothing on an install that is set up, also one that
+  is disabled or in dry run: its rules go on blocking. A new install, and
+  one where no gateway group was ever set, starts with log only
+* The page has a table of the firewall rules in place of the "Rules
+  loaded" row: each rule with its interface, its address, its state in pf
+  and its ID. A line above it says whether they block, from what pf
+  holds. Links open the full list of rules, one rule, and its log
+* Apply asks first when it would start to use the tunnel without rules
+  that block, and names the resolvers. Cancel saves nothing
+* Rules that are missing or wrong refuse tunnel mode only when they are
+  set to block. For a minute after the change to blocking is saved, rules
+  that pf does not hold yet are a note, so DNS stays in the tunnel
+* Dry run is about Unbound and the routes alone. As before, the firewall
+  rules are written in dry run too, now as the two boxes say
+* The rules for an address the plugin last used follow the boxes as well
+* The plugin's log has a line when the rules start to block, start to
+  only log, or are no longer written
+* Status: rules_loaded means that pf holds what the settings ask for. It
+  no longer means that the rules block, so a poller reads rules.mode
+  (block, log or off) beside it. In log and off, counter_armed is false
+  and blocked is null. New keys under rules: mode, summary, leftovers,
+  rows and monitors. Every other key is as it was
+* The page says "Status unavailable." when the firewall has not answered
+  for 30 s, instead of showing the last status
+* The state file converts on read
 
 1.8_2
 
