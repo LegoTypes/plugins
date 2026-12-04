@@ -374,12 +374,23 @@ uu_register_suite('wiring', function (): int {
         }));
     uu_check($t, 'page: an ID is a link only for a rule that pf holds, names are set as text, and pf\'s name of the '
         . 'counting table is never shown',
-        str_contains($script, "var ruleInPf = ['pass', 'blocking', 'log', 'wrong', 'leftover'];")
-        && str_contains($script, 'if ($.inArray(rule.state, ruleInPf) === -1) {')
+        str_contains($script, "return \$.inArray(rule.state, ['pass', 'blocking', 'log', 'wrong', 'leftover']) !== -1;")
+        && str_contains($script, 'if (!ruleInPf(rule)) {')
         && str_contains($script, "\$('<td/>').text(rule.interface === '' ? tr(\"{{ lang._('any') }}\") : "
             . 'plain(rule.interface_name))')
-        && str_contains($script, "\$('<td/>').text(rule.kind === 'count' ? "
-            . "tr(\"{{ lang._('the resolvers\\' addresses') }}\") : plain(rule.to))"));
+        && str_contains($script, "if (rule.kind !== 'count') {\n                return plain(rule.to);\n")
+        && str_contains($script, "return rule.family === 'inet6' ? tr(\"{{ lang._('the resolvers\\' IPv6 addresses') "
+            . "}}\") : tr(\"{{ lang._('the resolvers\\' IPv4 addresses') }}\");")
+        && substr_count($script, 'plain(rule.to)') === 1);
+    uu_check($t, 'page: while packet filtering is off no rule that pf holds reads as pass or blocking, also when the '
+        . 'rows are the same as before',
+        str_contains($script, "return pfOff && ruleInPf(rule) ? tr(\"{{ lang._('packet filtering is off') }}\") : ")
+        && str_contains($script, "showRuleRows(rules.rows, rules.summary === 'pf_off');")
+        && str_contains($script, 'var now = JSON.stringify([rows, pfOff]);')
+        && substr_count($script, 'ruleStates[') === 1);
+    uu_check($t, 'page: every rule but a pass has a link to its log',
+        str_contains($script, "if (rule.kind !== 'pass' && rule.kind !== 'footprint_pass') {\n"
+            . "                cell.append(' ', \$('<small/>').append(link("));
     uu_check($t, 'page: without a status the rules are hidden, so an old state is never left standing',
         str_contains($script, "var known = status === 'success' && \$.isPlainObject(data) && "
             . "data.status !== 'failed';\n"
