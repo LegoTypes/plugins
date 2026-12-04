@@ -122,7 +122,8 @@ wf_register_suite('view', function (): int {
         && str_contains($script, "if (row.unsure) { return (row.state === 'in_service' ? ipv6Unsure : ipv6Pending)[row.unsure]; }"));
     wf_check($t, 'a gateway that can have no rule says why', $missing(['none: the plugin is off', 'none: the gateway is disabled',
         'none: its interface is off or has no device', 'none: pf cannot take its name']) === []
-        && $keys('ipv6NoRule') === ['disabled', 'interface', 'name']);
+        && $keys('ipv6NoRule') === ['disabled', 'interface', 'name']
+        && str_contains($script, "ipv6NoRule[row.no_rule] || ''"));
     wf_check($t, 'rules of a deselected gateway have a note, and the box is there for it alone', $missing(['IPv6 rules of a gateway that is no '
         . 'longer selected are still in pf. They go with the next evaluation or filter reload.', 'The IPv6 status could not be read: %s']) === []
         && str_contains($script, 'return usesIpv6(data) || (!!data.ipv6 && data.ipv6.deselected);')
@@ -147,14 +148,31 @@ wf_register_suite('view', function (): int {
         && str_contains($script, "enabledFollows(field('ipv6_gateways'), field('ipv6_create'), ")
         && str_contains($script, "enabledFollows(field('ipv6_gateways').add(field('ipv6_create')), field('ipv6_enabled'), "));
     wf_check($t, 'the question on Apply has its texts and can only be left by a button', $missing(['IPv6 will be refused now',
-        '%s is lossy at the moment. After Apply, its open IPv6 connections end and devices use IPv4.', 'Cancel', 'Apply']) === []
+        'IPv6 may be refused now', '%s is lossy at the moment. After Apply, its open IPv6 connections end and devices use IPv4.',
+        '%s has not been checked yet. If it is lossy now, its open IPv6 connections end after Apply and devices use IPv4.',
+        'Cancel', 'Apply']) === []
         && str_contains($script, 'closable: false,') && str_contains($script, 'if (dialog.isOpened()) {'));
-    wf_check($t, 'it is asked when the form asks for refusing, the saved one did not, and a gateway selected in it is lossy by a fresh status',
-        str_contains($script, "return on('enabled') && !on('dry') && on('ipv6_create') && on('ipv6_enabled') && ipv6Selected().length > 0;")
-        && str_contains($script, 'if (!asksRefusing() || refusingSaved) {')
-        && str_contains($script, "refreshHolds(function () {\n                var names = asksRefusing() ? lossySelected() : [];")
-        && str_contains($script, "return row.state.indexOf('lossy') === 0 && \$.inArray(plain(row.name), selected) !== -1 ? plain(row.name) : null;")
+    wf_check($t, 'it is asked about each gateway that the form refuses on and the saved settings do not, after a status asked for then',
+        str_contains($script, "return on('enabled') && !on('dry') && on('ipv6_create') && on('ipv6_enabled') ? ipv6Selected().get() : [];")
+        && str_contains($script, 'return $.inArray(option.value, refusingSaved) === -1;')
+        && str_contains($script, 'if (newlyRefusing().length === 0) {')
+        && str_contains($script, 'refreshHolds(function (data) {')
+        && str_contains($script, "            refusingSaved = refusingIds();\n        });\n")
+        && str_contains($script, '$.each(newlyRefusing(), function (i, option) {')
         && str_contains($script, 'function () { refusingSaved = refusing; dfObj.resolve(); }'));
+    wf_check($t, 'the title says that IPv6 will be refused only when one of them is lossy',
+        str_contains($script, "lossy = lossy || about === 'lossy';") && str_contains($script, "title: asText(lossy ? tr(\"{{ lang._('IPv6 "
+            . "will be refused now') }}\") : tr(\"{{ lang._('IPv6 may be refused now') }}\")),"));
+    preg_match('/function questionAbout\(option, data\) \{\n(.*?)\n        \}\n/s', $script, $about);
+    wf_check($t, 'a gateway that the status cannot answer for is in the question, one that can have no rule or is never judged is not',
+        array_values(array_map('trim', preg_grep('/^\s*(if|return)\b/', explode("\n", $about[1] ?? '')))) === [
+            'if (!isStatus(data) || !data.ipv6) { return unchecked; }',
+            'if ($.inArray(option.value, data.ipv6.unresolved) !== -1) { return null; }',
+            'if (!row) { return unchecked; }',
+            'if (row.no_rule || row.unjudgeable) { return null; }',
+            "if (row.state.indexOf('lossy') === 0) { return 'lossy'; }",
+            'return !data.enabled || row.judgement === null ? unchecked : null;',
+        ] && !str_contains($script, 'ipv6Rows'));
     wf_check($t, 'the page asks for the status again by itself only with something about IPv6 to show',
         substr_count($script, 'setInterval(') === 1 && str_contains($script, "setInterval(function () {\n            if (!watching || document.hidden) { return; }\n")
         && str_contains($script, "\$(document).on('visibilitychange', function () {\n            if (!watching || document.hidden) { return; }\n"));

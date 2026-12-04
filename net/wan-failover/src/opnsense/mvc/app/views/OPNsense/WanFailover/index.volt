@@ -192,12 +192,9 @@
         function hasIpv6(data) {
             return usesIpv6(data) || (!!data.ipv6 && data.ipv6.deselected);
         }
-        /* the rows of the last status, for the question on Apply */
-        var ipv6Rows = [];
         function showIpv6(data) {
             var shown = hasIpv6(data);
             $('#wanfailover-ipv6-box').toggle(shown);
-            ipv6Rows = shown ? data.ipv6.rows : [];
             if (!shown) {
                 return;
             }
@@ -226,7 +223,11 @@
         var askedAt = 0;
         /* whether the last status had something about IPv6: the page then keeps itself current */
         var watching = false;
-        /* done, when given, runs once the reply is there, also when there is no status in it */
+        /* whether a reply has a status in it: a request that failed has no WANs */
+        function isStatus(data) {
+            return !!data && data.status !== 'failed' && !!data.wans;
+        }
+        /* done, when given, runs with the reply once it is there, also when there is no status in it */
         function refreshHolds(done) {
             var request = ++asked;
             askedAt = Date.now();
@@ -237,13 +238,12 @@
                         showStatus(data);
                     }
                 } finally {
-                    if (done) { done(); }
+                    if (done) { done(data); }
                 }
             });
         }
         function showStatus(data) {
-            /* a request that failed has no WANs in it */
-            if (!data || data.status === 'failed' || !data.wans) {
+            if (!isStatus(data)) {
                 showNoStatus();
                 return;
             }
@@ -300,39 +300,61 @@
         enabledFollows(field('ipv6_gateways').add(field('ipv6_create')), field('ipv6_enabled'), function () {
             return ipv6Selected().length > 0 && field('ipv6_create').prop('checked');
         });
-        /* whether the form asks for refusing: the rules then act as soon as a gateway is lossy */
-        function asksRefusing() {
+        /* the options of the gateways that the form refuses on: their rules act as soon as the gateway is lossy */
+        function refusingIn() {
             var on = function (name) { return field(name).prop('checked'); };
-            return on('enabled') && !on('dry') && on('ipv6_create') && on('ipv6_enabled') && ipv6Selected().length > 0;
+            return on('enabled') && !on('dry') && on('ipv6_create') && on('ipv6_enabled') ? ipv6Selected().get() : [];
         }
-        /* the gateways that are selected in the form and lossy, by the last status */
-        function lossySelected() {
-            var selected = ipv6Selected().map(function () { return $(this).text(); }).get();
-            return $.map(ipv6Rows, function (row) {
-                return row.state.indexOf('lossy') === 0 && $.inArray(plain(row.name), selected) !== -1 ? plain(row.name) : null;
+        /* the UUIDs of those that the settings last read or saved refuse on: about them there is nothing new to ask */
+        var refusingSaved = [];
+        function refusingIds() {
+            return $.map(refusingIn(), function (option) { return option.value; });
+        }
+        function newlyRefusing() {
+            return $.grep(refusingIn(), function (option) {
+                return $.inArray(option.value, refusingSaved) === -1;
             });
         }
-        /* whether the settings last read or saved ask for refusing: there is then nothing new to ask about */
-        var refusingSaved = false;
+        /* what the question says of a gateway, by a status: that it is lossy, or that this is not known; null for one that does
+           not belong in it. Not known is a gateway that has no row, as it is not saved yet, one that no evaluation has judged,
+           each of them while the plugin is off, and each of them without a status. One that can have no rule or is never
+           judged is never refused */
+        function questionAbout(option, data) {
+            var unchecked = 'unchecked';
+            if (!isStatus(data) || !data.ipv6) { return unchecked; }
+            if ($.inArray(option.value, data.ipv6.unresolved) !== -1) { return null; }
+            var row = $.grep(data.ipv6.rows, function (r) { return plain(r.name) === $(option).text(); })[0];
+            if (!row) { return unchecked; }
+            if (row.no_rule || row.unjudgeable) { return null; }
+            if (row.state.indexOf('lossy') === 0) { return 'lossy'; }
+            return !data.enabled || row.judgement === null ? unchecked : null;
+        }
         mapDataToFormUI({'frm_general': '/api/wanfailover/settings/get'}).done(function () {
             formatTokenizersUI();
             $('.selectpicker').selectpicker('refresh');
-            refusingSaved = asksRefusing();
+            refusingSaved = refusingIds();
         });
-        /* the question before IPv6 is refused at once, as a selected gateway is lossy now, by a fresh status. apply runs on
-           Apply, cancel on Cancel, which are the only ways out. The form can change until the status is there, so it is read
-           then: when there is nothing to warn of, nothing is asked */
+        var ipv6Questions = {
+            'lossy': tr("{{ lang._('%s is lossy at the moment. After Apply, its open IPv6 connections end and devices use IPv4.') }}"),
+            'unchecked': tr("{{ lang._('%s has not been checked yet. If it is lossy now, its open IPv6 connections end after Apply and devices use IPv4.') }}")
+        };
+        /* the question before IPv6 is refused at once, as a selected gateway is lossy now or may be, by a status asked for here.
+           apply runs on Apply, cancel on Cancel, which are the only ways out. The form can change until the status is there, so
+           it is read then: when there is nothing to warn of, nothing is asked */
         function askRefusing(apply, cancel) {
-            refreshHolds(function () {
-                var names = asksRefusing() ? lossySelected() : [];
-                if (names.length === 0) {
+            refreshHolds(function (data) {
+                var message = $('<div/>');
+                var lossy = false;
+                $.each(newlyRefusing(), function (i, option) {
+                    var about = questionAbout(option, data);
+                    if (about === null) { return; }
+                    lossy = lossy || about === 'lossy';
+                    message.append($('<p/>').append(asText(fill(ipv6Questions[about], [$(option).text()]))));
+                });
+                if (message.children().length === 0) {
                     apply();
                     return;
                 }
-                var message = $('<div/>');
-                $.each(names, function (i, name) {
-                    message.append($('<p/>').append(asText(fill(tr("{{ lang._('%s is lossy at the moment. After Apply, its open IPv6 connections end and devices use IPv4.') }}"), [name]))));
-                });
                 /* a dialog that is closing still takes clicks while it fades, so only the first click counts */
                 var answer = function (run) {
                     return function (dialog) {
@@ -344,7 +366,7 @@
                 };
                 BootstrapDialog.show({
                     type: BootstrapDialog.TYPE_WARNING,
-                    title: asText(tr("{{ lang._('IPv6 will be refused now') }}")),
+                    title: asText(lossy ? tr("{{ lang._('IPv6 will be refused now') }}") : tr("{{ lang._('IPv6 may be refused now') }}")),
                     message: message,
                     closable: false,
                     buttons: [
@@ -358,10 +380,10 @@
             onPreAction: function () {
                 var dfObj = new $.Deferred();
                 var save = function () {
-                    var refusing = asksRefusing();
+                    var refusing = refusingIds();
                     saveFormToEndpoint('/api/wanfailover/settings/set', 'frm_general', function () { refusingSaved = refusing; dfObj.resolve(); }, true, function () { dfObj.reject(); });
                 };
-                if (!asksRefusing() || refusingSaved) {
+                if (newlyRefusing().length === 0) {
                     save();
                 } else {
                     /* off until the settings are saved or not: a click before that would ask again, about a save that its
