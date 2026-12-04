@@ -28,7 +28,6 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-
 /*
  * When IPv6 on a gateway goes out and comes back, and what pf's tables should hold for it.
  */
@@ -110,37 +109,37 @@ wf_register_suite('ipv6', function (): int {
     foreach (['disabled', 'monitor_disable', 'force_down'] as $flag) {
         $off = wf_t_6row('opt2', [$flag => true]);
         wf_check($t, "a gateway with {$flag} is excluded, whether it was out or not",
-            wf6_decide($off, WF_BAD, false, false, $clean, $now, $fresh) === $excluded
-            && wf6_decide($off, WF_BAD, true, false, $clean, $now, $fresh) === $excluded);
+            wf6_decide($off, WF_BAD, false, false, false, $clean, $now, $fresh) === $excluded
+            && wf6_decide($off, WF_BAD, true, false, false, $clean, $now, $fresh) === $excluded);
     }
     wf_check($t, 'an excluded gateway is never out, whether it was out or not, also when it reads clean',
-        wf6_decide($g, WF_BAD, false, true, $clean, $now, $fresh) === $excluded
-        && wf6_decide($g, WF_BAD, true, true, $clean, $now, $fresh) === $excluded
-        && wf6_decide($g, WF_CLEAN, true, true, $clean, $now, $fresh) === $excluded);
+        wf6_decide($g, WF_BAD, false, true, false, $clean, $now, $fresh) === $excluded
+        && wf6_decide($g, WF_BAD, true, true, false, $clean, $now, $fresh) === $excluded
+        && wf6_decide($g, WF_CLEAN, true, true, false, $clean, $now, $fresh) === $excluded);
 
     wf_check($t, 'was out and reads clean: back, also when every IPv4 WAN has failed',
-        wf6_decide($g, WF_CLEAN, true, false, $clean, $now, $fresh) === $in
-        && wf6_decide($g, WF_CLEAN, true, false, $failed, $now, $fresh) === $in);
+        wf6_decide($g, WF_CLEAN, true, false, false, $clean, $now, $fresh) === $in
+        && wf6_decide($g, WF_CLEAN, true, false, false, $failed, $now, $fresh) === $in);
     wf_check($t, 'was out and every IPv4 WAN has positively failed: back, as there is no IPv4',
-        wf6_decide($g, WF_BAD, true, false, $failed, $now, $fresh) === $noIpv4);
+        wf6_decide($g, WF_BAD, true, false, false, $failed, $now, $fresh) === $noIpv4);
     wf_check($t, 'was out and no IPv4 WAN is selected: back, as there is no IPv4',
-        wf6_decide($g, WF_BAD, true, false, [], $now, $fresh) === $noIpv4);
+        wf6_decide($g, WF_BAD, true, false, false, [], $now, $fresh) === $noIpv4);
     wf_check($t, 'was out and one IPv4 WAN has not failed: still out',
-        wf6_decide($g, WF_BAD, true, false, ['WAN_B' => $restarted['WAN_B']] + $failed, $now, $fresh) === $out);
+        wf6_decide($g, WF_BAD, true, false, false, ['WAN_B' => $restarted['WAN_B']] + $failed, $now, $fresh) === $out);
     foreach ([WF_BAD, WF_UNAVAILABLE, WF_MARGINAL, WF_UNKNOWN] as $reading) {
         wf_check($t, "was out and reads {$reading}: still out, as only a clean window brings it back",
-            wf6_decide($g, $reading, true, false, $clean, $now, $fresh) === $out);
+            wf6_decide($g, $reading, true, false, false, $clean, $now, $fresh) === $out);
     }
     wf_check($t, 'a lost IPv4 packet on the same link does not bring IPv6 back',
-        wf6_decide($same, WF_BAD, true, false,
+        wf6_decide($same, WF_BAD, true, false, false,
             ['WAN_A' => wf_t_6wan('wan', WF_MARGINAL, WF_MARGINAL, ['raw_loss' => 1.7])] + $clean, $now, $fresh) === $out);
     wf_check($t, 'an IPv4 monitor that has just restarted does not bring IPv6 back',
-        wf6_decide($g, WF_BAD, true, false, $restarted, $now, $fresh) === $out);
+        wf6_decide($g, WF_BAD, true, false, false, $restarted, $now, $fresh) === $out);
 
     foreach ([WF_CLEAN, WF_MARGINAL, WF_UNKNOWN] as $reading) {
         wf_check($t, "in service and reads {$reading}: stays, with and without IPv4",
-            wf6_decide($g, $reading, false, false, $clean, $now, $fresh) === $in
-            && wf6_decide($g, $reading, false, false, $failed, $now, $fresh) === $in);
+            wf6_decide($g, $reading, false, false, false, $clean, $now, $fresh) === $in
+            && wf6_decide($g, $reading, false, false, false, $failed, $now, $fresh) === $in);
     }
     /* an hour without data, judged each minute as the evaluation does */
     $silent = wf_t_6row('opt2', ['loss' => null, 'tilde' => true]);
@@ -149,38 +148,87 @@ wf_register_suite('ipv6', function (): int {
         $j = wf_judge($j, wf6_reading($silent, $dead), wf_settled($silent), $silent['loss'], $at, WF_UNKNOWN_MAX_SECONDS);
     }
     wf_check($t, 'no monitor data never starts a refusal, however long',
-        $j['value'] === WF_BAD && wf6_decide($silent, wf6_reading($silent, $dead), false, false, $clean, $now, $fresh) === $in);
+        $j['value'] === WF_BAD && wf6_decide($silent, wf6_reading($silent, $dead), false, false, false, $clean, $now, $fresh) === $in);
 
     wf_check($t, 'lossy without an IPv4 WAN that works, or with none selected: stays, as there is no IPv4',
-        wf6_decide($g, WF_BAD, false, false, $failed, $now, $fresh) === $noIpv4
-        && wf6_decide($g, WF_BAD, false, false, [], $now, $fresh) === $noIpv4);
+        wf6_decide($g, WF_BAD, false, false, false, $failed, $now, $fresh) === $noIpv4
+        && wf6_decide($g, WF_BAD, false, false, false, [], $now, $fresh) === $noIpv4);
     wf_check($t, 'an IPv4 WAN without a loss figure, one that settled too long ago and a held one start no refusal',
-        wf6_decide($g, WF_BAD, false, false, $restarted, $now, $fresh) === $noIpv4
-        && wf6_decide($g, WF_BAD, false, false, $clean, 1000 + $fresh, $fresh)['out']
-        && wf6_decide($g, WF_BAD, false, false, $clean, 1001 + $fresh, $fresh) === $noIpv4
-        && wf6_decide($g, WF_BAD, false, false, ['WAN_A' => wf_t_6wan('wan', WF_MARGINAL, WF_MARGINAL, ['held' => true])],
+        wf6_decide($g, WF_BAD, false, false, false, $restarted, $now, $fresh) === $noIpv4
+        && wf6_decide($g, WF_BAD, false, false, false, $clean, 1000 + $fresh, $fresh)['out']
+        && wf6_decide($g, WF_BAD, false, false, false, $clean, 1001 + $fresh, $fresh) === $noIpv4
+        && wf6_decide($g, WF_BAD, false, false, false, ['WAN_A' => wf_t_6wan('wan', WF_MARGINAL, WF_MARGINAL, ['held' => true])],
             $now, $fresh) === $noIpv4);
 
     $lossy = ['WAN_A' => wf_t_6wan('wan', WF_MARGINAL, WF_MARGINAL, ['raw_loss' => 15.0, 'losslow' => 30.0])] + $clean;
     wf_check($t, 'the same link at 15 % with a higher IPv4 threshold: IPv6 stays',
-        wf6_decide($same, WF_BAD, false, false, $lossy, $now, $fresh) === $sameLink);
+        wf6_decide($same, WF_BAD, false, false, false, $lossy, $now, $fresh) === $sameLink);
     wf_check($t, 'the same loss on a link that IPv6 does not use: IPv6 goes out',
-        wf6_decide($g, WF_BAD, false, false, $lossy, $now, $fresh) === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
+        wf6_decide($g, WF_BAD, false, false, false, $lossy, $now, $fresh)
+            === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
     $heldA = ['WAN_A' => wf_t_6wan('wan', WF_BAD, WF_BAD, ['raw_loss' => 15.0, 'held' => true])] + $clean;
     wf_check($t, 'the same link with its IPv4 held: IPv6 goes out',
-        wf6_decide($same, WF_BAD, false, false, $heldA, $now, $fresh) === ['out' => true, 'state' => 'out', 'via' => 'WAN_B']);
+        wf6_decide($same, WF_BAD, false, false, false, $heldA, $now, $fresh)
+            === ['out' => true, 'state' => 'out', 'via' => 'WAN_B']);
     wf_check($t, 'the same link with its IPv4 clean: IPv6 goes out',
-        wf6_decide($same, WF_BAD, false, false, $clean, $now, $fresh) === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
+        wf6_decide($same, WF_BAD, false, false, false, $clean, $now, $fresh)
+            === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
 
     $deadRow = wf_t_6row('opt2', ['loss' => 100.0, 'status' => 'down']);
     wf_check($t, 'a dead gateway (100 % loss) goes out, not only a lossy one',
         wf6_reading($deadRow, $dead) === WF_UNAVAILABLE
-        && wf6_decide($deadRow, WF_UNAVAILABLE, false, false, $clean, $now, $fresh) === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
+        && wf6_decide($deadRow, WF_UNAVAILABLE, false, false, false, $clean, $now, $fresh)
+            === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
     wf_check($t, 'one WAN and a tunnel over it',
-        wf6_decide($g, WF_BAD, false, false, ['WAN_A' => $clean['WAN_A']], $now, $fresh) === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
+        wf6_decide($g, WF_BAD, false, false, false, ['WAN_A' => $clean['WAN_A']], $now, $fresh)
+            === ['out' => true, 'state' => 'out', 'via' => 'WAN_A']);
     wf_check($t, 'the first IPv4 WAN in the given order that works backs the start',
-        wf6_decide($g, WF_BAD, false, false, ['WAN_B' => $clean['WAN_B'], 'WAN_A' => $clean['WAN_A']], $now, $fresh)['via'] === 'WAN_B'
-        && wf6_decide($g, WF_BAD, false, false, ['WAN_A' => $failed['WAN_A'], 'WAN_B' => $clean['WAN_B']], $now, $fresh)['via'] === 'WAN_B');
+        wf6_decide($g, WF_BAD, false, false, false, ['WAN_B' => $clean['WAN_B'], 'WAN_A' => $clean['WAN_A']], $now, $fresh)['via'] === 'WAN_B'
+        && wf6_decide($g, WF_BAD, false, false, false, ['WAN_A' => $failed['WAN_A'], 'WAN_B' => $clean['WAN_B']], $now, $fresh)['via'] === 'WAN_B');
+
+    /* after a return for want of IPv4 */
+    $marginalA = ['WAN_A' => wf_t_6wan('wan', WF_MARGINAL, WF_MARGINAL, ['raw_loss' => 8.0])];
+    wf_check($t, 'after a return for want of IPv4 a marginal WAN backs no start, and a clean one does, also behind a marginal one',
+        wf6_decide($g, WF_BAD, false, false, true, $marginalA, $now, $fresh) === $noIpv4
+        && wf6_decide($g, WF_UNAVAILABLE, false, false, true, $marginalA, $now, $fresh) === $noIpv4
+        && wf6_decide($g, WF_BAD, false, false, true, $marginalA + $clean, $now, $fresh)
+            === ['out' => true, 'state' => 'out', 'via' => 'WAN_B']);
+    wf_check($t, 'a WAN that reads clean but is held still backs no start after such a return',
+        wf6_decide($g, WF_BAD, false, false, true, ['WAN_A' => array_merge($clean['WAN_A'], ['held' => true])], $now, $fresh) === $noIpv4);
+    /* One run a minute, with one WAN and a tunnel over it, each at the loss given for the run. The flag is carried as the
+     * caller does: set when a gateway that was out gets no_ipv4, gone when it goes out or reads clean. */
+    $runs = function (array $tunnelLoss, array $wanLoss) use ($fresh, $dead): array {
+        $states = [];
+        $wasOut = false;
+        $returned = false;
+        $judgements = ['WAN_A' => wf_judgement_new(1000)];
+        foreach ($wanLoss as $i => $loss) {
+            $at = 1000 + 60 * $i;
+            $wan = wf_t_6row('wan', ['loss' => $loss]);
+            $judgements['WAN_A'] = wf_judge($judgements['WAN_A'], wf_reading($wan + ['manual_down' => false], $dead),
+                wf_settled($wan), $loss, $at, WF_UNKNOWN_MAX_SECONDS);
+            $tunnel = wf_t_6row('opt2', ['has_ipv4' => false, 'loss' => $tunnelLoss[$i]]);
+            $reading = wf6_reading($tunnel, $dead);
+            $d = wf6_decide($tunnel, $reading, $wasOut, false, $returned, wf6_ipv4_view(['WAN_A' => $wan], $judgements, [], []),
+                $at, $fresh);
+            if ($d['out'] || $reading === WF_CLEAN) {
+                $returned = false;
+            } elseif ($wasOut && $d['state'] === 'no_ipv4') {
+                $returned = true;
+            }
+            $wasOut = $d['out'];
+            $states[] = $d['state'];
+        }
+        return $states;
+    };
+    $got = $runs(array_fill(0, 7, 15.0), [0.0, 8.0, 12.0, 9.0, 11.0, 8.0, 0.0]);
+    wf_check($t, 'IPv4 near its threshold does not send IPv6 out and back: ' . implode(' ', $got),
+        $got === ['out', 'out', 'no_ipv4', 'no_ipv4', 'no_ipv4', 'no_ipv4', 'out']);
+    $got = $runs([15.0, 15.0], [8.0, 8.0]);
+    wf_check($t, 'a first start with a marginal WAN still goes out: ' . implode(' ', $got), $got === ['out', 'out']);
+    $got = $runs([15.0, 15.0, 5.0, 15.0, 0.0, 15.0], [0.0, 12.0, 8.0, 8.0, 8.0, 8.0]);
+    wf_check($t, 'a clean window of its own lets a marginal WAN back a start again, and a marginal one does not: ' . implode(' ', $got),
+        $got === ['out', 'no_ipv4', 'in_service', 'no_ipv4', 'in_service', 'out']);
 
     /* whether IPv4 is better off */
     $marginal = wf_t_6wan('wan', WF_MARGINAL, WF_MARGINAL, ['raw_loss' => 5.0]);
@@ -229,7 +277,7 @@ wf_register_suite('ipv6', function (): int {
     $w = wf6_ipv4_view(['7' => wf_t_6row('wan', ['force_down' => true])], [], ['7'], []);
     wf_check($t, 'a gateway whose name is a number, which PHP makes an integer key, is found in the lists and named as text',
         $w[7]['held'] && !$w[7]['manual_down']
-        && wf6_decide($g, WF_BAD, false, false, ['7' => $clean['WAN_A']], $now, $fresh)['via'] === '7');
+        && wf6_decide($g, WF_BAD, false, false, false, ['7' => $clean['WAN_A']], $now, $fresh)['via'] === '7');
 
     $released = wf6_ipv4_view([
         'WAN_A' => wf_t_6row('wan', ['rank' => 1, 'force_down' => true, 'status' => 'force_down']),
@@ -237,7 +285,7 @@ wf_register_suite('ipv6', function (): int {
     ], ['WAN_A' => wf_judge(wf_judgement_new(900), WF_CLEAN, true, 0.0, $now, WF_UNKNOWN_MAX_SECONDS),
         'WAN_B' => wf_judge(wf_judgement_new(900), WF_BAD, true, 40.0, $now, WF_UNKNOWN_MAX_SECONDS)], [], ['WAN_A']);
     wf_check($t, 'a WAN released in this run is no WAN marked down by hand',
-        wf6_decide($same, WF_BAD, true, false, $released, $now, $fresh) === $out);
+        wf6_decide($same, WF_BAD, true, false, false, $released, $now, $fresh) === $out);
 
     /* the tables: for each mode, dry run and out, what is filled with no reset time, a past one and one to come.
      * b: block, r: reset, l: log */

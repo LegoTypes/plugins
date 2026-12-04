@@ -28,7 +28,6 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-
 /*
  * When IPv6 on a gateway is refused and when it comes back. Pure.
  *
@@ -125,13 +124,15 @@ function wf6_ipv4_better(array $ipv4, string $interface): bool
  * @param string $reading wf6_reading()'s
  * @param bool $wasOut whether it was out after the last evaluation
  * @param bool $excluded released by the user, and not back under its threshold since
+ * @param bool $returned its last refusal ended with no_ipv4, and since then it has neither gone out nor read clean
  * @param array<string, array{interface: string, reading: string, judgement: array{value: ?string, last_settled_at: ?int},
  *                            held: bool, manual_down: bool, disabled: bool, core_down: bool, raw_loss: ?float,
  *                            losslow: float}> $ipv4 as wf6_ipv4_view()
  * @return array{out: bool, state: 'in_service'|'out'|'no_ipv4'|'same_link'|'excluded', via: ?string}
  *     via: the IPv4 WAN that backs a start, else null
  */
-function wf6_decide(array $g, string $reading, bool $wasOut, bool $excluded, array $ipv4, int $now, int $freshSeconds): array
+function wf6_decide(array $g, string $reading, bool $wasOut, bool $excluded, bool $returned, array $ipv4, int $now,
+    int $freshSeconds): array
 {
     $in = fn (string $state): array => ['out' => false, 'state' => $state, 'via' => null];
     if (wf_unjudgeable($g) !== null || $g['force_down'] || $excluded) {
@@ -141,7 +142,8 @@ function wf6_decide(array $g, string $reading, bool $wasOut, bool $excluded, arr
         if ($reading === WF_CLEAN) {
             return $in('in_service');
         }
-        /* a WAN whose monitor has just restarted has not failed, so a hold does not bring IPv6 back for a minute */
+        /* a WAN whose monitor has just restarted has not failed; otherwise each hold would bring IPv6 back until the
+         * monitors have data again */
         if (count(array_filter($ipv4, 'wf_positively_failed')) === count($ipv4)) {
             return $in('no_ipv4');
         }
@@ -151,9 +153,11 @@ function wf6_decide(array $g, string $reading, bool $wasOut, bool $excluded, arr
     if ($reading !== WF_BAD && $reading !== WF_UNAVAILABLE) {
         return $in('in_service');
     }
+    /* After a return for want of IPv4 only a clean WAN will do. One near its threshold would send IPv6 out and back again
+     * and again, and end connections each time. */
     $via = null;
     foreach ($ipv4 as $name => $w) {
-        if (wf_fresh_alternative($w, $w['held'], $now, $freshSeconds)) {
+        if (wf_fresh_alternative($w, $w['held'], $now, $freshSeconds) && (!$returned || $w['reading'] === WF_CLEAN)) {
             $via = (string)$name;
             break;
         }
