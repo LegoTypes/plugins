@@ -76,11 +76,28 @@ try {
     exit(wf_main($args[0] ?? 'evaluate', $args));
 } catch (Throwable $e) {
     wf_log('evaluation failed: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')', LOG_ERR);
-    /* the IPv6 step may not have run: a stop ends what is refused all the same, as does a failure that lasts */
+    /* the IPv6 step may not have run: a stop ends what is refused all the same, as does a failure that lasts. wf_main() no longer
+     * has the lock, and another run can have it by now: its state file is then left alone */
     if (in_array($args[0] ?? 'evaluate', WF_EVALUATING_MODES, true)) {
-        wf6_end_outside(WF6_STATE, false, ($args[0] ?? '') === 'stop', wf6_live_io());
+        $lockFile = wf_lock_open(WF_RUN_DIR . '/evaluate.lock');
+        $locked = $lockFile !== false && flock($lockFile, LOCK_EX | LOCK_NB);
+        $stopping = ($args[0] ?? '') === 'stop';
+        wf6_end_outside(WF6_STATE, $stopping && wf_ipv6_selected(), $stopping, $locked, wf6_live_io());
     }
     exit(1);
+}
+
+/**
+ * Whether an IPv6 gateway is selected, for a stop that could not evaluate: another evaluation can be the first one with IPv6, so
+ * a missing state file alone does not tell that nothing is refused. True when the settings cannot be read.
+ */
+function wf_ipv6_selected(): bool
+{
+    try {
+        return wf_model_list((new \OPNsense\WanFailover\WanFailover())->ipv6_gateways) !== [];
+    } catch (Throwable) {
+        return true;
+    }
 }
 
 /**
@@ -196,13 +213,7 @@ function wf_main(string $mode, array $args): int
     }
     if (!$locked) {
         if ($stopping) {
-            /* the evaluation that has the lock may be the first one with IPv6, so a file alone does not tell */
-            try {
-                $selected = wf_model_list((new \OPNsense\WanFailover\WanFailover())->ipv6_gateways) !== [];
-            } catch (Throwable) {
-                $selected = true;
-            }
-            wf6_end_outside(WF6_STATE, $selected, true, wf6_live_io());
+            wf6_end_outside(WF6_STATE, wf_ipv6_selected(), true, false, wf6_live_io());
         }
         if ($waits) {
             wf_log("{$mode}: an evaluation kept the lock for " . WF_RELEASE_WAIT_SECONDS . ' s; nothing done', LOG_WARNING);

@@ -993,10 +993,13 @@ function wf6_evaluate(array $in, string $path, bool $removing, array $io): array
  * Any other failure ends them once no run has finished for WF_UNKNOWN_MAX_SECONDS, by the age of the file that each run writes
  * (wf6_end_failed()).
  *
+ * Without the evaluate lock the tables are emptied all the same, and the file is left to the run that has the lock.
+ *
  * @param bool $selected whether a gateway is selected; with neither that nor a file nothing is done
+ * @param bool $locked whether the caller has the evaluate lock
  * @param array $io wf6_live_io()
  */
-function wf6_end_outside(string $path, bool $selected, bool $stopping, array $io): void
+function wf6_end_outside(string $path, bool $selected, bool $stopping, bool $locked, array $io): void
 {
     clearstatcache(true, $path);
     $file = @lstat($path);
@@ -1010,9 +1013,15 @@ function wf6_end_outside(string $path, bool $selected, bool $stopping, array $io
             $emptied ? 'were emptied' : 'could not all be emptied', $asked ? 'requested' : 'could not be requested'),
             $emptied && $asked ? LOG_NOTICE : LOG_WARNING);
         /* what it remembers of the rules is no longer so, and the next start has to ask for them at once */
-        @unlink($path);
+        if ($locked) {
+            @unlink($path);
+        }
     } elseif ($file !== false && time() - $file['mtime'] >= WF_UNKNOWN_MAX_SECONDS) {
-        wf6_end_failed($path, time(), $io);
+        if ($locked) {
+            wf6_end_failed($path, time(), $io);
+        } else {
+            wf6_empty_all($io);
+        }
     }
 }
 

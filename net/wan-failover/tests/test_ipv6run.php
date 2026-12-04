@@ -1277,9 +1277,9 @@ wf_register_suite('ipv6run', function (): int {
         /* a stop without the lock, and an evaluation that fails */
         $b = WfT6Box::refused();
         $b->calls = [];
-        wf6_end_outside($path, false, true, $b->io());
+        wf6_end_outside($path, false, true, false, $b->io());
         $unused = $b->calls === [] && $b->reloads === 0;
-        wf6_end_outside($path, true, true, $b->io());
+        wf6_end_outside($path, true, true, false, $b->io());
         wf_check($t, 'a stop without the lock: the tables are emptied and a reload is requested, when IPv6 is in use',
             $unused && $b->filled() === [0, 0, null] && $b->reloads === 1);
         wf_check($t, 'a stop without the lock: it says in one line what was done for IPv6',
@@ -1287,26 +1287,40 @@ wf_register_suite('ipv6run', function (): int {
         $b = WfT6Box::refused();
         $b->answers = [$flush('block') => $failed];
         $b->log = [];
-        wf6_end_outside($path, true, true, ['reload' => fn (): bool => false] + $b->io());
+        wf6_end_outside($path, true, true, false, ['reload' => fn (): bool => false] + $b->io());
         wf_check($t, 'a stop without the lock: it does not say that something was done when it was not',
             $b->said('IPv6: the plugin is stopping; its pf tables could not all be emptied, filter reload could not be requested') === 1);
         wf_state_save($path, $full);
         $b = WfT6Box::refused();
-        wf6_end_outside($path, false, true, $b->io());
+        wf6_end_outside($path, false, true, true, $b->io());
         wf_check($t, 'a stop that failed: the file is enough to do so, and it goes, so that the next start asks for its rules at once',
             $b->filled() === [0, 0, null] && $b->reloads === 1 && !file_exists($path));
         wf_state_save($path, $full);
         $b = WfT6Box::refused();
         $b->reloads = 0;
-        wf6_end_outside($path, false, false, $b->io());
+        wf6_end_outside($path, false, false, true, $b->io());
         $recent = $b->filled() === [1, 1, null];
         touch($path, time() - WF_UNKNOWN_MAX_SECONDS);
-        wf6_end_outside($path, false, false, $b->io());
+        wf6_end_outside($path, false, false, true, $b->io());
         wf_check($t, 'evaluations that fail: the refusals end once no run has finished for three minutes',
             $recent && $b->filled() === [0, 0, null] && $b->reloads === 0);
         $kept = wf6_state_load($path, 'b1');
         wf_check($t, 'evaluations that fail: once the tables are emptied, the file names no refusal any more',
             $kept['refusing'] === [] && $kept['kill_pending'] === [] && $kept['out'] === $full['out']);
+        /* another run has the lock: the file is that run's, whatever this one knows */
+        foreach (['evaluations that fail' => false, 'a stop that failed' => true] as $what => $stopping) {
+            wf_state_save($path, $full);
+            touch($path, time() - WF_UNKNOWN_MAX_SECONDS);
+            clearstatcache();
+            $was = [(string)file_get_contents($path), fileinode($path), filemtime($path)];
+            $b = WfT6Box::refused();
+            $b->reloads = 0;
+            wf6_end_outside($path, false, $stopping, false, $b->io());
+            clearstatcache();
+            wf_check($t, "{$what}, while another run has the lock: the tables are emptied, and the file is left to that run",
+                $b->filled() === [0, 0, null] && $b->reloads === ($stopping ? 1 : 0)
+                && file_exists($path) && $was === [(string)file_get_contents($path), fileinode($path), filemtime($path)]);
+        }
 
         /* an error in the step: the tables are emptied and the file follows */
         $busy = ['excluded' => ['TUNNEL_IPV6' => true], 'reset_until' => ['opt2' => 5000], 'refusing' => ['wan' => true],

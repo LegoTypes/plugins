@@ -396,8 +396,14 @@ wf_register_suite('wiring', function (): int {
         $hold !== false && $later !== false && $throw !== false && $event !== false && $trace !== false && $try !== false
         && $event6 !== false && $hold < $event && $trace < $later && $later < $try && $event6 < $throw
         && substr_count($src, '$unwritten') === 4);
-    wf_check($t, 'only a mode that evaluates ends a refusal from the top-level catch',
-        str_contains($src, "    if (in_array(\$args[0] ?? 'evaluate', WF_EVALUATING_MODES, true)) {\n        wf6_end_outside(WF6_STATE, false, ")
+    wf_check($t, 'only a mode that evaluates ends a refusal from the top-level catch, and it changes the state file only when it gets '
+        . 'the evaluate lock, for which it does not wait',
+        str_contains($src, "    if (in_array(\$args[0] ?? 'evaluate', WF_EVALUATING_MODES, true)) {\n"
+            . "        \$lockFile = wf_lock_open(WF_RUN_DIR . '/evaluate.lock');\n"
+            . "        \$locked = \$lockFile !== false && flock(\$lockFile, LOCK_EX | LOCK_NB);\n"
+            . "        \$stopping = (\$args[0] ?? '') === 'stop';\n"
+            . "        wf6_end_outside(WF6_STATE, \$stopping && wf_ipv6_selected(), \$stopping, \$locked, wf6_live_io());\n")
+        && str_contains($src, 'wf6_end_outside(WF6_STATE, wf_ipv6_selected(), true, false, wf6_live_io());')
         && str_contains($src, "const WF_EVALUATING_MODES = ['evaluate', 'start', 'stop', 'release', 'failback-now'];"));
     wf_check($t, 'the IPv6 step gets the saved Enable apart from the stop\'s, the saved dry run setting, and only the button\'s release',
         str_contains($src, "'enabled' => \$snap['enabled'], 'rules_enabled' => \$enabled, 'dry' => \$snap['dry'],")
