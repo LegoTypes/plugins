@@ -29,7 +29,7 @@ declare(strict_types=1);
  *
  * Scratch directories for the cases that read files the plugin trusts: a fresh, randomly named
  * 0700 directory per case, the four kinds of path that are not a regular file within the read limit, and the runner
- * that turns a case's throw into a failure.
+ * that turns a case's throw into a failure. Also the plugin's section of the configuration, replaced for a case.
  */
 
 const UU_SCRATCH_MIB = 1048576;           /* the zone files' size limit, pinned here apart from UU_FILE_MAX_BYTES */
@@ -113,4 +113,56 @@ function uu_scratch_place(string $kind, string $path, string $valid): void
     if (!$ok) {
         throw new RuntimeException("cannot place a $kind at $path");
     }
+}
+
+/**
+ * $body's verdict with the plugin's own section of the configuration replaced by $section, or taken out (null), in the
+ * configuration object only (never saved). The section that was there is put back where it was, whatever happens.
+ * config.xml's md5 across the whole is the guard: should anything have written the file, the case fails with a line
+ * saying so.
+ *
+ * @param ?string $section the section's XML
+ * @param callable(): bool $body
+ */
+function uu_test_with_section(?string $section, callable $body): bool
+{
+    $config = '/conf/config.xml';
+    $before = md5_file($config);
+    $parent = dom_import_simplexml(\OPNsense\Core\Config::getInstance()->object()->OPNsense);
+    $find = function () use ($parent): ?\DOMNode {
+        foreach ($parent->childNodes as $node) {
+            if ($node->nodeName === 'UnboundUpstream') {
+                return $node;
+            }
+        }
+        return null;
+    };
+    $own = $find();
+    $next = $own?->nextSibling;
+    $ok = false;
+    try {
+        if ($own !== null) {
+            $parent->removeChild($own);
+        }
+        if ($section !== null) {
+            $new = $parent->ownerDocument->createDocumentFragment();
+            $new->appendXML($section);
+            $parent->insertBefore($new, $next);
+        }
+        $ok = (bool)$body();
+    } finally {
+        $left = $find();
+        if ($left !== null) {
+            $parent->removeChild($left);
+        }
+        if ($own !== null) {
+            $parent->insertBefore($own, $next);
+        }
+        $written = md5_file($config) !== $before;
+        if ($written) {
+            printf("  config.xml was written while the plugin's section was changed in memory: restore the "
+                . "test VM's snapshot before anything else runs\n");
+        }
+    }
+    return $ok && !$written;
 }

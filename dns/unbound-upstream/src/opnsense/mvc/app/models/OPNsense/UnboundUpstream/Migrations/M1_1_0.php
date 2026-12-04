@@ -29,11 +29,13 @@
 namespace OPNsense\UnboundUpstream\Migrations;
 
 use OPNsense\Base\BaseModelMigration;
+use OPNsense\Core\Config;
 
 /**
  * Settings 1.1.0: the firewall rules get their switches, both on by default, so an install that is set up keeps its
  * blocks, also while it is disabled or in dry run. One that was never set up (no gateway group stored) starts with
- * rules that only log. Core runs this on a new install too.
+ * rules that only log. Core runs this on a new install too, and again at every boot and update while it cannot save the
+ * result, so a switch that is stored is left as it is.
  */
 class M1_1_0 extends BaseModelMigration
 {
@@ -42,8 +44,12 @@ class M1_1_0 extends BaseModelMigration
      */
     public function run($model)
     {
+        /* read from the configuration: in the model, a field that is not stored already holds its default */
+        $config = Config::getInstance()->object();
+        $stored = isset($config->OPNsense->UnboundUpstream->rules_create)
+            || isset($config->OPNsense->UnboundUpstream->rules_enabled);
         parent::run($model);
-        if ($model->gateway_group->isEmpty()) {
+        if (!$stored && $model->gateway_group->isEmpty()) {
             $model->rules_enabled = '0';
         }
     }
