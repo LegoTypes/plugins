@@ -1,6 +1,6 @@
-# OPNsense plugins
+# LegoTypes CommonSense: OPNsense plugins
 
-Plugins for [OPNsense](https://opnsense.org/), each in its upstream category directory:
+LegoTypes CommonSense is a set of plugins for [OPNsense](https://opnsense.org/). Each is in its upstream category directory:
 
 - `net/wg-client-tunnels`: WireGuard upstream tunnels
   ([page](https://legotypes.github.io/wg-upstream-tunnels/), [testing](net/wg-client-tunnels/TESTING.md))
