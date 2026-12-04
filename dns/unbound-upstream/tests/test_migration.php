@@ -78,6 +78,9 @@ function uu_test_migration_run(?string $section, array $saved = []): array
 
 uu_register_suite('migration', function (): int {
     $t = ['fail' => 0, 'total' => 0];
+    /* the model of this checkout, as the model suite loads it after this one in the same process */
+    require_once '/usr/local/opnsense/mvc/script/load_phalcon.php';
+    require_once __DIR__ . '/../src/opnsense/mvc/app/models/OPNsense/UnboundUpstream/UnboundUpstream.php';
     $group = '11111111-2222-4333-8444-555555555555';
     $fields = fn (string $create, string $enabled): string
         => "<rules_create>$create</rules_create><rules_enabled>$enabled</rules_enabled>";
