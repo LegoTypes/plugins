@@ -28,7 +28,7 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * The settings model's Save-time validation of the WAN gateways. Needs the OPNsense model classes, so it runs only on
- * the test VM (vm_selftest.sh) and reports a skip anywhere else. The tree's own model is loaded by path, so the class
+ * the test VM and reports a skip anywhere else. The tree's own model is loaded by path, so the class
  * tested is the one under test, and it loads this tree's scripts library.
  *
  * The suite does not write config.xml. Some cases change the saved selection and a gateway's monitoring in the
@@ -114,8 +114,8 @@ function wf_t_model_saved(string $wans, array $monitorOff, callable $body): bool
         }
         $written = md5_file($config) !== $before;
         if ($written) {
-            echo "  config.xml was written while the settings were changed in memory: restore the VM to the "
-                . "'wan-failover base' checkpoint before anything else runs\n";
+            echo "  config.xml was written while the settings were changed in memory: restore the test "
+                . "machine's snapshot before anything else runs\n";
         }
     }
     return $ok && !$written;

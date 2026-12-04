@@ -28,9 +28,9 @@
 # becomes one `tunnels` row per instance, in order. The models are at 1.2.0 (engine) and 3.2.0 (settings), so core
 # brings every node it migrates on to those versions, and the rows and the settings node get this version's fields
 # from their defaults, all on. Root on the disposable test VM only, never on a firewall, after
-# vm_overlay.sh has put the tree onto the installed package.
+# the working tree has been put over the installed package.
 #
-# It rewrites /conf/config.xml for a few seconds, so vm_selftest.sh runs it after every suite that reads config.
+# It rewrites /conf/config.xml for a few seconds, so run it after every suite that reads config.
 # config.xml is copied aside first and put back through core's Config::restoreBackup() at exit, even on failure or a
 # dropped session, as wgct_migrate.sh does; boot.json, which the settings model's migration writes, is copied aside
 # and put back too. The whole run holds the mirror's health.lock, so no mirror tick writes config.xml under a case.
@@ -141,7 +141,7 @@ foreach ($root->OPNsense->Gateways->gateway_item as $g) {
 }
 if (in_array('', $ids, true)) {
     $cfg->unlock();
-    fwrite(STDERR, "rehearse or WAN_B is missing (vm_base.sh)\n");
+    fwrite(STDERR, "rehearse or WAN_B is missing (the setup of the test machine makes them)\n");
     exit(1);
 }
 unset($root->OPNsense->WGClientTunnelsEngine);

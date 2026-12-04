@@ -25,9 +25,9 @@
 # POSSIBILITY OF SUCH DAMAGE.
 #
 # VM tests for the plugin's state directories and the one reader every trusted state file goes through. Root on the
-# disposable test VM only (vm_selftest.sh), never on a firewall: it moves /var/run/wgclienttunnels and
+# disposable test VM only, never on a firewall: it moves /var/run/wgclienttunnels and
 # /var/db/wgclienttunnels aside, runs a real reconcile and plants files in the new run directory. At exit it removes
-# what the test made and moves the originals back. It runs the copy of the scripts vm_selftest.sh puts in /tmp/wgct, so
+# what the test made and moves the originals back. It runs the copy of the scripts in /tmp/wgct, so
 # the code under test is the working tree, not the installed package; the installed package supplies only what wgct.sh
 # calls through its own fixed paths.
 #

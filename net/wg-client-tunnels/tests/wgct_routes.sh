@@ -25,7 +25,7 @@
 # POSSIBILITY OF SUCH DAMAGE.
 #
 # Shell tests for wgct.sh's route set. Root on the disposable test VM
-# only (vm_selftest.sh), never on a firewall: it creates lo9, lo91 and lo92 and routes documentation-range monitors.
+# only, never on a firewall: it creates lo9, lo91 and lo92 and routes documentation-range monitors.
 # Production wgct.sh honours no environment override, so the tests run a substituted copy that wgct_stub.sh
 # writes: a stub helper stands in for gateway_config.php, a temp directory for the state directory and a stub
 # command for the queued reconcile. A second copy sends every PHP run to a recorder, so a test can read which

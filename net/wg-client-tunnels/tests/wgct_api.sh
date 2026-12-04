@@ -24,14 +24,14 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 #
-# VM tests for the plugin's API guards and the one-at-a-time MTU measurement. Root on the disposable test VM only
-# (vm_selftest.sh), never on a firewall.
+# VM tests for the plugin's API guards and the one-at-a-time MTU measurement. Root on the disposable test VM only,
+# never on a firewall.
 #
 # It creates two throw-away users through core's own User model and gives each an API key: one with access
 # to the plugin page plus core's user-config-readonly privilege (what throwReadOnly() checks), and a control
 # with the page privilege only. It calls the installed plugin's API with curl against the GUI on this
-# machine, so the controllers under test are the ones the GUI serves (vm_overlay.sh puts the working tree
-# there); the CLI case runs the copy of the scripts vm_selftest.sh puts in /tmp/wgct. At exit, even on
+# machine, so the controllers under test are the ones the GUI serves (the test machine's setup puts the working
+# tree there); the CLI case runs the copy of the scripts in /tmp/wgct. At exit, even on
 # failure, it removes both users, and with them their keys.
 #
 # Case 1: the read-only user's measure_mtu POST is refused. core's throwReadOnly() raises a UserException, which
@@ -230,7 +230,7 @@ CTL_CRED=$(make_user "$CTL_USER" "$PAGE_PRIV")
 UUID=$($PHP "$TUNNEL" --json list | $PHP -r '
     $j = json_decode(stream_get_contents(STDIN), true);
     foreach ($j["tunnels"] as $t) { if ($t["name"] === "rehearse") { echo $t["uuid"]; } }')
-[ -n "$UUID" ] || { echo "[FAIL] the rehearse tunnel is missing (vm_base.sh)"; exit 1; }
+[ -n "$UUID" ] || { echo "[FAIL] the rehearse tunnel is missing (the setup of the test machine makes it)"; exit 1; }
 
 # call CREDENTIALS PATH [CURL ARGS]: prints the HTTP status, the body goes to $T/body
 call() {
