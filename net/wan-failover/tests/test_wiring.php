@@ -389,6 +389,75 @@ wf_register_suite('wiring', function (): int {
         printf("    exit %d, config.xml %s, output: %s\n", $r['rc'], $written ? 'WRITTEN: restore the test '
             . "machine's snapshot" : 'unchanged', trim($r['out']) === '' ? '(none)' : trim($r['out']));
     }
+    /* the tree's firewall hook with the tree's model and library, in a child whose configuration object has no settings
+     * of the plugin's (never saved, with config.xml's md5 as the guard), then settings that want a rule: enabled, with a
+     * saved IPv6 gateway on wan selected. Its registry is core's, recording instead of registering. Last, a Save that
+     * adds a second gateway on wan */
+    $before = md5_file($config);
+    $r = wf_t_run(['/usr/local/bin/php', '-d', 'log_errors=0', '-r', 'require_once "script/load_phalcon.php"; require_once '
+        . var_export("{$models}/WanFailover.php", true) . '; require_once '
+        . var_export(dirname(__DIR__) . '/src/etc/inc/plugins.inc.d/wanfailover.inc', true) . ';
+        $run = function (): array {
+            $fw = new class extends \OPNsense\Firewall\Plugin {
+                public array $calls = [];
+                public function __construct()
+                {
+                }
+                public function registerTable($name, $persist = false, $file = null)
+                {
+                    $this->calls[] = $name;
+                }
+                public function registerFilterRule($prio, $conf, $defaults = null, $origin = "default")
+                {
+                    $this->calls[] = [$prio, $conf["type"], $conf["interface"], $conf["to"]];
+                }
+            };
+            wanfailover_firewall($fw);
+            return $fw->calls;
+        };
+        $root = \OPNsense\Core\Config::getInstance()->object();
+        unset($root->OPNsense->WanFailover);
+        $out = ["fresh" => wf6_wanted(), "fresh_calls" => $run()];
+        foreach (["WF_T_IPV6" => "2001:db8::1", "WF_T_IPV6_2" => "2001:db8::2"] as $name => $address) {
+            (new \OPNsense\Routing\Gateways())->createOrUpdateGateway(["name" => $name, "interface" => "wan",
+                "ipprotocol" => "inet6", "gateway" => $address, "monitor_disable" => "0"]);
+        }
+        $ids = [];
+        foreach ((new \OPNsense\Routing\Gateways())->gateway_item->iterateItems() as $uuid => $gw) {
+            $ids[$gw->name->getValue()] = (string)$uuid;
+        }
+        $m = new \OPNsense\WanFailover\WanFailover();
+        $m->ipv6_gateways->setValue($ids["WF_T_IPV6"]);
+        $m->enabled->setValue("1");
+        $m->serializeToConfig(false, true);
+        $out["log_calls"] = $run();
+        $m = new \OPNsense\WanFailover\WanFailover();
+        $m->ipv6_gateways->setValue($ids["WF_T_IPV6"] . "," . $ids["WF_T_IPV6_2"]);
+        $out["refused"] = [];
+        foreach ($m->performValidation() as $msg) {
+            if ($msg->getField() === $m->ipv6_gateways->__reference) {
+                $out["refused"][] = (string)$msg->getMessage();
+            }
+        }
+        echo json_encode($out);']);
+    $written = md5_file($config) !== $before;
+    $got = json_decode(trim($r['out']), true);
+    $ok = $r['rc'] === 0 && !$written && is_array($got)
+        && ($got['fresh'] ?? null) === ['enabled' => false, 'mode' => 'log', 'gateways' => []]
+        && ($got['fresh_calls'] ?? null) === [];
+    wf_check($t, "the tree's firewall hook exists, reads a fresh configuration without an error and registers nothing on it", $ok);
+    $ok2 = !$written && is_array($got) && ($got['log_calls'] ?? null) === ['__wanfailover6_log_wan',
+        [WF6_RULE_PRIORITY, 'match', 'wan', '<__wanfailover6_log_wan>']];
+    wf_check($t, "the tree's firewall hook, enabled with a saved IPv6 gateway selected, registers its table and the rule that "
+        . 'only logs', $ok2);
+    /* core's own check of the field may add a message, as its list of gateways can be older than the child's two */
+    $ok3 = !$written && is_array($got) && in_array('WF_T_IPV6 and WF_T_IPV6_2 are on the same interface. Select one of them.',
+        $got['refused'] ?? [], true);
+    wf_check($t, 'a Save that adds a second IPv6 gateway on an interface is refused on ipv6_gateways, naming both', $ok3);
+    if (!$ok || !$ok2 || !$ok3) {
+        printf("    exit %d, config.xml %s, output: %s\n", $r['rc'], $written ? 'WRITTEN: restore the test '
+            . "machine's snapshot" : 'unchanged', trim($r['out']) === '' ? '(none)' : trim($r['out']));
+    }
     /* the package ships only what runs on the box: the test helper is under tests/, not src/ */
     $shipped = [];
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__) . '/src',

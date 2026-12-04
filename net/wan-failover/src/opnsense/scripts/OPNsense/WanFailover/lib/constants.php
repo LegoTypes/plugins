@@ -91,3 +91,18 @@ const WF_TS_STABLE_SECONDS = 90;     /* a core-driven default change must hold t
 const WF_TS_COOLDOWN_SECONDS = 300;  /* minimum time between Tailscale restarts */
 const WF_TRACE_DAYS = 30;            /* trace for this long after install */
 const WF_TRACE_KEEP_DAYS = 7;        /* keep trace files this long */
+
+/* IPv6. What the settings' two boxes make of the rules: none, rules that only log, rules that refuse (wf6_mode()) */
+const WF6_OFF = 'off';
+const WF6_LOG = 'log';
+const WF6_BLOCK = 'block';
+const WF6_NET = '2000::/3';                  /* a filled table's content: every public IPv6 address */
+const WF6_RULE_PRIORITY = 99998;             /* after core's own rules, before the user's */
+const WF6_TABLE_PREFIX = '__wanfailover6_';  /* core refuses an alias name that starts with __, so no alias can share it */
+const WF6_TABLE_NAME_MAX = 31;               /* pf's limit; one longer name fails the whole ruleset */
+const WF6_RESET_KEEP_SECONDS = 86400;        /* the reset table stays filled this long after the recovery: pf's default
+                                                for a quiet TCP connection */
+const WF6_RELOAD_SECONDS = 600;              /* at most one filter reload in this time for a rule that pf lacks or has left
+                                                over; it doubles each time up to WF6_RELOAD_MAX_SECONDS */
+const WF6_RELOAD_MAX_SECONDS = 21600;
+const WF6_STATE = WF_RUN_DIR . '/ipv6.json'; /* what IPv6 has to remember, apart from the IPv4 holds' WF_STATE */

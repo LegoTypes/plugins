@@ -34,12 +34,14 @@ use OPNsense\Routing\Gateways;
 
 /* in a scope of its own, so loading the model leaves no variable in the scope that loads it */
 (static function (): void {
-    $lib = dirname(__DIR__, 5) . '/scripts/OPNsense/WanFailover/lib/judge.php';
-    if (!function_exists('wf_unjudgeable')) {
-        if (!is_readable($lib)) {
-            throw new \RuntimeException('plugin library missing: ' . $lib);
+    foreach (['wf_unjudgeable' => 'judge.php', 'wf6_tables_fit' => 'ipv6rules.php'] as $function => $file) {
+        $lib = dirname(__DIR__, 5) . '/scripts/OPNsense/WanFailover/lib/' . $file;
+        if (!function_exists($function)) {
+            if (!is_readable($lib)) {
+                throw new \RuntimeException('plugin library missing: ' . $lib);
+            }
+            require_once $lib;
         }
-        require_once $lib;
     }
 })();
 
@@ -47,7 +49,9 @@ class WanFailover extends BaseModel
 {
     /**
      * A Save that adds a gateway the engine can never judge (wf_unjudgeable()) to the selection is refused, naming it.
-     * Only the gateways it adds are judged, so a selection saved before stays as it is on any Save, in any order.
+     * Only the gateways it adds are judged, so a selection saved before stays as it is on any Save, in any order. The
+     * IPv6 gateways are judged the same way. A Save that adds one is also refused when the new selection has one that
+     * cannot have rules of its own (ipv6Problems()).
      *
      * @param bool $validateFullModel
      * @return \OPNsense\Base\Messages\MessageCollection|\Phalcon\Messages\Messages
@@ -56,19 +60,27 @@ class WanFailover extends BaseModel
     {
         $messages = parent::performValidation($validateFullModel);
         $added = self::addedWans($this->wans->getInitialValue(), $this->wans->getValue());
-        if ($added === []) {
+        $added6 = self::addedWans($this->ipv6_gateways->getInitialValue(), $this->ipv6_gateways->getValue());
+        if ($added === [] && $added6 === []) {
             return $messages;
         }
         $gateways = [];
         foreach ((new Gateways())->gateway_item->iterateItems() as $uuid => $gw) {
             $gateways[(string)$uuid] = [
                 'name' => $gw->name->getValue(),
+                'interface' => $gw->interface->getValue(),
                 'monitor_disable' => $gw->monitor_disable->isEqual('1'),
                 'disabled' => $gw->disabled->isEqual('1'),
             ];
         }
         foreach (self::wanProblems($added, $gateways) as $text) {
             $messages->appendMessage(new Message($text, $this->wans->__reference));
+        }
+        if ($added6 !== []) {
+            $selected = self::addedWans('', $this->ipv6_gateways->getValue());
+            foreach (array_merge(self::wanProblems($added6, $gateways), self::ipv6Problems($selected, $gateways)) as $text) {
+                $messages->appendMessage(new Message($text, $this->ipv6_gateways->__reference));
+            }
         }
         return $messages;
     }
@@ -114,6 +126,37 @@ class WanFailover extends BaseModel
             };
             if ($text !== null) {
                 $messages[] = sprintf($text, $gw['name']);
+            }
+        }
+        return $messages;
+    }
+
+    /**
+     * What keeps the gateways of an IPv6 selection from having rules of their own, in $selected's order: a second one on
+     * an interface, as one set of rules covers the interface, and an interface key that gives a table name pf refuses.
+     * A UUID that is not in $gateways gets no message: the relation field's own validation refuses it.
+     *
+     * @param list<string> $selected gateway UUIDs, the whole selection, each once
+     * @param array<string, array{name: string, interface: string}> $gateways by UUID
+     * @return list<string>
+     */
+    public static function ipv6Problems(array $selected, array $gateways): array
+    {
+        $messages = [];
+        $first = [];
+        foreach ($selected as $uuid) {
+            $gw = $gateways[$uuid] ?? null;
+            if ($gw === null) {
+                continue;
+            }
+            if (isset($first[$gw['interface']])) {
+                $messages[] = sprintf(gettext('%s and %s are on the same interface. Select one of them.'),
+                    $first[$gw['interface']], $gw['name']);
+            } else {
+                $first[$gw['interface']] = $gw['name'];
+            }
+            if (!wf6_tables_fit($gw['interface'])) {
+                $messages[] = sprintf(gettext('The interface of %s has a name that is too long for a pf table.'), $gw['name']);
             }
         }
         return $messages;

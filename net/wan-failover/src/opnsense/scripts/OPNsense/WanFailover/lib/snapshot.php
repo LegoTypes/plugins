@@ -43,6 +43,7 @@ require_once __DIR__ . '/pfstate.php';
 require_once __DIR__ . '/contract.php';
 require_once __DIR__ . '/failback.php';
 require_once __DIR__ . '/state.php';
+require_once __DIR__ . '/ipv6rules.php';
 
 function wf_boot_id(): string
 {

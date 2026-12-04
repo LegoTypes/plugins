@@ -1,6 +1,6 @@
 <model>
     <mount>//OPNsense/WanFailover</mount>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <description>WAN failover settings</description>
     <items>
         <enabled type="BooleanField">
@@ -40,5 +40,27 @@
             <Default>1</Default>
             <Required>Y</Required>
         </tailscale_restart>
+        <ipv6_gateways type="ModelRelationField">
+            <Model>
+                <gateways>
+                    <source>OPNsense.Routing.Gateways</source>
+                    <items>gateway_item</items>
+                    <display>name</display>
+                    <filters>
+                        <ipprotocol>/^inet6$/</ipprotocol>
+                    </filters>
+                </gateways>
+            </Model>
+            <Multiple>Y</Multiple>
+            <ValidationMessage>Select saved IPv6 gateways.</ValidationMessage>
+        </ipv6_gateways>
+        <ipv6_create type="BooleanField">
+            <Default>1</Default>
+            <Required>Y</Required>
+        </ipv6_create>
+        <ipv6_enabled type="BooleanField">
+            <Default>0</Default>
+            <Required>Y</Required>
+        </ipv6_enabled>
     </items>
 </model>

@@ -48,3 +48,25 @@ function wanfailover_cron()
     }
     return $jobs;
 }
+
+/**
+ * The IPv6 rules, at every filter reload and whenever core lists the rules. The library is loaded in here and not with
+ * this file, so one that is missing or broken costs the plugin's own rules only: core's reload and the other plugins'
+ * hooks go on. The line goes through logger(1), as an openlog() in core's process would replace core's syslog name.
+ */
+function wanfailover_firewall(\OPNsense\Firewall\Plugin $fw): void
+{
+    $lib = '/usr/local/opnsense/scripts/OPNsense/WanFailover/lib/ipv6rules.php';
+    try {
+        if (!function_exists('wf6_render_firewall')) {
+            if (!is_readable($lib)) {
+                throw new \RuntimeException('plugin library missing');
+            }
+            require_once $lib;
+        }
+        wf6_render_firewall($fw);
+    } catch (\Throwable $e) {
+        $msg = (string)preg_replace('/[\x00-\x1F\x7F]+/', ' ', 'IPv6 rules not written: ' . $e->getMessage());
+        exec('/usr/bin/logger -t wanfailover -p local4.err -- ' . escapeshellarg($msg) . ' > /dev/null 2>&1');
+    }
+}

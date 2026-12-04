@@ -27,8 +27,8 @@ declare(strict_types=1);
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  *
- * The settings model's Save-time validation of the WAN gateways. Needs the OPNsense model classes, so it runs only on
- * the test VM and reports a skip anywhere else. The tree's own model is loaded by path, so the class
+ * The settings model's Save-time validation of the WAN gateways and the IPv6 gateways. Needs the OPNsense model classes,
+ * so it runs only on the test VM and reports a skip anywhere else. The tree's own model is loaded by path, so the class
  * tested is the one under test, and it loads this tree's scripts library.
  *
  * The suite does not write config.xml. Some cases change the saved selection and a gateway's monitoring in the
@@ -203,6 +203,26 @@ wf_register_suite('model', function (): int {
     wf_check($t, 'model: two bad gateways give two messages in selection order',
         WanFailover::wanProblems(['u2', 'u3', 'u1'], $gateways) === [$unmonitored('WAN_B'), $disabled('WAN_A')]);
     wf_check($t, 'model: an unknown UUID gives no message here', WanFailover::wanProblems(['u9'], $gateways) === []);
+
+    /* the IPv6 selection */
+    $gw6 = fn (string $name, string $interface): array => ['name' => $name, 'interface' => $interface];
+    $gateways = ['u1' => $gw6('WAN_A_IPV6', 'wan'), 'u2' => $gw6('WAN_A_IPV6_2', 'wan'), 'u3' => $gw6('TUNNEL_IPV6', 'opt1'),
+        'u4' => $gw6('LONG_IPV6', 'averylongkey'), 'u5' => $gw6('WAN_A_IPV6_3', 'wan')];
+    $shared = fn (string $a, string $b): string => "{$a} and {$b} are on the same interface. Select one of them.";
+    $long = 'The interface of LONG_IPV6 has a name that is too long for a pf table.';
+    wf_check($t, 'model: IPv6 gateways on interfaces of their own are accepted, and an unknown UUID gives no message',
+        WanFailover::ipv6Problems(['u1', 'u9', 'u3'], $gateways) === [] && WanFailover::ipv6Problems([], $gateways) === []);
+    wf_check($t, 'model: each further IPv6 gateway on an interface is refused, named with the first one selected',
+        WanFailover::ipv6Problems(['u2', 'u3', 'u1', 'u5'], $gateways)
+        === [$shared('WAN_A_IPV6_2', 'WAN_A_IPV6'), $shared('WAN_A_IPV6_2', 'WAN_A_IPV6_3')]);
+    wf_check($t, 'model: an interface key that is too long for a pf table is refused, naming the gateway',
+        WanFailover::ipv6Problems(['u3', 'u4'], $gateways) === [$long]);
+
+    $fresh = new WanFailover();
+    wf_check($t, 'model: IPv6 starts with no gateway, Create on and Enabled off, and the model is version 1.1.0',
+        $fresh->ipv6_gateways->getDefault() === '' && $fresh->ipv6_create->getDefault() === '1'
+        && $fresh->ipv6_enabled->getDefault() === '0'
+        && (string)simplexml_load_file(substr($class, 0, -3) . 'xml')->version === '1.1.0');
 
     return wf_tally_report('model', $t);
 });
