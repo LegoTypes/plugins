@@ -75,8 +75,9 @@ function uu_test_fw(): \OPNsense\Firewall\Plugin
         /**
          * @param array<string, string|bool> $conf
          * @param ?array<string, string|bool> $defaults
+         * @param string $origin core's, from 26.7.10 on
          */
-        public function registerFilterRule($prio, $conf, $defaults = null)
+        public function registerFilterRule($prio, $conf, $defaults = null, $origin = 'default')
         {
             if ($this->ruleThrowsOn !== null && ($conf['label'] ?? null) === $this->ruleThrowsOn) {
                 throw new \RuntimeException("refused\ntwice");
