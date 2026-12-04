@@ -123,3 +123,24 @@ function uu_rules_mode_line(?string $recorded, string $next, bool $loaded): ?str
         UU_RULES_BLOCK => $loaded ? 'blocking now' : 'set to block, not in pf yet',
     };
 }
+
+/**
+ * What an evaluation records as the rules' mode, and the line it logs. A stop records the settings' mode, without the
+ * grace and without a line: a run that was asked to stop never lists the ruleset, so it cannot say what pf holds, and
+ * the grace is only for staying in the tunnel.
+ *
+ * @param ?string $recorded the state's rules_mode
+ * @param string $mode the settings' mode
+ * @param bool $grace uu_rules_grace()
+ * @param bool $loaded whether pf holds what $mode asks for
+ * @param bool $stops whether the run stops whatever else it reads (uu_plan_stop_reason())
+ * @return array{mode: string, line: ?string} mode: a UU_RULES_* mode
+ */
+function uu_rules_mode_change(?string $recorded, string $mode, bool $grace, bool $loaded, bool $stops): array
+{
+    if ($stops) {
+        return ['mode' => $mode, 'line' => null];
+    }
+    $next = uu_rules_mode_recorded($recorded, $mode, $grace, $loaded);
+    return ['mode' => $next, 'line' => uu_rules_mode_line($recorded, $next, $loaded)];
+}

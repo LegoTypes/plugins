@@ -31,13 +31,16 @@ declare(strict_types=1);
  *
  * Takes the snapshot's contract input and says whether tunnel mode may run, and through which members. Every failure
  * refuses tunnel mode and is shown on the status page verbatim, so the strings are part of the interface. Notes are
- * status-only. excluded lists the members that are no candidate: one with no resolver, one with no next hop, and,
- * while the rest still have a candidate, one whose resolver has an address-scoped failure (it is a gateway's monitor,
- * lies in a static route, or has a route the plugin did not make).
+ * status-only. The plugin only insists on firewall rules it was asked to enforce: rules that are missing or wrong are a
+ * failure in block alone, and there not in the grace of a change to block. excluded lists the members that are no
+ * candidate: one with no resolver, one with no next hop, and, while the rest still have a candidate, one whose resolver
+ * has an address-scoped failure (it is a gateway's monitor, lies in a static route, or has a route the plugin did not
+ * make).
  *
  * Contract = array{ok: bool, failures: list<string>, notes: list<string>, excluded: list<string>}
  */
 
+require_once __DIR__ . '/constants.php';
 require_once __DIR__ . '/address.php';
 
 /**
@@ -95,6 +98,8 @@ function uu_contract_scoped(array $c, bool $anyResolver): array
  *     core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *     group_family: string, mixed_family: bool, family_mismatch: list<string>} $c
  *   monitors and statics are keyed by address (the gateways whose monitor it is, the static routes it lies in),
+ *   rules is what uu_rules_snapshot() tells the contract: the verdict's state, problems and leftovers, the rules' mode,
+ *   whether a change to block is in its grace, and whether the plugin is on and not in dry run (live),
  *   foreign lists the addresses whose route the plugin did not make, member_resolvers is each member's effective
  *   resolver ('' for none), resolver_notes uu_member_resolvers()'s notes, no_next_hop the members whose gateway
  *   record has no address to route through, unbound_conf uu_unbound_conf_facts() of the generated unbound.conf (null:
@@ -154,12 +159,29 @@ function uu_contract(array $c): array
         array_push($failures, ...$scopedFailures($scoped['after']));
     }
     /* Verifying (a status call after the ruleset changed) is no fault, the next evaluation lists */
-    if ($c['rules']['state'] === 'verifying') {
+    $rules = $c['rules'];
+    if ($rules['state'] === 'verifying') {
         $notes[] = 'firewall rules are being verified (the ruleset changed)';
-    } elseif ($c['rules']['state'] !== 'loaded') {
-        foreach ($c['rules']['problems'] === [] ? ['not loaded'] : $c['rules']['problems'] as $problem) {
-            $failures[] = 'firewall rules: ' . $problem;
+    } elseif ($rules['state'] !== 'loaded' && $rules['mode'] === UU_RULES_BLOCK) {
+        foreach ($rules['problems'] === [] ? ['not loaded'] : $rules['problems'] as $problem) {
+            if ($rules['grace']) {
+                $notes[] = "firewall rules: $problem (settings just saved, waiting for the filter reload)";
+            } else {
+                $failures[] = 'firewall rules: ' . $problem;
+            }
         }
+    } elseif ($rules['state'] !== 'loaded') {
+        foreach ($rules['problems'] as $problem) {
+            $notes[] = 'firewall rules: ' . $problem;
+        }
+    }
+    foreach ($rules['leftovers'] as $leftover) {
+        $notes[] = 'firewall rules: ' . $leftover;
+    }
+    if ($rules['live'] && $rules['mode'] === UU_RULES_LOG) {
+        $notes[] = "the plugin's firewall rules only log: they stop nothing that leaves another way";
+    } elseif ($rules['live'] && $rules['mode'] === UU_RULES_OFF) {
+        $notes[] = 'the plugin writes no firewall rules: they are left to you';
     }
 
     $zone = $c['zone'];

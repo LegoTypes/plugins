@@ -50,8 +50,9 @@ declare(strict_types=1);
  *   (pfobserve.php; record is the verification an evaluation saves) with pf_enabled, whether pf is on, confs, the rules
  *   the hook would register, and rows and summary, what the status shows of them (rulesview.php); ContractInput.rules
  *   has its state, problems and leftovers with the rules' mode, the grace and whether the plugin is live
- *   (uu_rules_snapshot()); block_table the counting table's facts as pf printed them (table null: no such table); the
- *   caller turns it into uu_block_table_view() with the setting's addresses (uu_setting_addresses()).
+ *   (uu_rules_snapshot()), and its problems refuse tunnel mode only in block, outside the grace (uu_contract());
+ *   block_table the counting table's facts as pf printed them (table null: no such table); the caller turns it into
+ *   uu_block_table_view() with the setting's addresses (uu_setting_addresses()).
  * Plan     = array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
  *                  escalate_restart: bool, state: State, reasons: list<string>, drain: list<string>}
  *   action: 'stop' (disabled, a stop cause, or Unbound not running), 'skip' (control channel silent), 'tunnel'
@@ -67,7 +68,8 @@ declare(strict_types=1);
  *   (uu_plan_drain()); a stop and a skip have none.
  *   state carries the mode and member
  *   planned against (recovered from the live root and route when the state file was lost), the advanced timers,
- *   control_failures and control_silent_since; apply records switches and last_switch. escalate_restart is section
+ *   control_failures and control_silent_since; apply records switches and last_switch. rules_mode stays as the
+ *   evaluation set it before the plan (uu_rules_mode_change()). escalate_restart is section
  *   3.10's restart for a silent control channel: a skip's in tunnel mode, and the one a stop other than a requested
  *   stop or the removal may run when it cannot restore, within the same bound, since the minute job repeats it.
  */

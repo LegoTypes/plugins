@@ -52,6 +52,34 @@ uu_register_suite('log', function (): int {
     uu_check($t, 'blocked line: a lower count is a recreated table (counters reset), logged only above zero',
         uu_blocked_line(9, 2) === 'blocked 2 resolver packets on a non-member path since the counting table was created'
         && uu_blocked_line(9, 0) === null);
+    uu_check($t, 'blocked: in block the count is kept and its line logged as before, and a stop clears it without a '
+        . 'line; in log and off a stop leaves it',
+        uu_try_case(fn (): bool => uu_blocked_next(UU_RULES_BLOCK, false, 5, 9) === ['blocked' => 9,
+                'line' => uu_blocked_line(5, 9)]
+            && uu_blocked_next(UU_RULES_BLOCK, false, 5, null) === ['blocked' => null, 'line' => null]
+            && uu_blocked_next(UU_RULES_BLOCK, true, 5, 9) === ['blocked' => null, 'line' => null]
+            && uu_blocked_next(UU_RULES_LOG, true, 5, null) === ['blocked' => 5, 'line' => null]
+            && uu_blocked_next(UU_RULES_OFF, true, 5, null) === ['blocked' => 5, 'line' => null]));
+    uu_check($t, 'blocked: the count survives block, then log or off, then block, so the same count logs nothing and a '
+        . 'higher one only its rise',
+        uu_try_case(function (): bool {
+            $table = ['addresses' => 1, 'references' => 1, 'out_block' => 5];
+            foreach ([UU_RULES_LOG, UU_RULES_OFF] as $between) {
+                $blocked = null;
+                $lines = [];
+                foreach ([[UU_RULES_BLOCK, 5], [$between, 5], [$between, 5], [UU_RULES_BLOCK, 5], [UU_RULES_BLOCK, 7]]
+                         as [$mode, $count]) {
+                    $view = uu_block_table_view(['out_block' => $count] + $table, ['10.2.0.1'], ['10.2.0.1'], $mode);
+                    $next = uu_blocked_next($mode, false, $blocked, $view['blocked']);
+                    $blocked = $next['blocked'];
+                    $lines[] = $next['line'];
+                }
+                if ($lines !== [uu_blocked_line(null, 5), null, null, null, uu_blocked_line(5, 7)] || $blocked !== 7) {
+                    return false;
+                }
+            }
+            return true;
+        }));
 
     uu_check($t, 'log text: tab, ESC, NUL, DEL and a C1 pair each become ?',
         uu_try_case(fn (): bool => uu_log_text("a\tb") === 'a?b' && uu_log_text("a\x1Bb") === 'a?b'

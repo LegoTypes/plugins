@@ -3670,5 +3670,42 @@ uu_register_suite('apply', function (): int {
             }
             return $ok;
         }));
+    /* evaluate.php puts the recorded mode into the state before it plans; here as it does, with every save kept */
+    $savesOf = function (?string $recorded, string $mode, bool $loaded, array $o = []) use ($usable): array {
+        $s = uu_test_apply_snapshot();
+        $grace = uu_rules_grace($recorded, $mode, $s['wall'] - 5, $s['wall']);
+        $s['settings']['rules_mode'] = $mode;
+        $s['contract_input']['rules'] = ['state' => $loaded ? 'loaded' : 'missing',
+            'problems' => $loaded ? [] : ['backstop block missing'], 'mode' => $mode, 'grace' => $grace]
+            + $s['contract_input']['rules'];
+        $st = uu_test_plan_state(null, $usable);
+        $st['rules_mode'] = uu_rules_mode_change($recorded, $mode, $grace, $loaded, false)['mode'];
+        $r = uu_test_io($s, new ArrayObject(), $o);
+        $modes = new ArrayObject();
+        $r['io']['save'] = function (array $state) use ($modes): void {
+            $modes[] = $state['rules_mode'];
+        };
+        try {
+            $modes[] = uu_apply(uu_plan($s, $st), $s, $r['io'])['rules_mode'];
+        } catch (RuntimeException $e) {
+            $modes[] = $e->getMessage();
+        }
+        return $modes->getArrayCopy();
+    };
+    uu_check($t, 'apply: every state it saves, from the first checkpoint on, and the one it returns have the recorded '
+        . 'mode: the new one after a change, the one before in the grace',
+        uu_try_case(function () use ($savesOf): bool {
+            $log = $savesOf(UU_RULES_BLOCK, UU_RULES_LOG, false);
+            $grace = $savesOf(UU_RULES_LOG, UU_RULES_BLOCK, false);
+            return count($log) > 2 && array_unique($log) === [UU_RULES_LOG]
+                && count($grace) > 2 && array_unique($grace) === [UU_RULES_LOG]
+                && array_unique($savesOf(UU_RULES_LOG, UU_RULES_BLOCK, true)) === [UU_RULES_BLOCK];
+        }));
+    uu_check($t, 'apply: a run that fails in the middle has saved the recorded mode',
+        uu_try_case(function () use ($savesOf): bool {
+            $saves = $savesOf(UU_RULES_BLOCK, UU_RULES_LOG, true, ['throw_on' => 'probe_direct']);
+            return array_pop($saves) === 'test: probe_direct throws' && $saves !== []
+                && array_unique($saves) === [UU_RULES_LOG];
+        }));
     return uu_tally_report('apply', $t);
 });

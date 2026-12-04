@@ -163,6 +163,80 @@ uu_register_suite('contract', function (): int {
         $c['ok'] && $c['failures'] === []
         && $c['notes'] === ['firewall rules are being verified (the ruleset changed)']);
 
+    /* the rules' mode decides what missing rules mean; live is off unless a case is about its notes */
+    $rulesOf = fn (array $over): array => uu_contract(['rules' => $over + ['state' => 'missing', 'problems' => [],
+        'leftovers' => [], 'mode' => 'block', 'grace' => false, 'live' => false]] + uu_test_contract_input());
+    $problems = ['no pass rule for wg-b (opt2)', 'backstop block missing'];
+    $waiting = ' (settings just saved, waiting for the filter reload)';
+    uu_check($t, 'rules, block in the grace: each problem is a note that says what it waits for, and nothing refuses',
+        uu_try_case(function () use ($rulesOf, $problems, $waiting): bool {
+            $c = $rulesOf(['problems' => $problems, 'grace' => true]);
+            $bare = $rulesOf(['grace' => true]);
+            return $c['ok'] && $c['failures'] === [] && $c['notes'] === ["firewall rules: {$problems[0]}$waiting",
+                    "firewall rules: {$problems[1]}$waiting"]
+                && $bare['ok'] && $bare['notes'] === ['firewall rules: not loaded' . $waiting];
+        }));
+    uu_check($t, 'rules, block in the grace: only the rules\' problems wait, any other failure refuses',
+        uu_try_case(function () use ($problems): bool {
+            $in = uu_test_contract_input();
+            $in['rules'] = ['state' => 'missing', 'problems' => $problems, 'grace' => true] + $in['rules'];
+            $c = uu_contract(['fib_sync_ms' => null] + $in);
+            return !$c['ok'] && $c['failures'] === ['fib sync delay unreadable'] && count($c['notes']) === 2;
+        }));
+    uu_check($t, 'rules, log with problems: each is a note, and nothing refuses',
+        uu_try_case(function () use ($rulesOf, $problems): bool {
+            $c = $rulesOf(['problems' => $problems, 'mode' => 'log']);
+            return $c['ok'] && $c['failures'] === []
+                && $c['notes'] === ['firewall rules: ' . $problems[0], 'firewall rules: ' . $problems[1]];
+        }));
+    uu_check($t, 'rules, log and off with rules of before in pf: a note for each, nothing refuses, and no "not loaded"',
+        uu_try_case(function () use ($rulesOf): bool {
+            $left = ['still in pf: a block to <' . UU_BLOCK_TABLE . '>', 'still in pf: a block to 10.2.0.1'];
+            foreach (['log', 'off'] as $mode) {
+                $c = $rulesOf(['leftovers' => $left, 'mode' => $mode]);
+                if (!$c['ok'] || $c['failures'] !== []
+                    || $c['notes'] !== ['firewall rules: ' . $left[0], 'firewall rules: ' . $left[1]]) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'rules, block with a log-only rule of before in pf: a note, with the blocks loaded and beside a '
+        . 'failure',
+        uu_try_case(function () use ($rulesOf, $problems): bool {
+            $left = ['still in pf: a log-only rule to 10.2.0.1'];
+            $loaded = $rulesOf(['state' => 'loaded', 'leftovers' => $left]);
+            $missing = $rulesOf(['problems' => $problems, 'leftovers' => $left]);
+            return $loaded['ok'] && $loaded['notes'] === ['firewall rules: ' . $left[0]]
+                && !$missing['ok'] && $missing['notes'] === ['firewall rules: ' . $left[0]]
+                && $missing['failures'] === ['firewall rules: ' . $problems[0], 'firewall rules: ' . $problems[1]];
+        }));
+    uu_check($t, 'rules verifying: the one note in every mode, in the grace too',
+        uu_try_case(function () use ($rulesOf): bool {
+            foreach ([['block', false], ['block', true], ['log', false], ['off', false]] as [$mode, $grace]) {
+                $c = $rulesOf(['state' => 'verifying', 'mode' => $mode, 'grace' => $grace]);
+                if (!$c['ok'] || $c['notes'] !== ['firewall rules are being verified (the ruleset changed)']) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'rules, log and off on a live plugin: one note says that its rules stop nothing; none in block, in '
+        . 'dry run or while it is off',
+        uu_try_case(function () use ($rulesOf): bool {
+            $want = ['block' => [],
+                     'log' => ["the plugin's firewall rules only log: they stop nothing that leaves another way"],
+                     'off' => ['the plugin writes no firewall rules: they are left to you']];
+            foreach ($want as $mode => $notes) {
+                $live = $rulesOf(['state' => 'loaded', 'mode' => $mode, 'live' => true]);
+                $not = $rulesOf(['state' => 'loaded', 'mode' => $mode]);
+                if (!$live['ok'] || $live['notes'] !== $notes || !$not['ok'] || $not['notes'] !== []) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+
     $in = uu_test_contract_input();
     $in['monitors'] = ['10.2.0.1' => ['wg-a', 'wg-b']];
     $c = uu_contract($in);

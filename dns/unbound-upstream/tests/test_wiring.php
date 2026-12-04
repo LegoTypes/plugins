@@ -1693,5 +1693,15 @@ VOLT;
         && str_contains($body('uu_evaluate'), 'uu_evaluate_once($settings, $named, $cause, $upgrade)')
         && preg_match('/uu_snapshot\([^;]*\$upgrade\);/', $body('uu_evaluate_once')) === 1
         && substr_count($evaluateSource, "getenv('PKG_UPGRADE')") === 1);
+    uu_check($t, 'evaluate: the rules\' mode is in the state right after the snapshot, before the plan and apply',
+        preg_match('/uu_snapshot\(.*uu_rules_mode_change\(.*\$st\[\'rules_mode\'\] = .*uu_plan\(.*uu_apply\(/s',
+            $body('uu_evaluate_once')) === 1
+        && substr_count($body('uu_evaluate_once'), "\$st['rules_mode'] = ") === 1);
+    uu_check($t, 'evaluate: the blocked packets\' count and line are the mode\'s (uu_blocked_next())',
+        str_contains($body('uu_evaluate_once'), 'uu_blocked_next(')
+        && !str_contains($body('uu_evaluate_once'), 'uu_blocked_line('));
+    uu_check($t, 'status: it plans with the saved state, and neither saves nor logs anything',
+        str_contains($body('uu_status_main'), 'uu_snapshot($settings, [], null, false, $st)')
+        && preg_match('/_save\(|uu_log\(|uu_rules_mode_change\(|uu_apply\(/', $body('uu_status_main')) === 0);
     return uu_tally_report('wiring', $t);
 });
