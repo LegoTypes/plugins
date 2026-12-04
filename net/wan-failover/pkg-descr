@@ -15,9 +15,43 @@ the default route actually changed, or came back after there was none.
 - Ownership is a record of the boot that took each hold, saved with
   force_down in one config write; only a hold its record proves is ever
   released
+- IPv6 cannot move to another WAN. While a selected IPv6 gateway is lossy
+  and an IPv4 WAN works, outgoing IPv6 on it is refused, so that devices
+  use IPv4. The rules for it only log until they are enabled
 
 Plugin Changelog
 ================
+
+1.10
+
+* IPv6 on a lossy gateway can be refused, so that devices use IPv4. IPv6
+  cannot move to another WAN as IPv4 does, so until now devices stayed on
+  the lossy link. Select the gateways under IPv6 gateways. While one is
+  lossy or down and an IPv4 WAN works, new IPv6 connections out of it are
+  refused and the open ones are ended. That does not begin while IPv4 on
+  the same link is lossy too. IPv6 comes back when a full monitor window
+  shows no loss, or when every selected IPv4 WAN has failed
+* An upgrade adds no firewall rule and changes nothing about IPv6. That
+  begins when an IPv6 gateway is selected
+* The rules only log at first. Create IPv6 rules is on: the plugin writes
+  a rule for each selected gateway. Enabled: IPv6 rules is off: the rule
+  logs what it would refuse, and blocks nothing. The new IPv6 table on the
+  plugin's page shows each gateway and its rule, with links to the rule
+  and to its log. Turn on Enabled to refuse. With Create off the plugin
+  adds no rule, and only watches and reports
+* The firewall's own IPv6 goes on, and so does IPv6 in a VPN tunnel: it
+  leaves by the tunnel's interface, and the rules are on the selected
+  gateway's. A tunnel over the lossy WAN still has that WAN's loss
+* Release holds also ends every refusal of IPv6, as do dry run and turning
+  the plugin off. A reboot starts with nothing refused
+* The status document (configctl wanfailover holds, and the page's API
+  call service/wan_status) has a new last field, ipv6, with the gateways
+  and their rules. Its contract has a list ipv6 too. The other fields are
+  as before
+* The event file for Monit keeps its events until Monit has reported them,
+  at most the last 10. Until now a second event before Monit's next check
+  replaced the first, for IPv4 too. Several are reported together, the
+  newest first. A report of one event looks as before
 
 1.9
 

@@ -26,6 +26,11 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+/*
+ * The plugin's hooks into core: its log, its minute job and the firewall rules for its selected IPv6 gateways. A rule acts only
+ * while its table is filled, which evaluate.php does.
+ */
+
 function wanfailover_syslog()
 {
     return ['wanfailover' => ['facility' => ['wanfailover']]];

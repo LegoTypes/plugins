@@ -6,7 +6,7 @@ LegoTypes CommonSense is a set of plugins for [OPNsense](https://opnsense.org/).
   ([page](https://legotypes.github.io/wg-upstream-tunnels/), [testing](net/wg-client-tunnels/TESTING.md))
 - `net/mac-alias-cache`: rebuild MAC firewall aliases from current host discovery
   ([page](https://legotypes.github.io/mac-alias-cache/), [testing](net/mac-alias-cache/TESTING.md))
-- `net/wan-failover`: hold a lossy WAN down until it is clean (IPv4 only)
+- `net/wan-failover`: hold a lossy IPv4 WAN down until it is clean, and turn devices to IPv4 while an IPv6 gateway is lossy
   ([page](https://legotypes.github.io/wan-failover/), [testing](net/wan-failover/TESTING.md))
 - `dns/unbound-upstream`: forward Unbound's root zone through a gateway group's best member
   ([page](https://legotypes.github.io/unbound-upstream/), [testing](dns/unbound-upstream/TESTING.md))

@@ -54,8 +54,10 @@ declare(strict_types=1);
  * whose config change did not land (core's gateway lock busy, the write refused or failed) is such a failure in every
  * mode: it exits 1, so configd answers "Error (1)", and its log line says what tries the change again
  * (wf_problem_line()).
- * IPv6 comes last in an evaluation (wf6_evaluate()), after the IPv4 part is done and saved. An error there is logged and ends
- * what is refused; it is never an exit status. A stop, a removal or evaluations that fail one after another end it too.
+ * An evaluation also refuses IPv6 on a selected gateway while that is lossy and an IPv4 WAN works, and allows it again, by
+ * filling and emptying the tables of the plugin's pf rules. This comes last (wf6_evaluate()), after the IPv4 part is done and
+ * saved. An error there is logged and ends what is refused; it is never an exit status. A stop, a removal or evaluations that
+ * fail one after another end it too.
  */
 
 const WF_RELEASE_WAIT_SECONDS = 60;
