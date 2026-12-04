@@ -62,7 +62,9 @@ function uu_rulesview_log(string $label, string $family, string $to): string
  * The probe. The truth is stated from what is put into the listing, never from the rows or the summary.
  *
  * The settings: one member on opt1/wg1 with the resolvers 10.2.0.1 and one on opt2/wg2 with 2001:db8:b::53, so there
- * are two counting blocks and two backstops. The footprint is 192.0.2.1, on opt1.
+ * are two counting blocks and two backstops. The footprint is 192.0.2.1, on opt1. In half of the combinations the
+ * settings name no address (no member has a resolver), so they give no rule; the last record then had the rules of
+ * before.
  *
  * @return array{combinations: int, summaries: array<string, int>, faults: int, shown: list<string>} shown: the first
  *     ten faults
@@ -112,12 +114,21 @@ function uu_rulesview_probe(): array
     $summaries = [];
     $faults = 0;
     $shown = [];
+    $switches = [];
+    foreach ([[true, true], [true, false], [false, true], [false, false]] as [$enabled, $found]) {
+        $switches[] = [$enabled, $found, true];
+        $switches[] = [$enabled, $found, false];
+    }
     foreach ([UU_RULES_BLOCK, UU_RULES_LOG, UU_RULES_OFF] as $mode) {
-        foreach ([[true, true], [true, false], [false, true], [false, false]] as [$enabled, $found]) {
+        foreach ($switches as [$enabled, $found, $named]) {
             foreach ([false, true] as $footprint) {
-                $rendered = $enabled && $found;
+                /* whether the setting has rules; with no address named it has none, though the plugin is on */
+                $rendered = $enabled && $found && $named;
+                $ruled = $named ? $members : [];
+                $setting = $rendered ? [$a, $b] : [];
+                $previous = $named ? $fpLog : [...$passes, ...$logs, ...$fpLog];
                 $footprints = $footprint ? [['resolver' => $fp, 'interface' => 'opt1']] : [];
-                $confs = uu_rule_confs($mode, $rendered ? $members : [], true, $rendered ? [$a, $b] : [], $footprints);
+                $confs = uu_rule_confs($mode, $rendered ? $members : [], true, $setting, $footprints);
                 foreach ($sets as $set) {
                     $listing = [];
                     foreach ($set as $part => $state) {
@@ -135,9 +146,9 @@ function uu_rulesview_probe(): array
 
                     /* as uu_pf_observe() finds and judges them; the last record had the footprint's log-only rule */
                     $own = uu_rules_own_lines(implode("\n", $listing),
-                        uu_rules_labels($confs, $members, $rendered ? [$a, $b] : [], $fpLog));
-                    $verdict = uu_rules_verdict($mode, $rendered, uu_rules_match(uu_rule_confs($mode, [], false, [],
-                        $footprints), $own)['rest'], $members, $rendered ? [$a, $b] : []);
+                        uu_rules_labels($confs, $ruled, $setting, $previous));
+                    $others = uu_rules_match(uu_rule_confs($mode, [], false, [], $footprints), $own)['rest'];
+                    $verdict = uu_rules_verdict($mode, $enabled && $found, $others, $ruled, $setting);
                     foreach ([$verdict['loaded'] ? 'loaded' : 'missing', 'verifying', 'unknown'] as $checkState) {
                         $live = in_array($checkState, ['loaded', 'missing'], true);
                         $rows = uu_rules_rows($confs, $live ? $own : null, $checkState, $devices);
@@ -157,8 +168,8 @@ function uu_rulesview_probe(): array
                                     || $blocks === [],
                                 'none only with no row, a verdict and nothing in pf' => $summary !== 'none'
                                     || ($rows === [] && $live && $listing === []),
-                                'log only with its rules in pf' => $summary !== 'log'
-                                    || ($live && $mode === UU_RULES_LOG && $logsWhole),
+                                'log only with the setting\'s rules in pf, so with a log-only rule of its own'
+                                    => $summary !== 'log' || ($live && $mode === UU_RULES_LOG && $logsWhole),
                                 'stale only without a block' => $summary !== 'stale' || $blocks === [],
                                 'each block nobody asked for is a leftover row' => !$live || array_diff(array_map(
                                     fn (string $p): string => (string)preg_replace('/^(inet6?) from any to (\S+) .*$/',
@@ -181,8 +192,9 @@ function uu_rulesview_probe(): array
                                     break;
                                 }
                                 $shown[] = "$check: $mode" . ($enabled ? ' enabled' : ' disabled')
-                                    . ($found ? ' group' : ' no group') . ($footprint ? ' footprint' : '') . ' pf '
-                                    . json_encode($pf) . " $checkState " . json_encode($set) . " gave $summary";
+                                    . ($found ? ' group' : ' no group') . ($named ? '' : ' no address')
+                                    . ($footprint ? ' footprint' : '') . ' pf ' . json_encode($pf)
+                                    . " $checkState " . json_encode($set) . " gave $summary";
                             }
                         }
                     }
@@ -414,6 +426,9 @@ uu_register_suite('rulesview', function (): int {
         'the plugin off, a footprint not in pf yet' => ['block', false, true, true, 'missing',
             $r('footprint_pass pending', 'footprint_block pending'), 'pending'],
         'block with no address to block' => ['block', true, true, true, 'loaded', [], 'pending'],
+        'log with no address to log' => ['log', true, true, true, 'loaded', [], 'pending'],
+        'log with no address to log, and a rule of before in pf' => ['log', true, true, true, 'missing',
+            $r('log leftover'), 'stale'],
         /* each adjacent pair of rules, by an input that meets both */
         '1 before 2: pf is off and its ruleset not known' => ['block', true, true, false, 'unknown',
             $r('count unknown'), 'pf_off'],

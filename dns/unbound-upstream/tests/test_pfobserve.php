@@ -652,7 +652,7 @@ uu_register_suite('pfobserve', function (): int {
     uu_check($t, 'check: a changed checksum lists once and records',
         $lists === 1 && $r['state'] === 'loaded' && $r['verified_at'] === 900
         && $r['record'] === ['checksum' => '0xbb', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => [],
-                'leftovers' => [], 'lines' => ['listed']]);
+            'leftovers' => [], 'lines' => ['listed']]);
     $r = $check(null, $in, $reads(['0xbb', '0xbb']), fn (): string => 'l',
         fn (string $s): array => $faulty('counting block missing'), 900, true);
     uu_check($t, 'check: a faulty listing records the fault',
@@ -723,10 +723,9 @@ uu_register_suite('pfobserve', function (): int {
             $r = $check($record, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, 'whole'], $lists),
                 $judgeCut, 900, true);
             return $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
-                'lines' => ['listed'],
-            'verified_at' => 900,
+                'lines' => ['listed'], 'verified_at' => 900,
                 'record' => ['checksum' => '0xbb', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => [],
-                'leftovers' => [], 'lines' => ['listed']]];
+                    'leftovers' => [], 'lines' => ['listed']]];
         }));
     uu_check($t, 'check: two listings cut short end as two straddles: a record of these inputs is kept, none reads '
         . 'not loaded, and nothing is recorded',
@@ -739,7 +738,7 @@ uu_register_suite('pfobserve', function (): int {
                 $judgeCut, 900, true);
             return $lists === 2 && $lists2 === 2
                 && $kept === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => ['recorded'],
-            'verified_at' => 500, 'record' => null]
+                    'verified_at' => 500, 'record' => null]
                 && $none === ['state' => 'missing', 'problems' => ['the ruleset changed during every listing'],
                     'leftovers' => [], 'lines' => null, 'verified_at' => null, 'record' => null];
         }));
@@ -769,13 +768,15 @@ uu_register_suite('pfobserve', function (): int {
     uu_check($t, 'check: in block a record with a fault is listed again at each evaluation',
         uu_try_case(function () use ($noted, $in, $reads, $faulty): bool {
             $lists = 0;
+            $listing = function () use (&$lists): string {
+                $lists++;
+                return 'listing';
+            };
+            $verdictOf = fn (string $s): array => $faulty('backstop block missing');
             $record = $noted;
             for ($n = 1; $n <= 3; $n++) {
-                $r = uu_rules_check($record, $in, UU_RULES_BLOCK, $reads(['0xaa', '0xaa']),
-                    function () use (&$lists): string {
-                    $lists++;
-                    return 'listing';
-                }, fn (string $s): array => $faulty('backstop block missing'), 900 + $n, true);
+                $r = uu_rules_check($record, $in, UU_RULES_BLOCK, $reads(['0xaa', '0xaa']), $listing, $verdictOf,
+                    900 + $n, true);
                 $record = $r['record'];
             }
             return $lists === 3 && $r['verified_at'] === 903;
