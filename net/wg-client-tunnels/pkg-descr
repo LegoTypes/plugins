@@ -105,7 +105,7 @@ Plugin Changelog
   where to fix it. It warns when the rule for only NATed traffic would
   block a tunnel that has no outbound NAT, and when WAN pins would block a
   tunnel whose WAN the plugin cannot use, such as a DHCP gateway that was
-  never saved
+  never saved. Firewall rules and Rebind warn of the same
 * Rebind shows a preview, which names the firewall rules that start with
   the route
 * nat-missing follows what core loads: the outbound NAT mode, legacy

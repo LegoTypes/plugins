@@ -79,7 +79,8 @@ const WGCT_FINDINGS = [
     'ambiguous-gateway' => [true, 'System > Gateways: one gateway per family on the tunnel interface'],
     'unbound' => [false, 'Rebind in the tunnel list (tunnel.php rebind), or System > Routes: a /32 (IPv4) or /128 (IPv6) route to the endpoint via a WAN gateway'],
     'stale-route' => [false, 'Rebind in the tunnel list offers to delete it with its kernel route; or re-point or remove it on System > Routes'],
-    'wan-unavailable' => [false, 'System > Gateways, Interfaces: enable the bound gateway and its interface, or bind to a saved, enabled gateway of the endpoint\'s family'],
+    'wan-unavailable' => [false, 'System > Gateways, Interfaces: enable the bound gateway and its interface, or bind to a saved, enabled gateway of the endpoint\'s family;'
+        . ' while this lasts, WAN pins that block can stop the tunnel'],
     'ipv6-incomplete' => [false, 'Instances and System > Gateways: IPv6 tunnel address and IPv6 gateway together'],
     'mtu-override' => [false, 'Interfaces > wgN: clear MTU or match the instance MTU'],
     'mtu-too-small' => [false, "VPN > WireGuard > Instances (or Interfaces > the tunnel's interface): the MTU is too small to clamp TCP MSS; set it to at least 1280"],
