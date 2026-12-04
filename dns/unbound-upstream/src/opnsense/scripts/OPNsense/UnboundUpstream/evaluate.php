@@ -301,7 +301,7 @@ function uu_evaluate_once(array $settings, array $named, ?string $stop, bool $up
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}} $st
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st
  * @return array{version: int, mode: string, member: ?string,
  *     timers: array<string, array{usable_since: ?int, counted: int, last_at: ?int, resolver_failed_until: ?int,
  *     probe_failures: int,
@@ -313,7 +313,7 @@ function uu_evaluate_once(array $settings, array $named, ?string $stop, bool $up
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_view_file_follow(array $p, array $s, array $st): array
 {

@@ -192,7 +192,7 @@ final class UuApplyRun
      *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
      *             forwarded: bool, released_at: ?int}>,
      *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
-     *             restarted: ?string, unwritable: int}},
+     *             restarted: ?string, unwritable: int}, rules_mode: ?string},
      *     reasons: list<string>, drain: list<string>,
      *     view: array{active: bool, armed: ?bool, keep: bool, zones: array<string, string>,
      *         mirror: array<string, list<string>>, problem: ?string}}
@@ -236,7 +236,7 @@ final class UuApplyRun
      *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
      *         forwarded: bool, released_at: ?int}>,
      *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
-     *         restarted: ?string, unwritable: int}}
+     *         restarted: ?string, unwritable: int}, rules_mode: ?string}
      */
     private array $st;
     /** @var ?list<string> Unbound's live root as last read or set; null while unknown */
@@ -298,7 +298,7 @@ final class UuApplyRun
      *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
      *             forwarded: bool, released_at: ?int}>,
      *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
-     *             restarted: ?string, unwritable: int}},
+     *             restarted: ?string, unwritable: int}, rules_mode: ?string},
      *     reasons: list<string>, drain: list<string>,
      *     view: array{active: bool, armed: ?bool, keep: bool, zones: array<string, string>,
      *         mirror: array<string, list<string>>, problem: ?string}} $p
@@ -443,7 +443,7 @@ final class UuApplyRun
      *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
      *         forwarded: bool, released_at: ?int}>,
      *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
-     *         restarted: ?string, unwritable: int}}
+     *         restarted: ?string, unwritable: int}, rules_mode: ?string}
      */
     public function run(): array
     {
@@ -1625,7 +1625,7 @@ final class UuApplyRun
  *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *             forwarded: bool, released_at: ?int}>,
  *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *             restarted: ?string, unwritable: int}},
+ *             restarted: ?string, unwritable: int}, rules_mode: ?string},
  *     reasons: list<string>, drain: list<string>,
  *     view: array{active: bool, armed: ?bool, keep: bool, zones: array<string, string>,
  *         mirror: array<string, list<string>>, problem: ?string}} $p uu_plan()
@@ -1660,7 +1660,7 @@ final class UuApplyRun
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_apply(array $p, array $s, array $io): array
 {
@@ -1707,7 +1707,7 @@ function uu_apply(array $p, array $s, array $io): array
  *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *             forwarded: bool, released_at: ?int}>,
  *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *             restarted: ?string, unwritable: int}},
+ *             restarted: ?string, unwritable: int}, rules_mode: ?string},
  *     reasons: list<string>, drain: list<string>,
  *     view: array{active: bool, armed: ?bool, keep: bool, zones: array<string, string>,
  *         mirror: array<string, list<string>>, problem: ?string}} $p
@@ -1764,7 +1764,7 @@ function uu_apply_preview(array $p, array $s, callable $log): void
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}} $st
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st
  *     the state apply returned
  * @param array{install: callable(string): bool, delete: callable(): bool, restart: callable(): bool,
  *     log: callable(string, int): void} $io
@@ -1779,7 +1779,7 @@ function uu_apply_preview(array $p, array $s, callable $log): void
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}}
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string}
  */
 function uu_view_file_apply(array $p, array $s, array $st, array $io): array
 {

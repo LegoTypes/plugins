@@ -151,7 +151,7 @@ function uu_plan_note(
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}} $st
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st
  * @param list<string> $reasons
  * @param list<string> $drain
  * @return array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
@@ -166,7 +166,7 @@ function uu_plan_note(
  *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *             forwarded: bool, released_at: ?int}>,
  *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *             restarted: ?string, unwritable: int}},
+ *             restarted: ?string, unwritable: int}, rules_mode: ?string},
  *     reasons: list<string>, drain: list<string>}
  */
 function uu_plan_result(
@@ -510,7 +510,7 @@ function uu_plan_view(array $s): array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}} $st
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st
  * @return array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
  *     escalate_restart: bool,
  *     state: array{version: int, mode: string, member: ?string,
@@ -523,7 +523,7 @@ function uu_plan_view(array $s): array
  *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *             forwarded: bool, released_at: ?int}>,
  *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *             restarted: ?string, unwritable: int}},
+ *             restarted: ?string, unwritable: int}, rules_mode: ?string},
  *     reasons: list<string>, drain: list<string>}
  */
 function uu_plan_steps(array $s, array $st): array
@@ -813,7 +813,7 @@ function uu_plan_steps(array $s, array $st): array
  *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *         forwarded: bool, released_at: ?int}>,
  *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *         restarted: ?string, unwritable: int}} $st
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st
  * @return array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
  *     escalate_restart: bool,
  *     state: array{version: int, mode: string, member: ?string,
@@ -826,7 +826,7 @@ function uu_plan_steps(array $s, array $st): array
  *         addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
  *             forwarded: bool, released_at: ?int}>,
  *         view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
- *             restarted: ?string, unwritable: int}},
+ *             restarted: ?string, unwritable: int}, rules_mode: ?string},
  *     reasons: list<string>, drain: list<string>,
  *     view: array{active: bool, armed: ?bool, keep: bool, zones: array<string, string>,
  *         mirror: array<string, list<string>>, problem: ?string}}

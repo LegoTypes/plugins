@@ -1,6 +1,6 @@
 <model>
     <mount>//OPNsense/UnboundUpstream</mount>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <description>Unbound upstream via gateway group settings</description>
     <items>
         <enabled type="BooleanField">
@@ -49,6 +49,17 @@
                 </address>
             </resolver>
         </resolvers>
+        <!-- the firewall rules, as one set (lib/rulesmode.php): create off, none is written; enabled off, they only log.
+             Both on by default, so a configuration without them blocks; Migrations/M1_1_0.php starts a new install in
+             log only -->
+        <rules_create type="BooleanField">
+            <Default>1</Default>
+            <Required>Y</Required>
+        </rules_create>
+        <rules_enabled type="BooleanField">
+            <Default>1</Default>
+            <Required>Y</Required>
+        </rules_enabled>
         <failback_delay type="IntegerField">
             <Default>120</Default>
             <Required>Y</Required>

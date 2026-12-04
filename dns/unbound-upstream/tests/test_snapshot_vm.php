@@ -29,8 +29,8 @@ declare(strict_types=1);
  *
  * The live snapshot against the test VM's gateways. Runs only where core and the VM's
  * proton_test_grp exist; elsewhere it registers a suite that skips. Read-only, except that a snapshot makes the
- * plugin's run directory 0700 if it is missing or another mode, and that one case stores the plugin's fail-closed
- * settings in the configuration object only (never saved) and puts them back.
+ * plugin's run directory 0700 if it is missing or another mode, and that two cases store the plugin's fail-closed
+ * settings, and its rules' switches, in the configuration object only (never saved) and put them back.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
@@ -75,9 +75,43 @@ uu_register_suite('snapshot_vm', function (): int {
             }
             return $ok;
         }));
+    uu_check($t, 'settings_vm: the rules mode follows the two fields, whatever enabled says; saved_at is the save in '
+        . 'whole seconds, null when the configuration has none',
+        uu_try_case(function (): bool {
+            $mdl = new \OPNsense\UnboundUpstream\UnboundUpstream();
+            $stored = ['enabled' => $mdl->enabled->getValue(), 'rules_create' => $mdl->rules_create->getValue(),
+                       'rules_enabled' => $mdl->rules_enabled->getValue()];
+            $got = [];
+            $from = time();
+            try {
+                foreach ([['1', '1'], ['1', '0'], ['0', '1'], ['0', '0']] as [$create, $enabled]) {
+                    $mdl = new \OPNsense\UnboundUpstream\UnboundUpstream();
+                    $mdl->setNodes(['enabled' => '0', 'rules_create' => $create, 'rules_enabled' => $enabled]);
+                    $mdl->serializeToConfig(false, true);
+                    $settings = uu_settings();
+                    $got[] = $settings['rules_mode'];
+                }
+                $saved = $settings['saved_at'];
+                $section = \OPNsense\Core\Config::getInstance()->object()->OPNsense->UnboundUpstream;
+                unset($section['persisted_at']);
+                $none = uu_settings()['saved_at'];
+            } finally {
+                $mdl = new \OPNsense\UnboundUpstream\UnboundUpstream();
+                $mdl->setNodes($stored);
+                $mdl->serializeToConfig(false, true);
+            }
+            $ok = $got === ['block', 'log', 'off', 'off'] && is_int($saved) && $saved >= $from
+                && $saved <= time() + 1 && $none === null;
+            if (!$ok) {
+                printf("  modes %s; saved_at %s from %d, then %s\n", json_encode($got), json_encode($saved), $from,
+                    json_encode($none));
+            }
+            return $ok;
+        }));
     $settings = ['enabled' => true, 'dry_run' => true, 'group' => 'proton_test_grp',
                  'default' => '10.2.0.1', 'rows' => [], 'failback_delay' => 120,
-                 'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => []];
+                 'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => [], 'rules_mode' => 'block',
+                 'saved_at' => null];
     $s = uu_snapshot($settings, [], null, false, []);
     uu_check($t, 'settings pass through, trigger is the group\'s', $s['settings'] === $settings && $s['trigger'] === 'downloss');
     uu_check($t, 'now is monotonic seconds', abs($s['now'] - intdiv(hrtime(true), 1000000000)) <= 2);
@@ -138,7 +172,7 @@ uu_register_suite('snapshot_vm', function (): int {
      * group with an IPv4 member added in memory (config.xml is put back and compared) */
     $far6 = ['enabled' => true, 'dry_run' => true, 'group' => 'uu_far6_grp', 'default' => '10.2.0.1', 'rows' => [],
              'failback_delay' => 120, 'fallback' => true, 'fail_closed' => [],
-             'fail_closed_networks' => []];
+             'fail_closed_networks' => [], 'rules_mode' => 'block', 'saved_at' => null];
     if (isset((new \OPNsense\Routing\GatewayGroups())->getGroupsConfig()['uu_far6_grp'])) {
         $v6 = uu_snapshot($far6, [], null, false, []);
         uu_check($t, '(c6) an IPv6 group with an IPv4 Default: group_family inet6, the Default listed as a mismatch, '

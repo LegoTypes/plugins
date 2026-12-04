@@ -533,6 +533,16 @@ uu_register_suite('snapshot', function (): int {
                 && $read['route_flags'] === [] && $read['routes'] === $rec['routes'];
         }));
 
+    uu_check($t, 'recorded: the settings of a recording made before 1.9 read as rules that block, the time of the save '
+        . 'not known; later ones are as recorded',
+        uu_try_case(function (): bool {
+            $old = ['enabled' => true, 'dry_run' => false, 'group' => 'g'];
+            $now = $old + ['rules_mode' => 'log', 'saved_at' => 1792400000];
+            $read = fn (array $settings): array => uu_snapshot_recorded(['settings' => $settings, 'routes' => []],
+                '/root/rec.json')['settings'];
+            return $read($old) === $old + ['rules_mode' => 'block', 'saved_at' => null] && $read($now) === $now;
+        }));
+
     /* the fail-closed view the snapshot reads */
     $viewSettings = fn (array $over = []): array => $over + ['fallback' => true, 'fail_closed' => ['lan'],
         'fail_closed_networks' => []];

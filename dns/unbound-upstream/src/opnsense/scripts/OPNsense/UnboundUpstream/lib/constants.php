@@ -71,6 +71,11 @@ const UU_STOP_DRAIN_SECONDS = 1;          /* stop holds the reject route this lo
 const UU_OLD_ADDRESS_HOLD = 60;          /* an address no member uses any more is drained no sooner than this after
                                            * it was released: it only spaces the drain from the switch */
 const UU_RULE_PRIORITY = 99998;           /* firewall rule priority, beside the tunnels plugin's 99999 */
+const UU_RULES_BLOCK = 'block';           /* the firewall rules' mode (rulesmode.php): the plugin's blocks are in pf */
+const UU_RULES_LOG = 'log';               /* log-only rules in the blocks' place: they block nothing */
+const UU_RULES_OFF = 'off';               /* the plugin writes no rule */
+const UU_RULES_GRACE_SECONDS = 60;        /* going to block: this long after the Save, blocks not in pf yet are no
+                                           * reason to leave the tunnel */
 const UU_FAILBACK_DEFAULT = 120;          /* the model's failback_delay default, used for a value that is not digits */
 const UU_FAILBACK_DELAY_MAX = 3600;       /* the largest failback_delay Save accepts */
 const UU_BLOCK_TABLE = '__unboundupstream_block'; /* the counting block's table, in core's __ namespace, which no
