@@ -31,11 +31,11 @@
         <id>wgclienttunnels.wan_pins</id>
         <label>WAN pins</label>
         <type>checkbox</type>
-        <help>Keep each tunnel's handshakes on its own WAN. The plugin writes a block rule for UDP to each tunnel's endpoint on every interface but the WAN its endpoint route binds it to. These rules are listed on Firewall: Rules under Automatically generated rules, and only the plugin changes them. Off, the plugin writes none of them, for any tunnel; it never changes rules of your own. To review them before they block, turn off Enabled below. For a single tunnel use Firewall rules on its row, also when you write its rule yourself, as the web page linked below shows.</help>
+        <help>Keep each tunnel's handshakes on its own WAN. The plugin writes a block rule for UDP to each tunnel's endpoint on every interface but the WAN its endpoint route binds it to. These rules are listed on Firewall: Rules under Automatically generated rules, and only the plugin changes them. Off, the plugin writes none of them, for any tunnel; it never changes rules of your own. To review them before they block, turn off Enabled: WAN pins below. For a single tunnel use Firewall rules on its row, also when you write its rule yourself, as the web page linked below shows.</help>
     </field>
     <field>
         <id>wgclienttunnels.wan_pins_enabled</id>
-        <label>Enabled</label>
+        <label>Enabled: WAN pins</label>
         <type>checkbox</type>
         <help>Off, the rules are log only for every tunnel: they block nothing and log each new connection they would have blocked, so you can review them first. A single tunnel is set under Firewall rules on its row.</help>
     </field>
@@ -43,11 +43,11 @@
         <id>wgclienttunnels.inner_source</id>
         <label>Only NATed traffic into tunnels</label>
         <type>checkbox</type>
-        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. These rules are listed on Firewall: Rules under Automatically generated rules, and only the plugin changes them. Off, the plugin writes none of them, for any tunnel; it never changes rules of your own. To review them before they block, turn off Enabled below. For a single tunnel use Firewall rules on its row, also when you write its rule yourself, as the web page linked below shows. This setting does not keep a policy rule's traffic off the WANs: a rule that loses its gateway (a lone tunnel gateway that is disabled, or a group whose tier 1 is disabled while the others are down) sends it out by the default route. Tagging the policy rules VPN_ONLY and blocking that tag at the WANs closes this, as the web page also shows.</help>
+        <help>Let only traffic NATed to a tunnel enter it. The plugin writes a block rule on each tunnel's interface for packets from any address but that tunnel's own, i.e. traffic outbound NAT did not translate to it. These rules are listed on Firewall: Rules under Automatically generated rules, and only the plugin changes them. Off, the plugin writes none of them, for any tunnel; it never changes rules of your own. To review them before they block, turn off Enabled: only NATed traffic below. For a single tunnel use Firewall rules on its row, also when you write its rule yourself, as the web page linked below shows. This setting does not keep a policy rule's traffic off the WANs: a rule that loses its gateway (a lone tunnel gateway that is disabled, or a group whose tier 1 is disabled while the others are down) sends it out by the default route. Tagging the policy rules VPN_ONLY and blocking that tag at the WANs closes this, as the web page also shows.</help>
     </field>
     <field>
         <id>wgclienttunnels.inner_source_enabled</id>
-        <label>Enabled</label>
+        <label>Enabled: only NATed traffic</label>
         <type>checkbox</type>
         <help>Off, the rules are log only for every tunnel: they block nothing and log each new connection they would have blocked, so you can review them first. A single tunnel is set under Firewall rules on its row.</help>
     </field>
