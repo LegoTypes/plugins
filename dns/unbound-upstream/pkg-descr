@@ -31,7 +31,7 @@ Plugin Changelog
   The tunnel is used in each case
 * An upgrade changes nothing on an install that is set up, also one that
   is disabled or in dry run: its rules go on blocking. A new install, and
-  one where no gateway group was ever set, starts with log only
+  one without a gateway group, starts with log only
 * The page has a table of the firewall rules in place of the "Rules
   loaded" row: each rule with its interface, its address, its state in pf
   and its ID. A line above it says whether they block, from what pf
