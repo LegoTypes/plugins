@@ -377,7 +377,7 @@ uu_register_suite('snapshot', function (): int {
                 'rules_mode' => UU_RULES_BLOCK, 'saved_at' => null], $over['found'] ?? true,
             ['wg-a' => $ruledA, 'wg-b' => $ruledB],
             ['wg-a' => ['interface' => 'opt1', 'if' => 'wg1', 'gateway' => '10.2.0.5'],
-             'wg-old' => ['interface' => 'opt9', 'if' => 'wg9', 'gateway' => '192.0.2.2']],
+             'wg-old' => ['interface' => 'opt9', 'if' => 'wg9', 'gateway' => '192.0.2.2']] + ($over['records'] ?? []),
             $over['state'] ?? uu_state_new(), $over['record'] ?? null, 1792400000, $over['list'] ?? true,
             function (array $args) use (&$calls, $outputs): array {
                 $calls[] = implode(' ', $args);
@@ -504,6 +504,25 @@ uu_register_suite('snapshot', function (): int {
                 && array_map(fn (array $row): array => [$row['kind'], $row['interface'], $row['state']],
                     array_slice($cleared['rules']['rows'], 3)) === [['footprint_pass', 'opt9', 'leftover'],
                         ['footprint_log', '', 'leftover']];
+        }));
+    /* core's Util::getRealInterface(): an interface with 6rd or 6to4 has its IPv6 on a device of its own */
+    uu_check($t, 'rules: an IPv6 footprint on an interface whose IPv6 has a device of its own: its pass is judged '
+        . 'on its route\'s device, not on that of the interface\'s IPv4 gateway',
+        uu_try_case(function () use ($rulesOf): bool {
+            $address = '2001:db8:9::53';
+            $st = uu_state_new();
+            $st['addresses'][$address] = ['route' => ['kind' => 'member', 'next_hop' => 'fd00::9:2',
+                'if' => 'opt9_stf'], 'forwarded' => false, 'released_at' => null];
+            $lines = ["block drop out log quick inet6 from any to {$address} label \"" . uu_label_footprint() . '"'];
+            foreach (['tcp', 'udp'] as $proto) {
+                $lines[] = "pass out quick on opt9_stf inet6 proto {$proto} from (opt9_stf) to {$address} port = "
+                    . 'domain flags any keep state (if-bound) label "'
+                    . uu_label_footprint_pass('opt9', $address) . '"';
+            }
+            $r = $rulesOf(['enabled' => false], ['state' => $st, 'listing' => implode("\n", $lines) . "\n",
+                'records' => ['wg-old6' => ['interface' => 'opt9', 'if' => 'opt9_stf', 'gateway' => 'fd00::9:2']]]);
+            return array_column($r['rules']['rows'], 'state', 'kind') === ['footprint_pass' => 'pass',
+                    'footprint_block' => 'blocking'] && $r['rules']['rows'][0]['interface'] === 'opt9';
         }));
     uu_check($t, 'rules: only a footprint is rendered while the plugin is off',
         uu_try_case(function () use ($rulesOf, $fpState): bool {
