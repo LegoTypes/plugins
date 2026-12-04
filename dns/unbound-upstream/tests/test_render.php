@@ -28,9 +28,9 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * Rendered allow-list for the resolver: the confs, and the registration hook's
- * never-throws behaviour. The text core renders from them is checked by test_render_vm.php. The footprint's rules
- * are rendered from a state file in a scratch directory, as uu_wanted_render() reads the
- * plugin's own.
+ * never-throws behaviour, in each mode of the rules. The text core renders from them is checked by
+ * test_render_vm.php. The footprint's rules are rendered from a state file in a scratch directory, as
+ * uu_wanted_render() reads the plugin's own.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
@@ -111,8 +111,9 @@ uu_register_suite('render', function (): int {
         }
         return $st;
     };
-    $on = fn (string $resolver): array => ['default' => $resolver, 'rows' => [], 'gateways' => ['wg-a', 'wg-b']];
-    $off = ['default' => '', 'rows' => [], 'gateways' => null];
+    $on = fn (string $resolver): array => ['mode' => UU_RULES_BLOCK, 'default' => $resolver, 'rows' => [],
+                                           'gateways' => ['wg-a', 'wg-b']];
+    $off = ['mode' => UU_RULES_BLOCK, 'default' => '', 'rows' => [], 'gateways' => null];
     $at = fn (array $confs): array => array_map(fn (array $conf): array => [UU_RULE_PRIORITY, $conf], $confs);
     /*
      * Render what uu_wanted_from() gives for the state file at $path and the two readers: $model and $recs are what
@@ -168,7 +169,8 @@ uu_register_suite('render', function (): int {
     $uuidB = '0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d6b';
     $recs6 = ['wg-a6' => ['interface' => 'opt1', 'if' => 'wg1', 'gateway' => 'fd00::1:2', 'uuid' => $uuidA],
               'wg-b6' => ['interface' => 'opt2', 'if' => 'wg2', 'gateway' => 'fd00::2:2', 'uuid' => $uuidB]];
-    $perMember6 = ['default' => '', 'rows' => [$uuidA => '2001:db8:a::53', $uuidB => '2001:db8:b::53'],
+    $perMember6 = ['mode' => UU_RULES_BLOCK,
+                   'default' => '', 'rows' => [$uuidA => '2001:db8:a::53', $uuidB => '2001:db8:b::53'],
                    'gateways' => ['wg-a6', 'wg-b6']];
     uu_check($t, '(r2) an IPv6 group with a resolver per member on two interfaces: two inet6 passes, each to its own '
         . 'resolver and if-bound, one inet6 counting block, a backstop per address, the table once',
@@ -224,7 +226,8 @@ uu_register_suite('render', function (): int {
             $recs = ['wg-a' => ['interface' => 'opt14', 'if' => 'wg1', 'gateway' => '192.0.2.2',
                                 'uuid' => '0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d6a'],
                      'wg-dyn' => ['interface' => 'opt16', 'if' => 'ovpnc1', 'gateway' => 'dynamic', 'uuid' => '']];
-            $model = ['default' => '192.0.2.9', 'rows' => ['0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d6f' => '192.0.2.77',
+            $model = ['mode' => UU_RULES_BLOCK,
+                      'default' => '192.0.2.9', 'rows' => ['0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d6f' => '192.0.2.77',
                 '0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d6e' => '192.0.2.78'], 'gateways' => ['wg-a', 'wg-dyn']];
             $r = $render($dir . '/state.json', $model, $recs);
             return $r['rules'] === $at([$passConf('opt14', '192.0.2.9', 'inet'),
@@ -245,7 +248,8 @@ uu_register_suite('render', function (): int {
         }));
     uu_check($t, '(v7) a Default stored as 2001:DB8:A:0::53: the pass, its label and the backstop use 2001:db8:a::53',
         uu_scratch_case(function (string $dir) use ($render, $recs6, $at, $passConf, $countConf, $backstopConf): bool {
-            $r = $render($dir . '/state.json', ['default' => '2001:DB8:A:0::53', 'rows' => [], 'gateways' => ['wg-a6']],
+            $r = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                'default' => '2001:DB8:A:0::53', 'rows' => [], 'gateways' => ['wg-a6']],
                 $recs6);
             return $r['rules'] === $at([$passConf('opt1', '2001:db8:a::53', 'inet6'), $countConf('inet6'),
                     $backstopConf('2001:db8:a::53', 'inet6')]) && $r['logged'] === [];
@@ -253,9 +257,11 @@ uu_register_suite('render', function (): int {
     uu_check($t, '(p16) a found group whose one gateway has no record, and a group with no gateway: 1.3_2\'s counting '
         . 'block and backstop for the Default, the table once, nothing logged',
         uu_scratch_case(function (string $dir) use ($render, $records, $at, $countConf, $backstopConf): bool {
-            $gone = $render($dir . '/state.json', ['default' => '192.0.2.9', 'rows' => [], 'gateways' => ['wg-gone']],
+            $gone = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                'default' => '192.0.2.9', 'rows' => [], 'gateways' => ['wg-gone']],
                 $records);
-            $empty = $render($dir . '/state.json', ['default' => '192.0.2.9', 'rows' => [], 'gateways' => []],
+            $empty = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                'default' => '192.0.2.9', 'rows' => [], 'gateways' => []],
                 $records);
             $want = $at([$countConf('inet'), $backstopConf('192.0.2.9', 'inet')]);
             return $gone['rules'] === $want && $gone['tables'] === [[UU_BLOCK_TABLE, false, null]]
@@ -265,13 +271,15 @@ uu_register_suite('render', function (): int {
         uu_scratch_case(function (string $dir) use ($render, $stateOf, $records, $at, $countConf, $backstopConf): bool {
             uu_state_save($dir . '/state.json', $stateOf('192.0.2.9', ['kind' => 'reject', 'next_hop' => '',
                 'if' => 'lo0']));
-            $r = $render($dir . '/state.json', ['default' => '192.0.2.9', 'rows' => [], 'gateways' => ['wg-gone']],
+            $r = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                'default' => '192.0.2.9', 'rows' => [], 'gateways' => ['wg-gone']],
                 $records);
             return $r['rules'] === $at([$countConf('inet'), $backstopConf('192.0.2.9', 'inet')]) && $r['logged'] === [];
         }));
     uu_check($t, '(p16) a refused Default with no member: no rules and one error',
         uu_scratch_case(function (string $dir) use ($render, $records): bool {
-            $r = $render($dir . '/state.json', ['default' => 'fe80::1', 'rows' => [], 'gateways' => ['wg-gone']],
+            $r = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                'default' => 'fe80::1', 'rows' => [], 'gateways' => ['wg-gone']],
                 $records);
             return $r['rules'] === [] && $r['tables'] === [] && count($r['logged']) === 1
                 && $r['logged'][0] === ['err', 'rules for the resolver setting not rendered: resolver is link-local'];
@@ -285,7 +293,8 @@ uu_register_suite('render', function (): int {
         }));
     uu_check($t, '(v7) a member\'s resolver given as 2001:DB8:A:0::53: its pass goes to 2001:db8:a::53 under the label '
         . 'of that address',
-        uu_try_case(fn (): bool => uu_rule_confs([['interface' => 'opt1', 'resolver' => '2001:DB8:A:0::53']], false,
+        uu_try_case(fn (): bool => uu_rule_confs(UU_RULES_BLOCK,
+            [['interface' => 'opt1', 'resolver' => '2001:DB8:A:0::53']], false,
             [], []) === [$passConf('opt1', '2001:db8:a::53', 'inet6')]));
     uu_check($t, '(r1) one IPv4 member pair on 10.2.0.1: the confs are 1.3_2\'s in every field but the two pass labels '
         . 'and the passes\' states, kept if-bound with any flags',
@@ -307,7 +316,7 @@ uu_register_suite('render', function (): int {
             ];
             $members = [['name' => 'wg-test-429', 'interface' => 'opt1', 'resolver' => '10.2.0.1'],
                         ['name' => 'wg-test-529', 'interface' => 'opt2', 'resolver' => '10.2.0.1']];
-            $c = uu_rule_confs($members, true, ['10.2.0.1'], []);
+            $c = uu_rule_confs(UU_RULES_BLOCK, $members, true, ['10.2.0.1'], []);
             $bare = fn (array $conf): array => array_diff_key($conf, ['label' => true, 'flags' => true,
                 'statetype' => true, 'state-policy' => true]);
             return count($c) === 4 && $bare($c[0]) === $bare($old[0]) && $bare($c[1]) === $bare($old[1])
@@ -324,7 +333,7 @@ uu_register_suite('render', function (): int {
             $members = [['interface' => 'opt14', 'resolver' => '192.0.2.9'],
                         ['interface' => 'opt14', 'resolver' => '192.0.2.10'],
                         ['interface' => 'opt14', 'resolver' => '192.0.2.9']];
-            $c = uu_rule_confs($members, true, ['192.0.2.10', '192.0.2.9'], []);
+            $c = uu_rule_confs(UU_RULES_BLOCK, $members, true, ['192.0.2.10', '192.0.2.9'], []);
             return $c === [$passConf('opt14', '192.0.2.9', 'inet'), $passConf('opt14', '192.0.2.10', 'inet'),
                     $countConf('inet'), $backstopConf('192.0.2.10', 'inet'), $backstopConf('192.0.2.9', 'inet')]
                 && uu_label_pass('opt14', '192.0.2.9') !== uu_label_pass('opt14', '192.0.2.10');
@@ -332,13 +341,13 @@ uu_register_suite('render', function (): int {
     uu_check($t, '(r3) a member with no resolver gets no pass, and the counting blocks are one per family: none '
         . 'without their table',
         uu_try_case(function () use ($passConf, $backstopConf): bool {
-            $c = uu_rule_confs([['interface' => 'opt14', 'resolver' => ''],
+            $c = uu_rule_confs(UU_RULES_BLOCK, [['interface' => 'opt14', 'resolver' => ''],
                 ['interface' => 'opt15', 'resolver' => '2001:db8:b::53']], false, ['2001:db8:b::53'], []);
             return $c === [$passConf('opt15', '2001:db8:b::53', 'inet6'), $backstopConf('2001:db8:b::53', 'inet6')];
         }));
 
 
-    $c = uu_rule_confs($resolving([$a, $b], '10.2.0.1'), true, ['10.2.0.1'], []);
+    $c = uu_rule_confs(UU_RULES_BLOCK, $resolving([$a, $b], '10.2.0.1'), true, ['10.2.0.1'], []);
     uu_check($t, 'rules: passes, counting block, backstop in that order',
         count($c) === 4 && $c[0]['type'] === 'pass' && $c[1]['type'] === 'pass'
         && $c[2]['label'] === md5('uu-block') && $c[3]['label'] === md5('uu-backstop'));
@@ -360,21 +369,23 @@ uu_register_suite('render', function (): int {
             'to' => '10.2.0.1', 'label' => md5('uu-backstop'),
             'descr' => 'Unbound upstream: the resolver never leaves by another interface (backstop)']);
     uu_check($t, 'two members on one interface render one pass',
-        count(uu_rule_confs($resolving([$a, $a], '10.2.0.1'), true, ['10.2.0.1'], [])) === 3);
+        count(uu_rule_confs(UU_RULES_BLOCK, $resolving([$a, $a], '10.2.0.1'), true, ['10.2.0.1'], [])) === 3);
     uu_check($t, 'no members still blocks the resolver everywhere: counting block and backstop',
-        count(uu_rule_confs([], true, ['10.2.0.1'], [])) === 2
-        && uu_rule_confs([], true, ['10.2.0.1'], [])[1]['to'] === '10.2.0.1');
+        count(uu_rule_confs(UU_RULES_BLOCK, [], true, ['10.2.0.1'], [])) === 2
+        && uu_rule_confs(UU_RULES_BLOCK, [], true, ['10.2.0.1'], [])[1]['to'] === '10.2.0.1');
     uu_check($t, 'a member without a friendly interface gets no pass',
-        count(uu_rule_confs($resolving([array_merge($a, ['interface' => ''])], '10.2.0.1'), true, ['10.2.0.1'], []))
+        count(uu_rule_confs(UU_RULES_BLOCK,
+            $resolving([array_merge($a, ['interface' => ''])], '10.2.0.1'), true, ['10.2.0.1'], []))
         === 2);
-    $nc = uu_rule_confs($resolving([$a], '10.2.0.1'), false, ['10.2.0.1'], []);
+    $nc = uu_rule_confs(UU_RULES_BLOCK, $resolving([$a], '10.2.0.1'), false, ['10.2.0.1'], []);
     uu_check($t, 'rules: no counting block without its table (a registerTable failure)',
         count($nc) === 2 && $nc[1]['label'] === md5('uu-backstop') && $nc[1]['to'] === '10.2.0.1'
-        && uu_rule_confs([], false, ['10.2.0.1'], []) === [$nc[1]]);
+        && uu_rule_confs(UU_RULES_BLOCK, [], false, ['10.2.0.1'], []) === [$nc[1]]);
     uu_check($t, 'priority is the constant', UU_RULE_PRIORITY === 99998);
 
     $fw = uu_test_fw();
-    uu_render_firewall($fw, fn (): array => ['enabled' => true, 'default' => '2001:DB8:A:0::0053',
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK,
+        'enabled' => true, 'default' => '2001:DB8:A:0::0053',
         'members' => $resolving([$a], '2001:DB8:A:0::0053'), 'addresses' => ['2001:DB8:A:0::0053'], 'footprints' => [],
         'footprint_problem' => null, 'error' => null]);
     uu_check($t, '(t9) a resolver typed in a non-canonical form renders in its canonical form',
@@ -382,7 +393,8 @@ uu_register_suite('render', function (): int {
             && $fw->rules[2][1]['to'] === '2001:db8:a::53' && $fw->rules[0][1]['ipprotocol'] === 'inet6'));
 
     $wanted = function () use ($a, $b, $resolving): array {
-        return ['enabled' => true, 'default' => '10.2.0.1', 'members' => $resolving([$a, $b], '10.2.0.1'),
+        return ['mode' => UU_RULES_BLOCK,
+                'enabled' => true, 'default' => '10.2.0.1', 'members' => $resolving([$a, $b], '10.2.0.1'),
                 'addresses' => ['10.2.0.1'], 'footprints' => [], 'footprint_problem' => null, 'error' => null];
     };
     $fw = uu_test_fw();
@@ -409,7 +421,7 @@ uu_register_suite('render', function (): int {
         && $logged === ['rules: counting block not rendered: table; failed']);
 
     $fw = uu_test_fw();
-    uu_render_firewall($fw, fn (): array => ['enabled' => false, 'default' => '10.2.0.1',
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK, 'enabled' => false, 'default' => '10.2.0.1',
         'members' => $resolving([$a], '10.2.0.1'), 'addresses' => ['10.2.0.1'], 'footprints' => [],
         'footprint_problem' => null, 'error' => null]);
     uu_check($t, 'disabled: no rules registered', $fw->rules === [] && $fw->tables === []);
@@ -431,7 +443,7 @@ uu_register_suite('render', function (): int {
 
     $fw = uu_test_fw();
     $logged = [];
-    uu_render_firewall($fw, fn (): array => ['enabled' => true, 'default' => 'not an address',
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK, 'enabled' => true, 'default' => 'not an address',
         'members' => $resolving([$a], ''), 'addresses' => [], 'footprints' => [], 'footprint_problem' => null,
         'error' => null],
         function (string $msg) use (&$logged): void {
@@ -461,7 +473,7 @@ uu_register_suite('render', function (): int {
         'to' => '192.0.2.1', 'label' => md5('uu-footprint'),
         'descr' => 'Unbound upstream: the address the plugin last used never leaves by another interface'];
     /* the setting's rules for 192.0.2.9 on opt14 and opt15: two passes, the counting block, the backstop */
-    $today = uu_rule_confs($resolving([$a, $b], '192.0.2.9'), true, ['192.0.2.9'], []);
+    $today = uu_rule_confs(UU_RULES_BLOCK, $resolving([$a, $b], '192.0.2.9'), true, ['192.0.2.9'], []);
     uu_check($t, '(r1) disabled, a footprint on a member route: exactly the footprint pass on the record\'s interface '
         . 'and the footprint block; no table, no counting block, no line',
         uu_scratch_case(function (string $dir) use ($render, $stateOf, $onWg1, $records, $off, $at, $fpPass,
@@ -490,7 +502,7 @@ uu_register_suite('render', function (): int {
     uu_check($t, '(r11) enabled on B with the footprint A: the footprint pass to A comes before the counting block, '
         . 'and every pass before every block',
         uu_try_case(function () use ($a, $b, $resolving): bool {
-            $c = uu_rule_confs($resolving([$a, $b], '192.0.2.9'), true, ['192.0.2.9'],
+            $c = uu_rule_confs(UU_RULES_BLOCK, $resolving([$a, $b], '192.0.2.9'), true, ['192.0.2.9'],
                 [['resolver' => '192.0.2.1', 'interface' => 'opt14']]);
             $types = array_column($c, 'type');
             $labels = array_column($c, 'label');
@@ -518,7 +530,8 @@ uu_register_suite('render', function (): int {
             $recs = ['wg-a6' => ['interface' => 'opt14', 'if' => 'wg3', 'gateway' => 'fd00::3:2']];
             uu_state_save($dir . '/state.json', $stateOf('2001:db8:a::53', ['kind' => 'member', 'next_hop' => 'fd00::3:2',
                 'if' => 'wg3']));
-            $r = $render($dir . '/state.json', ['default' => '2001:DB8:A::53', 'rows' => [], 'gateways' => ['wg-a6']],
+            $r = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                'default' => '2001:DB8:A::53', 'rows' => [], 'gateways' => ['wg-a6']],
                 $recs);
             $labels = array_map(fn (array $rule): string => (string)$rule[1]['label'], $r['rules']);
             return !in_array(md5('uu-footprint'), $labels, true)
@@ -527,7 +540,7 @@ uu_register_suite('render', function (): int {
         }));
     uu_check($t, '(t9) an IPv6 resolver: every pass and block is inet6, to the address, the table block too',
         uu_try_case(function () use ($a, $b, $resolving): bool {
-            $c6 = uu_rule_confs($resolving([$a, $b], '2001:db8:a::53'), true, ['2001:db8:a::53'], []);
+            $c6 = uu_rule_confs(UU_RULES_BLOCK, $resolving([$a, $b], '2001:db8:a::53'), true, ['2001:db8:a::53'], []);
             return count($c6) === 4 && array_column($c6, 'ipprotocol') === ['inet6', 'inet6', 'inet6', 'inet6']
                 && $c6[0]['to'] === '2001:db8:a::53' && $c6[1]['to'] === '2001:db8:a::53'
                 && $c6[2]['to'] === '<__unboundupstream_block>' && $c6[3]['to'] === '2001:db8:a::53'
@@ -537,7 +550,7 @@ uu_register_suite('render', function (): int {
         }));
     uu_check($t, '(t9) an IPv6 footprint beside an IPv4 setting: each rule has the protocol of its own address',
         uu_try_case(function () use ($a, $resolving): bool {
-            $mixed = uu_rule_confs($resolving([$a], '192.0.2.9'), true, ['192.0.2.9'],
+            $mixed = uu_rule_confs(UU_RULES_BLOCK, $resolving([$a], '192.0.2.9'), true, ['192.0.2.9'],
                 [['resolver' => '2001:db8:b::53', 'interface' => 'opt14']]);
             return array_column($mixed, 'ipprotocol') === ['inet', 'inet6', 'inet', 'inet', 'inet6']
                 && $mixed[1]['to'] === '2001:db8:b::53' && $mixed[4]['to'] === '2001:db8:b::53';
@@ -557,7 +570,8 @@ uu_register_suite('render', function (): int {
             uu_state_save($dir . '/state.json', $stateOf('192.0.2.1', $onWg1));
             foreach (['fe80::1' => 'link-local', 'ff02::1' => 'multicast', '::1' => 'loopback',
                       '224.0.0.251' => 'multicast'] as $addr => $why) {
-                $r = $render($dir . '/state.json', ['default' => $addr, 'rows' => [], 'gateways' => ['wg-a', 'wg-b']],
+                $r = $render($dir . '/state.json', ['mode' => UU_RULES_BLOCK,
+                    'default' => $addr, 'rows' => [], 'gateways' => ['wg-a', 'wg-b']],
                     $records);
                 if ($r['rules'] !== $at([$fpPass, $fpBlock]) || $r['tables'] !== [] || count($r['logged']) !== 1
                     || $r['logged'][0][0] !== 'err' || !str_contains($r['logged'][0][1], 'resolver is ' . $why)) {
@@ -570,7 +584,7 @@ uu_register_suite('render', function (): int {
         . 'and block',
         uu_scratch_case(function (string $dir) use ($render, $stateOf, $onWg1, $records): bool {
             uu_state_save($dir . '/state.json', $stateOf('192.0.2.1', $onWg1));
-            $refused = ['default' => '224.0.0.251', 'rows' => [], 'gateways' => ['wg-a']];
+            $refused = ['mode' => UU_RULES_BLOCK, 'default' => '224.0.0.251', 'rows' => [], 'gateways' => ['wg-a']];
             $r = $render($dir . '/state.json', $refused, $records);
             uu_state_save($dir . '/state.json', $stateOf('224.0.0.251', $onWg1));
             $same = $render($dir . '/state.json', $refused, $records);
@@ -753,6 +767,134 @@ uu_register_suite('render', function (): int {
                                         ['name' => 'wg-b', 'interface' => 'opt15', 'if' => 'wg5', 'resolver' => '']];
         }));
 
+    /* the modes log and off; every case above is in block */
+    $logConf = fn (string $to, string $family): array => ['type' => 'match', 'direction' => 'out', 'quick' => false,
+        'log' => true, 'ipprotocol' => $family, 'to' => $to, 'label' => md5('uu-log-' . $to),
+        'descr' => 'Unbound upstream: anything else to the resolver (log only, blocks nothing)'];
+    $fpLogConf = fn (string $to, string $family): array => ['type' => 'match', 'direction' => 'out', 'quick' => false,
+        'log' => true, 'ipprotocol' => $family, 'to' => $to, 'label' => md5('uu-footprint-log-' . $to),
+        'descr' => 'Unbound upstream: anything else to the address the plugin last used (log only, blocks nothing)'];
+    $in = fn (string $mode, array $model): array => ['mode' => $mode] + $model;
+    $recording = function (?string $mode) use ($stateOf, $onWg1): array {
+        $st = $stateOf('192.0.2.1', $onWg1);
+        $st['rules_mode'] = $mode;
+        return $st;
+    };
+    uu_check($t, 'labels: a log-only rule has one of its own per address, 32 hex digits, and none is another rule\'s',
+        uu_try_case(function (): bool {
+            $labels = [uu_label_block(), uu_label_backstop(), uu_label_footprint()];
+            foreach (['192.0.2.1', '192.0.2.9', '2001:db8:a::53'] as $address) {
+                array_push($labels, uu_label_log($address), uu_label_footprint_log($address),
+                    uu_label_pass('opt14', $address), uu_label_footprint_pass('opt14', $address));
+            }
+            return uu_label_log('192.0.2.9') === md5('uu-log-192.0.2.9')
+                && uu_label_footprint_log('192.0.2.9') === md5('uu-footprint-log-192.0.2.9')
+                && count(array_unique($labels)) === 15 && preg_grep('/^[0-9a-f]{32}$/', $labels) === $labels;
+        }));
+    uu_check($t, 'log: the passes are those of block, then one log-only rule in the place of both blocks; no table',
+        uu_scratch_case(function (string $dir) use ($render, $records, $on, $in, $at, $today, $logConf): bool {
+            $r = $render($dir . '/state.json', $in(UU_RULES_LOG, $on('192.0.2.9')), $records);
+            return $r['rules'] === $at([$today[0], $today[1], $logConf('192.0.2.9', 'inet')])
+                && $r['tables'] === [] && $r['logged'] === [];
+        }));
+    uu_check($t, 'log: an IPv4 and an IPv6 address get one log-only rule each, in its own family, counting or not',
+        uu_try_case(function () use ($passConf, $logConf): bool {
+            $members = [['interface' => 'opt14', 'resolver' => '192.0.2.9'],
+                        ['interface' => 'opt15', 'resolver' => '2001:db8:a::53']];
+            $want = [$passConf('opt14', '192.0.2.9', 'inet'), $passConf('opt15', '2001:db8:a::53', 'inet6'),
+                     $logConf('192.0.2.9', 'inet'), $logConf('2001:db8:a::53', 'inet6')];
+            $addresses = ['192.0.2.9', '2001:db8:a::53'];
+            return uu_rule_confs(UU_RULES_LOG, $members, true, $addresses, []) === $want
+                && uu_rule_confs(UU_RULES_LOG, $members, false, $addresses, []) === $want;
+        }));
+    uu_check($t, 'log: an address in another spelling is logged, and labelled, in its canonical form',
+        uu_try_case(fn (): bool => uu_rule_confs(UU_RULES_LOG, [], false, ['2001:DB8:A:0::53'], [])
+            === [$logConf('2001:db8:a::53', 'inet6')]));
+    uu_check($t, 'log, a footprint on a member route: its pass after the setting\'s, then the setting\'s log-only rule '
+        . 'and its own',
+        uu_scratch_case(function (string $dir) use ($render, $recording, $records, $on, $in, $at, $today, $fpPass,
+            $logConf, $fpLogConf): bool {
+            uu_state_save($dir . '/state.json', $recording(UU_RULES_LOG));
+            $r = $render($dir . '/state.json', $in(UU_RULES_LOG, $on('192.0.2.9')), $records);
+            return $r['rules'] === $at([$today[0], $today[1], $fpPass, $logConf('192.0.2.9', 'inet'),
+                    $fpLogConf('192.0.2.1', 'inet')]) && $r['tables'] === [] && $r['logged'] === [];
+        }));
+    uu_check($t, 'off: no rule and no table, with a footprint too',
+        uu_scratch_case(function (string $dir) use ($render, $recording, $records, $on, $in): bool {
+            $none = $render($dir . '/state.json', $in(UU_RULES_OFF, $on('192.0.2.9')), $records);
+            uu_state_save($dir . '/state.json', $recording(UU_RULES_BLOCK));
+            $r = $render($dir . '/state.json', $in(UU_RULES_OFF, $on('192.0.2.9')), $records);
+            return $none['rules'] === [] && $none['tables'] === [] && $none['logged'] === []
+                && $r['rules'] === [] && $r['tables'] === [] && $r['logged'] === []
+                && uu_rule_confs(UU_RULES_OFF, [['interface' => 'opt14', 'resolver' => '192.0.2.9']], true,
+                    ['192.0.2.9'], [['resolver' => '192.0.2.1', 'interface' => 'opt14']]) === [];
+        }));
+    foreach ([[UU_RULES_LOG, 'the pass and the log-only rule', [$fpPass, $fpLogConf('192.0.2.1', 'inet')]],
+              [UU_RULES_OFF, 'nothing', []], [UU_RULES_BLOCK, 'the pass and the block', [$fpPass, $fpBlock]],
+              [null, 'the pass and the block', [$fpPass, $fpBlock]]] as [$recorded, $what, $want]) {
+        uu_check($t, 'the settings cannot be read, the recorded mode is ' . ($recorded ?? 'none') . ': the footprint '
+            . 'has ' . $what . ', one error for the read',
+            uu_scratch_case(function (string $dir) use ($render, $recording, $records, $at, $recorded, $want): bool {
+                uu_state_save($dir . '/state.json', $recording($recorded));
+                $r = $render($dir . '/state.json', null, $records);
+                return $r['rules'] === $at($want) && $r['tables'] === [] && $r['logged'] === [['err', 'rules for the '
+                    . 'setting not rendered: cannot read the settings: model unreadable']];
+            }));
+    }
+    uu_check($t, 'the settings can be read: their mode wins over the recorded one, with the plugin off or without a '
+        . 'group too',
+        uu_scratch_case(function (string $dir) use ($render, $recording, $records, $off, $in, $at, $fpPass, $fpBlock,
+            $fpLogConf): bool {
+            $want = [UU_RULES_BLOCK => [$fpPass, $fpBlock], UU_RULES_OFF => [],
+                     UU_RULES_LOG => [$fpPass, $fpLogConf('192.0.2.1', 'inet')]];
+            foreach ([UU_RULES_BLOCK, UU_RULES_LOG, UU_RULES_OFF, null] as $recorded) {
+                uu_state_save($dir . '/state.json', $recording($recorded));
+                foreach ($want as $mode => $confs) {
+                    $r = $render($dir . '/state.json', $in($mode, $off), $records);
+                    if ($r['rules'] !== $at($confs) || $r['tables'] !== [] || $r['logged'] !== []) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'the mode was read and the rest of the settings was not: the settings\' mode, not the recorded one, '
+        . 'and one error for the read',
+        uu_scratch_case(function (string $dir) use ($render, $recording, $records, $off, $in, $at, $fpPass, $fpBlock,
+            $fpLogConf): bool {
+            $line = [['err', 'rules for the setting not rendered: cannot read the settings: groups unreadable']];
+            uu_state_save($dir . '/state.json', $recording(null));
+            $log = $render($dir . '/state.json', $in(UU_RULES_LOG, $off) + ['problem' => 'groups unreadable'],
+                $records);
+            uu_state_save($dir . '/state.json', $recording(UU_RULES_LOG));
+            $block = $render($dir . '/state.json', $off + ['problem' => 'groups unreadable'], $records);
+            return $log['rules'] === $at([$fpPass, $fpLogConf('192.0.2.1', 'inet')]) && $log['logged'] === $line
+                && $block['rules'] === $at([$fpPass, $fpBlock]) && $block['logged'] === $line;
+        }));
+    uu_check($t, 'the gateway records cannot be read: in log the footprint has its log-only rule alone, in off '
+        . 'nothing, and the error never says that DNS is blocked',
+        uu_scratch_case(function (string $dir) use ($render, $recording, $on, $in, $at, $fpLogConf): bool {
+            $read = 'rules for the setting not rendered: cannot read the gateway records: records unreadable; ';
+            uu_state_save($dir . '/state.json', $recording(UU_RULES_BLOCK));
+            $log = $render($dir . '/state.json', $in(UU_RULES_LOG, $on('192.0.2.9')), null);
+            $none = $render($dir . '/state.json', $in(UU_RULES_OFF, $on('192.0.2.9')), null);
+            return $log['rules'] === $at([$fpLogConf('192.0.2.1', 'inet')]) && $log['tables'] === []
+                && $log['logged'] === [['err', $read . 'the plugin\'s rules block nothing, and all DNS to 192.0.2.1 is '
+                    . 'logged until a filter reload can read the gateway records']]
+                && $none['rules'] === [] && $none['tables'] === []
+                && $none['logged'] === [['err', $read . 'the plugin writes no firewall rules, so none is missing for '
+                    . '192.0.2.1']];
+        }));
+    uu_check($t, 'wanted: the mode is part of what to render, from the settings or the state',
+        uu_scratch_case(function (string $dir) use ($recording, $records, $on, $in): bool {
+            uu_state_save($dir . '/state.json', $recording(UU_RULES_OFF));
+            $read = uu_wanted_from(fn (): array => $in(UU_RULES_LOG, $on('192.0.2.9')), fn (): array => $records,
+                $dir . '/state.json');
+            $unread = uu_wanted_from(fn (): array => throw new RuntimeException('model unreadable'),
+                fn (): array => $records, $dir . '/state.json');
+            return $read['mode'] === UU_RULES_LOG && $read['enabled'] && $unread['mode'] === UU_RULES_OFF;
+        }));
+
     /* a rule core refuses costs only itself: every block after it still registers, with one error naming it */
     $refused = function (string $label) use ($a, $b, $resolving): array {
         $fw = uu_test_fw();
@@ -760,7 +902,8 @@ uu_register_suite('render', function (): int {
         $logged = [];
         $threw = false;
         try {
-            uu_render_firewall($fw, fn (): array => ['enabled' => true, 'default' => '192.0.2.9',
+            uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK,
+                'enabled' => true, 'default' => '192.0.2.9',
                 'members' => $resolving([$a, $b], '192.0.2.9'), 'addresses' => ['192.0.2.9'],
                 'footprints' => [['resolver' => '192.0.2.1', 'interface' => 'opt14']],
                 'footprint_problem' => null, 'error' => null],
