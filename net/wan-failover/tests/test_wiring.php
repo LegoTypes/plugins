@@ -377,7 +377,8 @@ wf_register_suite('wiring', function (): int {
         . 'written, and an error in it is logged, empties the tables and is neither thrown on nor an exit status',
         $try !== false && $drySave !== false && $apply !== false && $event !== false && $drySave < $try && $apply < $try
         && $said !== false && $said < $event && $trace !== false && $event < $trace && $trace < $try && $catch !== false
-        && str_contains($after, "wf_log('IPv6: ' . ") && str_contains($after, 'LOG_ERR') && str_contains($after, 'wf6_empty_all(')
+        && str_contains($after, "wf_log('IPv6: ' . ") && str_contains($after, 'LOG_ERR')
+        && str_contains($after, "wf6_end_failed(WF6_STATE, \$snap['now'], wf6_live_io());")
         && !str_contains($after, 'throw') && !str_contains($after, 'return') && !str_contains($after, '$failed')
         && substr_count($src, 'wf6_evaluate([') === 1);
     $write = $event6 === false ? '' : substr($src, (int)strrpos(substr($src, 0, $event6), "\n    if ("), 1200);
@@ -386,6 +387,15 @@ wf_register_suite('wiring', function (): int {
         $event6 !== false && $catch !== false && $catch < $event6 && substr_count($src, 'wf_event(WF_EVENT, [') === 2
         && str_starts_with($write, "\n    if (\$six['refuse'] !== [] || \$six['allow'] !== []) {\n        try {\n")
         && str_contains($write, "\n        } catch (Throwable \$e) {\n            wf_log('IPv6: "));
+    /* an IPv4 event or trace that cannot be written is thrown on as before, but only after the IPv6 step and its event */
+    $hold = strpos($src, "\n    \$unwritten = null;\n    try {\n        if (\$plan['hold'] !== []");
+    $later = strpos($src, "\n    } catch (Throwable \$e) {\n        \$unwritten = \$e;\n    }\n");
+    $throw = strpos($src, "\n    if (\$unwritten !== null) {\n        throw \$unwritten;\n    }\n    return \$failed ? 1 : 0;\n}\n");
+    wf_check($t, 'an IPv4 event that cannot be written does not skip the IPv6 step: it is thrown on after the step, so it has the same '
+        . 'log line and exit status as before',
+        $hold !== false && $later !== false && $throw !== false && $event !== false && $trace !== false && $try !== false
+        && $event6 !== false && $hold < $event && $trace < $later && $later < $try && $event6 < $throw
+        && substr_count($src, '$unwritten') === 4);
     wf_check($t, 'only a mode that evaluates ends a refusal from the top-level catch',
         str_contains($src, "    if (in_array(\$args[0] ?? 'evaluate', WF_EVALUATING_MODES, true)) {\n        wf6_end_outside(WF6_STATE, false, ")
         && str_contains($src, "const WF_EVALUATING_MODES = ['evaluate', 'start', 'stop', 'release', 'failback-now'];"));

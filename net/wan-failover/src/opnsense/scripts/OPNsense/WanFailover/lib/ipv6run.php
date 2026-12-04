@@ -107,11 +107,13 @@ function wf6_state_spec(): array
  * The state file. A missing one, a link, another boot's, another version's or one in a wrong shape gives a new state, never
  * an error: what is refused then follows from the next readings, and the tables are put right by them.
  *
+ * @param ?string $bootId null: whichever boot the file is of
  * @return array the shape returned by wf6_state_new()
  */
-function wf6_state_load(string $path, string $bootId): array
+function wf6_state_load(string $path, ?string $bootId): array
 {
     $state = json_decode((string)wf_read_regular_file($path)['text'], true, 64);
+    $bootId ??= is_string($state['boot_id'] ?? null) ? $state['boot_id'] : '';
     $record = ['checksum' => 'string', 'boot_id' => 'string', 'asked' => ['#' => 'string'], 'found' => ['#' => 'string']];
     if (!wf_shape_ok($state, wf6_state_spec()) || $state['boot_id'] !== $bootId
         || ($state['rules'] !== null && !wf_shape_ok($state['rules'], $record))
@@ -532,7 +534,7 @@ function wf6_end_connections(string $interface, string $device, string $checksum
     $left = count($end) - $ended;
     return ['ended' => $ended, 'seconds' => $took, 'problem' => match (true) {
         $left === 0 => null,
-        $tried < count($end) => sprintf('%d ended, %d left after %d s', $ended, $left, WF6_END_SECONDS),
+        $tried < count($end) => sprintf('%d ended, %d left when the time for this run was used up', $ended, $left),
         default => sprintf('%d of %d could not be ended', $left, count($end)),
     }];
 }
@@ -917,6 +919,34 @@ function wf6_empty_all(array $io): bool
 }
 
 /**
+ * End the refusals after an error, when no run could finish: empty every table, and take what pf does no longer out of the file
+ * (refusing and kill_pending). The rest of it stays. A refusal that ends here keeps its reset table for a while, as any other
+ * does (wf6_keep_reset()). While a table could not be emptied the file stays as it is. Never throws.
+ *
+ * @param array{pfctl: callable(list<string>): array{out: string, err: string, rc: int}, log: callable(string, int): void} $io
+ */
+function wf6_end_failed(string $path, int $now, array $io): void
+{
+    if (!wf6_empty_all($io)) {
+        return;
+    }
+    try {
+        $state = wf6_state_load($path, null);
+        if ($state['refusing'] === [] && $state['kill_pending'] === []) {
+            return;
+        }
+        foreach (array_keys($state['refusing']) as $interface) {
+            $state['reset_until'][$interface] ??= $now + WF6_RESET_KEEP_SECONDS;
+        }
+        $state['refusing'] = [];
+        $state['kill_pending'] = [];
+        wf_state_save($path, $state);
+    } catch (\Throwable $e) {
+        ($io['log'])('IPv6: the tables were emptied, and the state still names what was refused: ' . $e->getMessage(), LOG_WARNING);
+    }
+}
+
+/**
  * The IPv6 step of an evaluation, with its file. Without a selected gateway and without a file there is nothing to do.
  *
  * The file is written once before pf is touched. If it cannot be, the step fails there: a refusal that is not remembered
@@ -959,8 +989,8 @@ function wf6_evaluate(array $in, string $path, bool $removing, array $io): array
  * writes no rule, so the reload ends the refusal also when the evaluation that has the lock fills a table after this. The file
  * goes, and the next start begins anew. One line says what was done.
  *
- * Any other failure empties the tables once no run has finished for WF_UNKNOWN_MAX_SECONDS, by the age of the file that each
- * run writes.
+ * Any other failure ends them once no run has finished for WF_UNKNOWN_MAX_SECONDS, by the age of the file that each run writes
+ * (wf6_end_failed()).
  *
  * @param bool $selected whether a gateway is selected; with neither that nor a file nothing is done
  * @param array $io wf6_live_io()
@@ -981,6 +1011,6 @@ function wf6_end_outside(string $path, bool $selected, bool $stopping, array $io
         /* what it remembers of the rules is no longer so, and the next start has to ask for them at once */
         @unlink($path);
     } elseif ($file !== false && time() - $file['mtime'] >= WF_UNKNOWN_MAX_SECONDS) {
-        wf6_empty_all($io);
+        wf6_end_failed($path, time(), $io);
     }
 }

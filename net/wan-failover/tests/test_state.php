@@ -352,8 +352,9 @@ wf_register_suite('state', function (): int {
     $event(['time' => 't2', 'dry' => false, 'ipv6_refuse' => ['WAN_A_IPV6'], 'ipv6_allow' => []]);
     wf_check($t, 'events: a hold and then a refusal, with no Monit run between, are both in the file in their order',
         $moved !== $constants && $file() === "{$hold}\n{$refuse}" && wf_event_blocks($file()) === [trim($hold), trim($refuse)]);
-    wf_check($t, 'events: the Monit check reports both once', $monit() === [1, "WAN failover event:\n{$hold}\n" . trim($refuse)]
-        && $monit() === [0, '']);
+    wf_check($t, 'events: the Monit check reports both once, the newest first as Monit cuts a long report, and says how many there are',
+        $monit() === [1, "WAN failover: 2 events, the newest first (all are in the plugin's log):\n{$refuse}\n" . trim($hold)]
+        && $monit() === [0, ''] && $file() === "{$hold}\n{$refuse}");
     $event(['time' => 't3', 'release' => ['WAN_A']]);
     wf_check($t, 'events: after a Monit run the next event replaces the file', $file() === "time=t3\nrelease=WAN_A\n"
         && $monit() === [1, "WAN failover event:\ntime=t3\nrelease=WAN_A"] && $monit() === [0, '']);

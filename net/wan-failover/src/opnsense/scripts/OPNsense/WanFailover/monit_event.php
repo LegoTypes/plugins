@@ -32,7 +32,8 @@ declare(strict_types=1);
 /*
  * Monit check: exits non-zero once for the wan-failover events it has not reported yet (hold, release, unowned force_down,
  * core-contract change, IPv6 refused or allowed again), so Monit notifies without repeating itself. The file has all of
- * them, oldest first (wf_event()).
+ * them, oldest first (wf_event()). Several are printed newest first, as Monit keeps only the first 512 bytes of the output,
+ * and the first line says how many there are.
  */
 
 require_once __DIR__ . '/lib/constants.php';
@@ -49,7 +50,10 @@ $sent = trim((string)wf_read_regular_file(WF_NOTIFIED)['text']);
 if (hash_equals($fingerprint, $sent)) {
     exit(0);
 }
-echo "WAN failover event:\n{$event}\n";
+$events = wf_event_blocks($event);
+echo count($events) === 1 ? "WAN failover event:\n{$event}\n"
+    : sprintf("WAN failover: %d events, the newest first (all are in the plugin's log):\n%s\n", count($events),
+        implode("\n\n", array_reverse($events)));
 try {
     wf_private_dir(WF_RUN_DIR);
     wf_write_private(WF_NOTIFIED, $fingerprint);

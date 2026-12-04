@@ -307,17 +307,23 @@ function wf_main(string $mode, array $args): int
         $held = $plan[$applied['problem'] === null ? 'held_after' : 'held_now'];
     }
 
-    if ($plan['hold'] !== [] || $plan['release'] !== [] || $plan['alerts'] !== [] || $cl['line'] !== null) {
-        wf_event(WF_EVENT, ['time' => date('c'), 'dry' => $snap['dry'], 'hold' => $plan['hold'], 'release' => $plan['release'],
-                            'alerts' => array_merge($plan['alerts'], $cl['line'] !== null ? [$cl['line']] : [])]);
-    }
-    if ($snap['enabled'] && $snap['now'] - (int)($state['installed_at'] ?? $snap['now']) < WF_TRACE_DAYS * 86400) {
-        $record = ['snap' => $snap, 'plan' => $plan, 'judgements' => $state['judgements']];
-        if ($plan['acting']) {
-            $pf = wf_snapshot_pf($wanTargets);
-            $record['pf'] = ['raw_states' => $pf['raw_states'], 'raw_rules' => $pf['raw_rules'], 'default' => $pf['default']];
+    /* an event or a trace that fails is an error of this evaluation, but the IPv6 step runs first */
+    $unwritten = null;
+    try {
+        if ($plan['hold'] !== [] || $plan['release'] !== [] || $plan['alerts'] !== [] || $cl['line'] !== null) {
+            wf_event(WF_EVENT, ['time' => date('c'), 'dry' => $snap['dry'], 'hold' => $plan['hold'], 'release' => $plan['release'],
+                                'alerts' => array_merge($plan['alerts'], $cl['line'] !== null ? [$cl['line']] : [])]);
         }
-        wf_trace(WF_TRACE, $record);
+        if ($snap['enabled'] && $snap['now'] - (int)($state['installed_at'] ?? $snap['now']) < WF_TRACE_DAYS * 86400) {
+            $record = ['snap' => $snap, 'plan' => $plan, 'judgements' => $state['judgements']];
+            if ($plan['acting']) {
+                $pf = wf_snapshot_pf($wanTargets);
+                $record['pf'] = ['raw_states' => $pf['raw_states'], 'raw_rules' => $pf['raw_rules'], 'default' => $pf['default']];
+            }
+            wf_trace(WF_TRACE, $record);
+        }
+    } catch (Throwable $e) {
+        $unwritten = $e;
     }
 
     /* IPv6 comes last. The IPv4 part's state, event and trace are written by now, so an error here, or a process that is killed
@@ -337,7 +343,7 @@ function wf_main(string $mode, array $args): int
     } catch (Throwable $e) {
         wf_log('IPv6: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . '); no IPv6 is refused until the '
             . 'next evaluation', LOG_ERR);
-        wf6_empty_all(wf6_live_io());
+        wf6_end_failed(WF6_STATE, $snap['now'], wf6_live_io());
     }
 
     if ($six['refuse'] !== [] || $six['allow'] !== []) {
@@ -347,6 +353,9 @@ function wf_main(string $mode, array $args): int
         } catch (Throwable $e) {
             wf_log('IPv6: the event for Monit was not written: ' . $e->getMessage(), LOG_WARNING);
         }
+    }
+    if ($unwritten !== null) {
+        throw $unwritten;
     }
     return $failed ? 1 : 0;
 }

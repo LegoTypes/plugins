@@ -725,7 +725,8 @@ wf_register_suite('ipv6run', function (): int {
     $b->slow = WF6_END_SECONDS + 0.5;
     $b->run(1000);
     $first = $b->did('-k') === [WF_T_6KILLS[0]] && $b->filled() === [1, 1, null] && $b->state['kill_pending'] === ['wan' => true]
-        && $b->said("IPv6 {$n}: open connections not ended yet (1 ended, 1 left after 10 s); the next evaluation tries again") === 1;
+        && $b->said("IPv6 {$n}: open connections not ended yet (1 ended, 1 left when the time for this run was used up); "
+            . 'the next evaluation tries again') === 1;
     $states = (string)file_get_contents(__DIR__ . '/fixtures/states6.txt');
     $left = substr($states, (int)strpos($states, "\nall ") + 1);
     $b->answers = ['-vvss' => ['out' => $left, 'err' => '', 'rc' => 0]];
@@ -1117,6 +1118,64 @@ wf_register_suite('ipv6run', function (): int {
         wf6_end_outside($path, false, false, $b->io());
         wf_check($t, 'evaluations that fail: the refusals end once no run has finished for three minutes',
             $recent && $b->filled() === [0, 0, null] && $b->reloads === 0);
+        $kept = wf6_state_load($path, 'b1');
+        wf_check($t, 'evaluations that fail: once the tables are emptied, the file names no refusal any more',
+            $kept['refusing'] === [] && $kept['kill_pending'] === [] && $kept['out'] === $full['out']);
+
+        /* an error in the step: the tables are emptied and the file follows */
+        $busy = ['excluded' => ['TUNNEL_IPV6' => true], 'reset_until' => ['opt2' => 5000], 'refusing' => ['wan' => true],
+                 'kill_pending' => ['wan' => true]] + $full;
+        wf_state_save($path, $busy);
+        $b = WfT6Box::refused();
+        $b->log = [];
+        wf6_end_failed($path, 2000, $b->io());
+        $kept = wf6_state_load($path, 'b1');
+        wf_check($t, 'an error in the step: the tables are emptied, the file names no refusal and no connections to end, and the rest stays',
+            $b->filled() === [0, 0, null] && $b->log === [] && $kept === array_replace($busy, ['refusing' => [],
+                'kill_pending' => [], 'reset_until' => ['opt2' => 5000, 'wan' => 2000 + 86400]]));
+        $b->state = $kept;
+        $b->loss(0.0);
+        $b->run(2060);
+        wf_check($t, 'an error in the step, and then a recovery: the reset table is filled for the connections that were quiet',
+            $b->filled() === [0, 1, null]);
+        $b = WfT6Box::refused();
+        $b->state = $kept;
+        $b->tables = array_map(fn (): int => 0, $b->tables);
+        $b->run(2060);
+        wf_check($t, 'an error in the step, and still lossy: refused again, and what got through meanwhile is ended',
+            $b->filled() === [1, 1, null] && $b->did('-k') === WF_T_6KILLS && $b->state['reset_until'] === []);
+        wf_state_save($path, $busy);
+        $was = (string)file_get_contents($path);
+        $b = WfT6Box::refused();
+        $b->answers = [$flush('block') => $failed];
+        wf6_end_failed($path, 2000, $b->io());
+        wf_check($t, 'an error in the step: while a table could not be emptied, the file stays as it is',
+            file_get_contents($path) === $was);
+        file_put_contents($path, '{');
+        $b = WfT6Box::refused();
+        $b->log = [];
+        wf6_end_failed($path, 2000, $b->io());
+        $same = file_get_contents($path) === '{' && $b->filled() === [0, 0, null];
+        unlink($path);
+        wf6_end_failed($path, 2000, $b->io());
+        wf_check($t, 'an error in the step: a file that does not load is left alone, and none is made', $same && !file_exists($path)
+            && $b->log === []);
+        wf_state_save($path, $busy);
+        $b->log = [];
+        $threw = false;
+        try {
+            /* root can write everywhere, so the directory becomes a link, which the save refuses */
+            rename($dir, "{$dir}.real");
+            symlink("{$dir}.real", $dir);
+            wf6_end_failed($path, 2000, $b->io());
+        } catch (Throwable) {
+            $threw = true;
+        } finally {
+            unlink($dir);
+            rename("{$dir}.real", $dir);
+        }
+        wf_check($t, 'an error in the step: a file that cannot be written is logged and does not throw', !$threw
+            && $b->said('IPv6: ') === 1 && wf6_state_load($path, 'b1')['refusing'] === ['wan' => true]);
         unlink($path);
     } finally {
         foreach ([$path, "{$dir}/target"] as $file) {
