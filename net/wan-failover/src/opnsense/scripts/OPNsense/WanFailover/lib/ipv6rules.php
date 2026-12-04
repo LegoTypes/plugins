@@ -134,12 +134,29 @@ function wf6_per_interface(array $rows): array
 }
 
 /**
- * The selected gateways that get rules: those that wf6_per_interface() uses, without the ones that cannot have any. The
- * hook and the evaluation both ask this function, so they always want the same rules. Left out are:
- * - a disabled gateway, and one without a device;
- * - one on an interface that is not enabled, as core's filter then drops the rule;
- * - one whose name or interface key is no plain token, as both go into the ruleset;
- * - one whose table names would be too long, as pf then refuses the whole ruleset.
+ * Why a gateway can have no rule, or null when it can:
+ * - disabled: the gateway is disabled;
+ * - interface: its interface has no device, or is not enabled, as core's filter then drops the rule;
+ * - name: its name or interface key is no plain token, as both go into the ruleset, or its table names would be too long,
+ *   as pf then refuses the whole ruleset.
+ *
+ * @param array{name: string, interface: string, if: string, disabled: bool, interface_on: bool} $row
+ * @return 'disabled'|'interface'|'name'|null
+ */
+function wf6_no_rule(array $row): ?string
+{
+    return match (true) {
+        $row['disabled'] => 'disabled',
+        $row['if'] === '' || !$row['interface_on'] => 'interface',
+        !wf_name_ok($row['name']) || preg_match('/^[a-z][a-z0-9_]*\z/', $row['interface']) !== 1
+            || !wf6_tables_fit($row['interface']) => 'name',
+        default => null,
+    };
+}
+
+/**
+ * The selected gateways that get rules: those that wf6_per_interface() uses, without the ones that cannot have any
+ * (wf6_no_rule()). The hook and the evaluation both ask this function, so they always want the same rules.
  *
  * @param list<array{name: string, interface: string, if: string, disabled: bool, interface_on: bool}> $rows in the
  *     selection's order
@@ -149,8 +166,7 @@ function wf6_rule_gateways(array $rows): array
 {
     $gateways = [];
     foreach (wf6_per_interface($rows)['use'] as $row) {
-        if (!$row['disabled'] && $row['if'] !== '' && $row['interface_on'] && wf_name_ok($row['name'])
-            && preg_match('/^[a-z][a-z0-9_]*\z/', $row['interface']) === 1 && wf6_tables_fit($row['interface'])) {
+        if (wf6_no_rule($row) === null) {
             $gateways[] = ['name' => $row['name'], 'interface' => $row['interface']];
         }
     }

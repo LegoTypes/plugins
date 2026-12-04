@@ -100,7 +100,7 @@ wf_register_suite('view', function (): int {
         preg_match_all('/\b(?:title|label): (?!asText\()/', $script) === 0 && preg_match_all('/\b(?:title|label): asText\(/', $script) === 3
         && str_contains($script, "return \$('<span/>').text(text);") && str_contains($script, 'message: message,')
         && str_contains($script, "message.append(\$('<p/>').append(asText(fill("));
-    /* what is new goes through tr(), as core escapes quotes in a translated text; what 1.9 had stays as it is */
+    /* the texts about IPv6 go through tr(), as core escapes quotes in a translated text; the others are used as core gives them */
     preg_match_all('/lang\._\(\'((?:[^\'\\\\]|\\\\.)*)\'\)/', $script, $all);
     preg_match_all('/tr\("\{\{ lang\._\(\'((?:[^\'\\\\]|\\\\.)*)\'\) \}\}"\)/', $script, $through);
     $said = array_merge($through[1], array_diff($all[1], $through[1]));
@@ -115,6 +115,18 @@ wf_register_suite('view', function (): int {
     wf_check($t, 'each state that the status can have has a text', $keys('ipv6States') === ['in_service', 'refused', 'lossy_dry', 'lossy_log',
         'lossy_watch', 'lossy_pending', 'no_ipv4', 'same_link']
         && $keys('ruleStates') === ['ready', 'refusing', 'log', 'pending', 'leftover', 'verifying', 'unknown']);
+    wf_check($t, 'a gateway of which it is not known whether it is refused says so, whatever was decided, and a lossy one that it is lossy',
+        $missing(['lossy, not refused yet', 'lossy, checking whether it is refused', 'lossy, not known whether it is refused',
+                  'lossy, not refused: packet filtering is off', 'checking whether it is refused', 'not known whether it is refused']) === []
+        && $keys('ipv6Pending') === ['ready', 'verifying', 'unknown'] && $keys('ipv6Unsure') === ['verifying', 'unknown']
+        && str_contains($script, "if (row.unsure) { return (row.state === 'in_service' ? ipv6Unsure : ipv6Pending)[row.unsure]; }"));
+    wf_check($t, 'a gateway that can have no rule says why', $missing(['none: the plugin is off', 'none: the gateway is disabled',
+        'none: its interface is off or has no device', 'none: pf cannot take its name']) === []
+        && $keys('ipv6NoRule') === ['disabled', 'interface', 'name']);
+    wf_check($t, 'rules of a deselected gateway have a note, and the box is there for it alone', $missing(['IPv6 rules of a gateway that is no '
+        . 'longer selected are still in pf. They go with the next evaluation or filter reload.', 'The IPv6 status could not be read: %s']) === []
+        && str_contains($script, 'return usesIpv6(data) || (!!data.ipv6 && data.ipv6.deselected);')
+        && str_contains($script, 'if (data.ipv6.deselected) { notes.push('));
     wf_check($t, 'a rule opens on the Rules page by its ID, and its log on the live log',
         str_contains($script, "return '/ui/firewall/filter#search=' + hashValue(id);")
         && str_contains($script, "return '/ui/diagnostics/firewall/log#field=rid&operator==&value=' + hashValue(id);")
@@ -144,12 +156,19 @@ wf_register_suite('view', function (): int {
         && str_contains($script, "return row.state.indexOf('lossy') === 0 && \$.inArray(plain(row.name), selected) !== -1 ? plain(row.name) : null;")
         && str_contains($script, 'function () { refusingSaved = refusing; dfObj.resolve(); }'));
     wf_check($t, 'the page asks for the status again by itself only with something about IPv6 to show',
-        substr_count($script, 'setInterval(') === 1 && str_contains($script, "setInterval(function () {\n            if (!watching) { return; }\n"));
+        substr_count($script, 'setInterval(') === 1 && str_contains($script, "setInterval(function () {\n            if (!watching || document.hidden) { return; }\n")
+        && str_contains($script, "\$(document).on('visibilitychange', function () {\n            if (!watching || document.hidden) { return; }\n"));
+    wf_check($t, 'a status too old to stand is told by a request without a reply, never by the time that the page was hidden',
+        str_contains($script, 'if (answered !== asked && Date.now() - askedAt > 30000) { showNoStatus(); }') && !str_contains($script, 'shownAt'));
+    wf_check($t, 'what waits for a status goes on also when showing it fails',
+        str_contains($script, "showStatus(data);\n                    }\n                } finally {\n                    if (done) { done("));
+    wf_check($t, 'without a status no note stands either',
+        preg_match('/function showNoStatus\(\) \{.*?\$\(\'#wanfailover-notes, #wanfailover-ipv6-box\'\)\.hide\(\);\n        \}/s', $script) === 1);
     $watcherNote = strpos($view, '(data.contract || {}).watcher');
     $ipv6Note = strpos($view, '(data.contract || {}).ipv6');
     wf_check($t, 'the page notes an IPv6 drift, after the others', $watcherNote !== false && $ipv6Note !== false && $watcherNote < $ipv6Note
-        && in_array('Core changed (IPv6 is never refused):', $through[1], true));
-    wf_check($t, 'with fewer than two WANs the note speaks of IPv4 only while an IPv6 gateway is selected, and is the one of 1.9 otherwise',
+        && in_array('Core changed (no new IPv6 refusal; all end if it lasts 3 minutes):', $through[1], true));
+    wf_check($t, 'with fewer than two WANs the note speaks of IPv4 only while an IPv6 gateway is selected',
         in_array('Fewer than two WAN gateways selected: no IPv4 WAN can be held.', $through[1], true)
         && in_array('Fewer than two WAN gateways selected: nothing can be held.', $said, true)
         && !in_array('Fewer than two WAN gateways selected: nothing can be held.', $through[1], true));

@@ -1064,7 +1064,8 @@ function wf6_status_loaded(string $kind, ?int $addresses, ?bool $pfOn): string
  * The rules of one gateway's interface for the page: those that are wanted, in pf's order, and then those that pf still has.
  *
  * While the verdict does not tell, a rule that is not wanted is there only when the last look found it. With the plugin off it
- * is left out then: no run follows that could verify it, and each ruleset that is loaded from then on is without it.
+ * is left out then: no run follows that could verify it, and each ruleset that is loaded from then on is without it. A block rule
+ * that is not wanted is said to be still in pf only when it is known whether it refuses.
  *
  * @param list<string> $wanted the kinds that are wanted
  * @param ?array{checksum: string, boot_id: string, asked: list<string>, found: list<string>} $record the state's rules
@@ -1084,14 +1085,53 @@ function wf6_status_rules(array $wanted, string $interface, ?array $record, bool
         if (!$isWanted && $inPf !== true && ($inPf === false || !$enabled || !in_array($label, $record['found'] ?? [], true))) {
             continue;
         }
+        $loaded = wf6_status_loaded($kind, $tables[wf6_table($kind, $interface)]['addresses'] ?? null, $pfOn);
         $rules[] = ['kind' => $kind, 'label' => $label, 'state' => match (true) {
             $inPf === null => $checksum === null ? 'unknown' : 'verifying',
-            !$isWanted => 'leftover',
+            !$isWanted => $loaded === 'unknown' ? 'unknown' : 'leftover',
             !$inPf => 'pending',
-            default => wf6_status_loaded($kind, $tables[wf6_table($kind, $interface)]['addresses'] ?? null, $pfOn),
+            default => $loaded,
         }];
     }
     return $rules;
+}
+
+/**
+ * Why it is not known whether a gateway is refused: its block rule's state, or null when it is known. Without packet filtering
+ * nothing is refused, and neither with an empty table, whether pf has the rule or not. A table that a whole listing lacks tells
+ * the same, unless pf is known to have its rule.
+ *
+ * @param list<array{kind: string, label: string, state: string}> $rules wf6_status_rules()
+ * @param ?bool $inPf wf6_status_in_pf() of the block rule
+ * @param ?bool $pfOn null when not known
+ * @param ?array<string, array{addresses: int, out_block: int}> $tables wf6_tables()
+ * @return 'verifying'|'unknown'|null
+ */
+function wf6_status_unsure(array $rules, string $interface, ?bool $inPf, ?bool $pfOn, ?array $tables): ?string
+{
+    $state = array_column($rules, 'state', 'kind')['block'] ?? null;
+    $addresses = $tables[wf6_table('block', $interface)]['addresses'] ?? null;
+    $empty = $tables !== null && ($addresses === 0 || ($addresses === null && $inPf !== true));
+    return $pfOn === false || $empty || !in_array($state, ['verifying', 'unknown'], true) ? null : $state;
+}
+
+/**
+ * Whether pf still has rules of a gateway that is no longer selected: those on an interface that no selected gateway has.
+ *
+ * With a gateway selected pf's checksum is known, and the last look's word counts only with it. Without one pf is not asked, and
+ * the file tells what the last run saw. With the plugin off it does not count then, as no run follows that would change it.
+ *
+ * @param list<string> $interfaces the selected gateways'
+ * @param array $state the shape returned by wf6_state_new()
+ * @param bool $enabled the plugin is on
+ */
+function wf6_status_deselected(array $interfaces, array $state, bool $enabled, ?string $checksum): bool
+{
+    if ($interfaces === []) {
+        return $enabled && ($state['refusing'] !== [] || ($state['rules']['found'] ?? []) !== []);
+    }
+    $others = array_diff($state['rules']['found'] ?? [], array_map('strval', array_keys(wf6_label_names($interfaces))));
+    return array_filter($others, fn (string $label): bool => wf6_status_in_pf($state['rules'], $label, $checksum) === true) !== [];
 }
 
 /**
@@ -1108,11 +1148,14 @@ function wf6_status_rules(array $wanted, string $interface, ?array $record, bool
  * @param ?bool $pfOn wf6_pf_on()
  * @param ?array<string, array{addresses: int, out_block: int}> $tables wf6_tables(), null when they could not be read
  * @return array{mode: 'off'|'log'|'block', pf_on: ?bool, error: ?string, duplicates: list<string>, unresolved: list<string>,
+ *               deselected: bool,
  *               rows: list<array{name: string,
  *                                state: 'in_service'|'refused'|'lossy_dry'|'lossy_log'|'lossy_watch'|'lossy_pending'|'no_ipv4'|'same_link',
- *                                status: string, loss: ?float, judgement: ?string, unjudgeable: ?string, since: ?int,
+ *                                unsure: 'verifying'|'unknown'|null, status: string, loss: ?float, judgement: ?string,
+ *                                unjudgeable: ?string, no_rule: 'disabled'|'interface'|'name'|null, since: ?int,
  *                                refused: ?int, rules: list<array{kind: string, label: string, state: string}>}>}
- *     since: of the judgement; refused: the packets that the block rule refused, null when pf is not known to have that rule
+ *     deselected: wf6_status_deselected(); unsure: wf6_status_unsure(); no_rule: wf6_no_rule(); since: of the judgement;
+ *     refused: the packets that the block rule refused, null when pf is not known to have that rule
  */
 function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string $checksum, ?bool $pfOn, ?array $tables): array
 {
@@ -1122,10 +1165,12 @@ function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string
     $rows = [];
     foreach ($named as $g) {
         $name = $g['name'];
-        $block = wf6_status_in_pf($state['rules'], wf6_label('block', $g['interface']), $checksum) === true
-            ? $tables[wf6_table('block', $g['interface'])] ?? null : null;
+        $inPf = wf6_status_in_pf($state['rules'], wf6_label('block', $g['interface']), $checksum);
+        $block = $inPf === true ? $tables[wf6_table('block', $g['interface'])] ?? null : null;
         $decided = $enabled ? $state['decided'][$name]['state'] ?? null : null;
         $judgement = $state['judgements'][$name] ?? null;
+        $rules = wf6_status_rules($enabled && isset($ruled[$name]) ? wf6_kinds($ipv6['mode']) : [], $g['interface'], $state['rules'],
+            $enabled, $checksum, $pfOn, $tables);
         $rows[] = [
             'name' => $name,
             'state' => match (true) {
@@ -1139,15 +1184,18 @@ function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string
                 $decided === 'no_ipv4', $decided === 'same_link' => $decided,
                 default => 'in_service',
             },
+            'unsure' => wf6_status_unsure($rules, $g['interface'], $inPf, $pfOn, $tables),
             'status' => $g['status'], 'loss' => $g['loss'],
-            'judgement' => $judgement['value'] ?? null, 'unjudgeable' => wf_unjudgeable($g), 'since' => $judgement['since'] ?? null,
-            'refused' => $block['out_block'] ?? null,
-            'rules' => wf6_status_rules($enabled && isset($ruled[$name]) ? wf6_kinds($ipv6['mode']) : [], $g['interface'],
-                $state['rules'], $enabled, $checksum, $pfOn, $tables),
+            'judgement' => $judgement['value'] ?? null, 'unjudgeable' => wf_unjudgeable($g), 'no_rule' => wf6_no_rule($g),
+            'since' => $judgement['since'] ?? null, 'refused' => $block['out_block'] ?? null, 'rules' => $rules,
         ];
     }
     return ['mode' => $ipv6['mode'], 'pf_on' => $pfOn, 'error' => $ipv6['error'], 'duplicates' => $ipv6['duplicates'],
-            'unresolved' => $ipv6['unresolved'], 'rows' => $rows];
+            'unresolved' => $ipv6['unresolved'],
+            /* a gateway that cannot be resolved is selected, and its interface is not known */
+            'deselected' => $ipv6['error'] === null && $ipv6['unresolved'] === []
+                && wf6_status_deselected(array_column($named, 'interface'), $state, $enabled, $checksum),
+            'rows' => $rows];
 }
 
 /**
@@ -1157,22 +1205,25 @@ function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string
  * @param array{mode: 'off'|'log'|'block', gateways: array<array-key, array>, duplicates: list<string>, unresolved: list<string>,
  *              error: ?string} $ipv6 wf_snapshot()'s
  * @param callable(list<string>): array{out: string, err: string, rc: int} $pfctl
- * @return array wf6_status()'s shape; error: in printable ASCII, as it goes into the document
+ * @return array{ipv6: array, drift: list<string>} ipv6: wf6_status()'s shape, with error in printable ASCII, as it goes into the
+ *     document; drift: what this read found changed in core, for the contract's ipv6
  */
 function wf6_status_read(array $ipv6, bool $enabled, bool $dry, string $path, string $bootId, callable $pfctl): array
 {
     try {
         $state = wf6_state_load($path, $bootId);
         if ($ipv6['error'] !== null || $ipv6['gateways'] === []) {
-            return wf6_status($ipv6, $state, $enabled, $dry, null, null, null);
+            return ['ipv6' => wf6_status($ipv6, $state, $enabled, $dry, null, null, null), 'drift' => []];
         }
         $listing = wf_pf_listing($pfctl, ['-vvsTables']);
         $info = $pfctl(['-si', '-v']);
         $text = $info['rc'] === 0 ? $info['out'] : '';
-        return wf6_status($ipv6, $state, $enabled, $dry, wf_pf_checksum($text), wf6_pf_on($text),
-            $listing === null ? null : wf6_tables($listing));
+        $tables = $listing === null ? null : wf6_tables($listing);
+        return ['ipv6' => wf6_status($ipv6, $state, $enabled, $dry, wf_pf_checksum($text), wf6_pf_on($text), $tables),
+                'drift' => $listing !== null && $tables === null ? [WF6_DRIFT_TABLES] : []];
     } catch (\Throwable $e) {
-        return ['mode' => WF6_OFF, 'pf_on' => null, 'error' => (string)preg_replace('/[^\x20-\x7E]/', '?', $e->getMessage()),
-                'duplicates' => [], 'unresolved' => [], 'rows' => []];
+        return ['ipv6' => ['mode' => WF6_OFF, 'pf_on' => null,
+                           'error' => (string)preg_replace('/[^\x20-\x7E]/', '?', $e->getMessage()),
+                           'duplicates' => [], 'unresolved' => [], 'deselected' => false, 'rows' => []], 'drift' => []];
     }
 }

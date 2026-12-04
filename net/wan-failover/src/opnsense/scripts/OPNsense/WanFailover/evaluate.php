@@ -158,13 +158,14 @@ function wf_main(string $mode, array $args): int
                        'failback' => isset($s['pending_failbacks'][$n])
                            ? wf_failback_wait($s['pending_failbacks'][$n], $snap['now'], $snap['failback_delay']) : null];
         }
+        $six = wf6_status_read($snap['ipv6'], $snap['enabled'], $snap['dry'], WF6_STATE, $snap['boot_id'], 'wf_pfctl_run');
+        $contract = wf_contract_kept($snap['contract'], $s['contract_last'], $s['said'], $snap['now'])['contract'];
+        $contract['ipv6'] = array_merge($contract['ipv6'], $six['drift']);
         echo json_encode(['enabled' => $snap['enabled'], 'dry' => $snap['dry'], 'wans' => $rows,
-                          'unresolved' => $snap['unresolved'],
-                          'contract' => wf_contract_kept($snap['contract'], $s['contract_last'], $s['said'], $snap['now'])['contract'],
+                          'unresolved' => $snap['unresolved'], 'contract' => $contract,
                           'tailscale' => ['default_gw' => $s['ts']['default_gw'], 'restarted_at' => $s['ts']['restarted_at']],
                           'state_corrupt' => $loaded['corrupt'], 'foreign' => count($s['foreign_pruned']),
-                          'ipv6' => wf6_status_read($snap['ipv6'], $snap['enabled'], $snap['dry'], WF6_STATE, $snap['boot_id'], 'wf_pfctl_run')]),
-            "\n";
+                          'ipv6' => $six['ipv6']]), "\n";
         return 0;
     }
     if ($mode === 'deinstall') {

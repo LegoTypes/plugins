@@ -262,6 +262,10 @@ wf_register_suite('ipv6rules', function (): int {
         ]) === [$b, $a]);
     wf_check($t, 'wf6_rule_gateways: a gateway on an interface that is not enabled gets none, as core drops a rule there',
         wf6_rule_gateways([$row('WAN_A_IPV6', 'wan', 'igc0', false, false), $third]) === [$b]);
+    wf_check($t, 'wf6_no_rule: why a gateway can have no rule, and null for one that gets some',
+        array_map('wf6_no_rule', [$first, $off, $row('WAN_A_IPV6', 'wan', ''), $row('WAN_A_IPV6', 'wan', 'igc0', false, false),
+            $row('WAN A', 'wan', 'igc0'), $row('WAN_A_IPV6', 'Wan', 'igc0'), $row('WAN_A_IPV6', 'opt12345678', 'igc0')])
+            === [null, 'disabled', 'interface', 'interface', 'name', 'name', 'name']);
     wf_check($t, 'wf6_rule_gateways: one gateway per interface, the one wf6_per_interface() uses',
         wf6_rule_gateways([$first, $second, $third]) === [$a, $b]
         && wf6_rule_gateways([$off, $second]) === [['name' => 'WAN_A_IPV6_2', 'interface' => 'wan']]);

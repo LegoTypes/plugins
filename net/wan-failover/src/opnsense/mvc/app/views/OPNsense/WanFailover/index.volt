@@ -85,12 +85,22 @@
             'no_ipv4': tr("{{ lang._('lossy, no IPv4 good enough to use instead') }}"),
             'same_link': tr("{{ lang._('lossy, and IPv4 on the same link is too') }}")
         };
-        /* one that should be refused and is not known to be, when the reason is not that pf lacks the rule: by the block
-           rule's state */
+        /* a lossy one that should be refused and has its rule, or of which it is not known whether it is refused */
         var ipv6Pending = {
             'ready': tr("{{ lang._('lossy, not refused yet') }}"),
-            'verifying': tr("{{ lang._('lossy, whether it is refused is being verified') }}"),
+            'verifying': tr("{{ lang._('lossy, checking whether it is refused') }}"),
             'unknown': tr("{{ lang._('lossy, not known whether it is refused') }}")
+        };
+        /* the same doubt about one that is not known to be lossy */
+        var ipv6Unsure = {
+            'verifying': tr("{{ lang._('checking whether it is refused') }}"),
+            'unknown': tr("{{ lang._('not known whether it is refused') }}")
+        };
+        /* why a gateway can have no rule */
+        var ipv6NoRule = {
+            'disabled': tr("{{ lang._('none: the gateway is disabled') }}"),
+            'interface': tr("{{ lang._('none: its interface is off or has no device') }}"),
+            'name': tr("{{ lang._('none: pf cannot take its name') }}")
         };
         var ruleStates = {
             'ready': tr("{{ lang._('ready') }}"),
@@ -102,10 +112,11 @@
             'unknown': tr("{{ lang._('not known') }}")
         };
         function ipv6StateText(row, pfOff) {
+            if (row.unsure) { return (row.state === 'in_service' ? ipv6Unsure : ipv6Pending)[row.unsure]; }
             if (row.state === 'lossy_pending') {
                 if (pfOff) { return tr("{{ lang._('lossy, not refused: packet filtering is off') }}"); }
-                var block = $.grep(row.rules, function (rule) { return rule.kind === 'block'; })[0] || {};
-                return ipv6Pending[block.state] || ipv6States[row.state];
+                var missing = row.rules.some(function (rule) { return rule.kind === 'block' && rule.state === 'pending'; });
+                return missing ? ipv6States[row.state] : ipv6Pending.ready;
             }
             return ipv6States[row.state] || plain(row.state);
         }
@@ -119,9 +130,9 @@
             return rule.kind === 'reset' ? tr("{{ lang._('resets:') }}") + ' ' + text : text;
         }
         /* what the Rule cell says when there is no rule and none is wanted */
-        function noRuleText(data) {
+        function noRuleText(data, row) {
             if (!data.enabled) { return tr("{{ lang._('none: the plugin is off') }}"); }
-            return data.ipv6.mode === 'off' ? tr("{{ lang._('none: watching only') }}") : tr("{{ lang._('none: this gateway cannot have one') }}");
+            return data.ipv6.mode === 'off' ? tr("{{ lang._('none: watching only') }}") : ipv6NoRule[row.no_rule] || '';
         }
         /* a rule's ID, its first characters, with the whole of it as the title; and its log, as every rule but the reset
            rule logs */
@@ -153,7 +164,7 @@
             $.each(rows, function (i, row) {
                 var rules = $('<td/>');
                 var ids = $('<td/>');
-                if (row.rules.length === 0) { rules.text(noRuleText(data)); }
+                if (row.rules.length === 0) { rules.text(noRuleText(data, row)); }
                 $.each(row.rules, function (j, rule) {
                     rules.append($('<div/>').text(ruleText(rule, pfOff)));
                     ids.append(ruleId(rule));
@@ -172,10 +183,14 @@
             /* where to see the rules, only once there is one to see */
             $('#wanfailover-ipv6-place').toggle(rows.some(function (row) { return row.rules.some(ruleInPf); }));
         }
-        /* whether there is anything to say about IPv6: without a selected gateway there is not */
-        function hasIpv6(data) {
+        /* whether an IPv6 gateway is selected, as far as can be read */
+        function usesIpv6(data) {
             var six = data.ipv6;
             return !!six && (six.rows.length > 0 || six.duplicates.length > 0 || six.unresolved.length > 0 || six.error !== null);
+        }
+        /* whether there is anything to say about IPv6: without a selected gateway only what pf still has of an earlier one */
+        function hasIpv6(data) {
+            return usesIpv6(data) || (!!data.ipv6 && data.ipv6.deselected);
         }
         /* the rows of the last status, for the question on Apply */
         var ipv6Rows = [];
@@ -187,7 +202,8 @@
                 return;
             }
             var notes = [];
-            if (data.ipv6.error !== null) { notes.push(fill(tr("{{ lang._('IPv6 could not be read: %s') }}"), [plain(data.ipv6.error)])); }
+            if (data.ipv6.error !== null) { notes.push(fill(tr("{{ lang._('The IPv6 status could not be read: %s') }}"), [plain(data.ipv6.error)])); }
+            if (data.ipv6.deselected) { notes.push(tr("{{ lang._('IPv6 rules of a gateway that is no longer selected are still in pf. They go with the next evaluation or filter reload.') }}")); }
             $.each(data.ipv6.duplicates, function (i, n) { notes.push(fill(tr("{{ lang._('%s is not watched: another selected gateway is on the same interface. Select one of them.') }}"), [plain(n)])); });
             $.each(data.ipv6.unresolved, function (i, u) { notes.push(fill(tr("{{ lang._('A selected IPv6 gateway is not watched, as it no longer exists or its interface has no device: %s') }}"), [plain(u)])); });
             $.each(data.ipv6.rows, function (i, row) {
@@ -201,25 +217,28 @@
         function showNoStatus() {
             $('#wanfailover-holds tbody').empty()
                 .append($('<tr/>').append($('<td colspan="6"/>').text("{{ lang._('Status unavailable.') }}")));
-            $('#wanfailover-ipv6-box').hide();
+            $('#wanfailover-notes, #wanfailover-ipv6-box').hide();
         }
         /* counts the status requests: a reply that a newer one has overtaken is dropped, so an old state never comes
            back over the one after an Apply */
         var asked = 0;
         var answered = 0;
-        var shownAt = Date.now();
+        var askedAt = 0;
         /* whether the last status had something about IPv6: the page then keeps itself current */
         var watching = false;
         /* done, when given, runs once the reply is there, also when there is no status in it */
         function refreshHolds(done) {
             var request = ++asked;
+            askedAt = Date.now();
             ajaxGet('/api/wanfailover/service/wan_status', {}, function (data) {
-                if (request > answered) {
-                    answered = request;
-                    shownAt = Date.now();
-                    showStatus(data);
+                try {
+                    if (request > answered) {
+                        answered = request;
+                        showStatus(data);
+                    }
+                } finally {
+                    if (done) { done(); }
                 }
-                if (done) { done(); }
             });
         }
         function showStatus(data) {
@@ -242,7 +261,7 @@
             var notes = [];
             if (data.dry) { notes.push("{{ lang._('Dry run: holds are simulated and logged; nothing is held, killed or restarted.') }}"); }
             if (data.enabled && (data.wans || []).length < 2) {
-                notes.push(watching ? tr("{{ lang._('Fewer than two WAN gateways selected: no IPv4 WAN can be held.') }}")
+                notes.push(usesIpv6(data) ? tr("{{ lang._('Fewer than two WAN gateways selected: no IPv4 WAN can be held.') }}")
                     : "{{ lang._('Fewer than two WAN gateways selected: nothing can be held.') }}");
             }
             if (data.foreign > 0) { notes.push("{{ lang._('A hold record that does not belong to this plugin was ignored; its gateway keeps force_down until it is cleared by hand.') }}"); }
@@ -259,7 +278,7 @@
             $.each((data.contract || {}).removal || [], function (i, p) { notes.push("{{ lang._('Core changed (affects only a package removal when configd does not answer):') }} " + plain(p)); });
             $.each((data.contract || {}).names || [], function (i, p) { notes.push("{{ lang._('Core changed (a gateway name core accepts may read here as unresolved):') }} " + plain(p)); });
             $.each((data.contract || {}).watcher || [], function (i, p) { notes.push("{{ lang._('Core changed (every hold and release restarts all gateway monitors):') }} " + plain(p)); });
-            $.each((data.contract || {}).ipv6 || [], function (i, p) { notes.push(tr("{{ lang._('Core changed (IPv6 is never refused):') }}") + ' ' + plain(p)); });
+            $.each((data.contract || {}).ipv6 || [], function (i, p) { notes.push(tr("{{ lang._('Core changed (no new IPv6 refusal; all end if it lasts 3 minutes):') }}") + ' ' + plain(p)); });
             showNotes($('#wanfailover-notes'), notes);
             showIpv6(data);
         }
@@ -359,12 +378,19 @@
         $('#failbackNowAct').SimpleActionButton({onAction: function () { refreshHolds(); }});
         refreshHolds();
         /* the plugin evaluates every minute and on gateway events: with an IPv6 gateway selected the page keeps itself current,
-           one request at a time. A request can stay without a reply for minutes, and an old state must not stand that long */
+           one request at a time. A request can stay without a reply for minutes, and an old state must not stand that long.
+           A page that nobody sees asks for nothing, and asks at once when it is shown again */
         setInterval(function () {
-            if (!watching) { return; }
-            if (Date.now() - shownAt > 30000) { showNoStatus(); }
+            if (!watching || document.hidden) { return; }
+            if (answered !== asked && Date.now() - askedAt > 30000) { showNoStatus(); }
             if (answered === asked) { refreshHolds(); }
         }, 10000);
+        $(document).on('visibilitychange', function () {
+            if (!watching || document.hidden) { return; }
+            /* a request from before has its time from now */
+            askedAt = Date.now();
+            if (answered === asked) { refreshHolds(); }
+        });
     });
 </script>
 

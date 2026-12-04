@@ -293,6 +293,7 @@ function wf_t_6status(array &$t): void
     /* every combination, against what pf does, worked out here from the parts alone */
     $false = [];
     $wrong = [];
+    $sure = [];
     $count = 0;
     $verdicts = ['none yet' => [null, '0x1'], 'missing' => [[], '0x1'], 'block' => [[$label('block'), $label('reset')], '0x1'],
                  'log' => [[$label('log')], '0x1'], 'all' => [$asked, '0x1'], 'other checksum' => [[$label('block'), $label('reset')], '0x2'],
@@ -311,6 +312,8 @@ function wf_t_6status(array &$t): void
                             $known = $found !== null && $checksum === '0x1';
                             $in = fn (string $kind): bool => $known && in_array($label($kind), $found, true);
                             $refuses = $on === true && $in('block') && $tbl === 'filled';
+                            /* what the block table and pf's status leave open, were the rule in pf */
+                            $open = $on !== false && ($list === null || $tbl === 'filled' || ($tbl === 'not listed' && $in('block')));
                             $wanted = $enabled ? wf6_kinds($mode) : [];
                             $has = array_column($row['rules'], 'state', 'kind');
                             if (($row['state'] === 'refused') !== $refuses
@@ -324,7 +327,9 @@ function wf_t_6status(array &$t): void
                                 $is = $has[$kind] ?? null;
                                 $ok = $ok && ($known
                                     ? match (true) {
-                                        !in_array($kind, $wanted, true) => $is === ($in($kind) ? 'leftover' : null),
+                                        !in_array($kind, $wanted, true) && !$in($kind) => $is === null,
+                                        !in_array($kind, $wanted, true) => $is === ($kind === 'block' && ($list === null || $list === []
+                                            || ($tbl === 'filled' && $on === null)) ? 'unknown' : 'leftover'),
                                         !$in($kind) => $is === 'pending',
                                         $kind === 'log' => $is === 'log',
                                         $kind === 'reset' => $is === 'ready',
@@ -345,6 +350,10 @@ function wf_t_6status(array &$t): void
                             if (!$ok) {
                                 $wrong[] = $case . ': ' . json_encode($row);
                             }
+                            if ($row['unsure'] !== (isset($has['block']) && $open && !$refuses && (!$known || $in('block'))
+                                ? ($known || $checksum === null ? 'unknown' : 'verifying') : null)) {
+                                $sure[] = $case . ': ' . json_encode($row);
+                            }
                         }
                     }
                 }
@@ -354,15 +363,17 @@ function wf_t_6status(array &$t): void
     wf_check($t, "status: over {$count} combinations, refused and refusing are said exactly when pf is on, its checksum is the verdict's, "
         . 'it has the block rule, and the block table has an address', $count === 4725 && $false === []);
     wf_check($t, 'status: over the same combinations, each rule and the gateway say what is known and no more', $wrong === []);
-    foreach (array_slice(array_merge($false, $wrong), 0, 5) as $line) {
+    wf_check($t, 'status: over the same combinations, a gateway with a block rule is unsure exactly when pf may refuse and it is not '
+        . 'known whether it does', $sure === []);
+    foreach (array_slice(array_merge($false, $wrong, $sure), 0, 5) as $line) {
         printf("    %s\n", $line);
     }
 
     /* the document */
     $s = wf6_status($snap(WF6_BLOCK), $stateOf('out', [$label('block'), $label('reset')]), true, false, '0x1', true, $listing(1, 1, 42));
     wf_check($t, 'status: the document of a gateway that is refused', $s === ['mode' => 'block', 'pf_on' => true, 'error' => null,
-        'duplicates' => [], 'unresolved' => [], 'rows' => [['name' => $n, 'state' => 'refused', 'status' => 'loss', 'loss' => 30.0,
-            'judgement' => 'bad', 'unjudgeable' => null, 'since' => 890, 'refused' => 42,
+        'duplicates' => [], 'unresolved' => [], 'deselected' => false, 'rows' => [['name' => $n, 'state' => 'refused', 'unsure' => null,
+            'status' => 'loss', 'loss' => 30.0, 'judgement' => 'bad', 'unjudgeable' => null, 'no_rule' => null, 'since' => 890, 'refused' => 42,
             'rules' => [['kind' => 'block', 'label' => $label('block'), 'state' => 'refusing'],
                         ['kind' => 'reset', 'label' => $label('reset'), 'state' => 'ready']]]]]);
     $s = wf6_status(['duplicates' => ['WAN_A_IPV6_2'], 'unresolved' => ['u-9']] + $snap(WF6_LOG, ['monitor_disable' => true]),
@@ -373,11 +384,30 @@ function wf_t_6status(array &$t): void
         && $rules($s['rows'][0]) === ['log verifying']);
     $s = wf6_status(['error' => 'no such field'] + $snap(WF6_BLOCK), $stateOf('out', $asked), true, false, '0x1', true, $listing(1, 1));
     wf_check($t, 'status: with settings that cannot be read there is the error and no row', $s['error'] === 'no such field' && $s['rows'] === []);
-    foreach (['disabled' => ['disabled' => true], 'on an interface that is off' => ['interface_on' => false]] as $what => $over) {
+    foreach (['disabled' => ['disabled' => true], 'interface' => ['interface_on' => false]] as $why => $over) {
         $s = wf6_status($snap(WF6_BLOCK, $over), $stateOf('out', []), true, false, '0x1', true, $listing(0));
-        wf_check($t, "status: a gateway that can have no rule has none, and is only watched: {$what}",
-            $s['rows'][0]['rules'] === [] && $s['rows'][0]['state'] === 'lossy_watch');
+        wf_check($t, "status: a gateway that can have no rule has none, is only watched, and says why: {$why}",
+            $s['rows'][0]['rules'] === [] && $s['rows'][0]['state'] === 'lossy_watch' && $s['rows'][0]['no_rule'] === $why);
     }
+    /* a gateway that is no longer selected, whose rules the last run saw */
+    $state = $stateOf('in_service', [$label('block'), $label('reset')]);
+    $other = $snap(WF6_BLOCK);
+    $other['gateways'] = ['TUNNEL_IPV6' => wf_t_6row('opt2', ['if' => 'gif0'])];
+    $left = fn (array $ipv6, array $state, bool $enabled, ?string $checksum): bool =>
+        wf6_status($ipv6, $state, $enabled, false, $checksum, $checksum === null ? null : true, $listing(0))['deselected'];
+    wf_check($t, 'status: rules of a gateway that is no longer selected, while another one is: said when pf has them by its checksum, not '
+        . 'after a reload and not for rules of the selected one',
+        $left($other, $state, true, '0x1') && $left($other, $state, false, '0x1') && !$left($other, $state, true, '0x2')
+        && !$left($other, $state, true, null) && !$left($snap(WF6_BLOCK), $state, true, '0x1') && !$left($snap(WF6_OFF), $state, true, '0x1'));
+    $nobody = ['gateways' => []] + $snap(WF6_BLOCK);
+    $refusing = ['refusing' => ['wan' => true], 'rules' => null] + $state;
+    wf_check($t, 'status: with no gateway selected any more, the last run\'s word counts: its rules or its refusal, and only while the plugin '
+        . 'is on, as no run follows otherwise',
+        $left($nobody, $state, true, null) && $left($nobody, $refusing, true, null) && !$left($nobody, $state, false, null)
+        && !$left($nobody, $refusing, false, null) && !$left($nobody, $stateOf('in_service', []), true, null)
+        && !$left($nobody, wf6_state_new('b1'), true, null) && !$left(['error' => 'no such field'] + $nobody, $state, true, null));
+    wf_check($t, 'status: rules of a selected gateway that cannot be resolved are not taken for those of a deselected one',
+        !$left(['unresolved' => ['u-9']] + $nobody, $state, true, null) && !$left(['unresolved' => ['u-9']] + $other, $state, true, '0x1'));
     $state = $stateOf('out', [$label('log')]);
     $s = wf6_status($snap(WF6_OFF), $state, true, false, '0x2', true, $listing(0));
     $on = $rules($s['rows'][0]);
@@ -403,16 +433,25 @@ function wf_t_6status(array &$t): void
     $path = "{$dir}/ipv6.json";
     try {
         $b = WfT6Box::refused();
-        $read = fn (array $ipv6, string $boot = 'b1'): array => wf6_status_read($ipv6, true, false, $path, $boot, fn (array $args): array => $b->pfctl($args));
+        $drift = [];
+        $read = function (array $ipv6, string $boot = 'b1') use (&$b, &$drift, $path): array {
+            $r = wf6_status_read($ipv6, true, false, $path, $boot, fn (array $args): array => $b->pfctl($args));
+            $drift = $r['drift'];
+            return $r['ipv6'];
+        };
         $none = ['gateways' => []] + $snap(WF6_LOG);
         $b->calls = [];
         $s = $read($none);
         wf_check($t, 'status read: with no gateway selected pf is not asked, and there is nothing to show', $b->calls === []
-            && $s === ['mode' => 'log', 'pf_on' => null, 'error' => null, 'duplicates' => [], 'unresolved' => [], 'rows' => []]
+            && $s === ['mode' => 'log', 'pf_on' => null, 'error' => null, 'duplicates' => [], 'unresolved' => [], 'deselected' => false,
+                       'rows' => []]
             && !file_exists($path));
         wf_check($t, 'status read: with settings that cannot be read pf is not asked either',
             $read(['error' => 'no such field'] + $snap(WF6_BLOCK))['rows'] === [] && $b->calls === []);
         wf_state_save($path, $b->state);
+        $s = $read($none);
+        wf_check($t, 'status read: after the only gateway was deselected while it was refused, that is said from the file, without pf',
+            $s['deselected'] && $s['rows'] === [] && $b->calls === [] && !$read($none, 'b2')['deselected']);
         $was = [(string)file_get_contents($path), fileinode($path), scandir($dir)];
         $s = $read($snap(WF6_BLOCK));
         clearstatcache();
@@ -434,10 +473,16 @@ function wf_t_6status(array &$t): void
             $s = $read($snap(WF6_BLOCK));
             wf_check($t, "status read: a table listing that {$what} tells nothing of the refusal", $s['rows'][0]['state'] === 'lossy_pending'
                 && $s['rows'][0]['refused'] === null && $rules($s['rows'][0]) === ['block unknown', 'reset ready']);
+            wf_check($t, "status read: a table listing that {$what} is a change of core only when its form is not known",
+                $drift === ($answer === $failed ? [] : [WF6_DRIFT_TABLES]));
         }
-        $s = wf6_status_read($snap(WF6_BLOCK), true, false, $path, 'b1', fn (array $args): array => throw new RuntimeException("no \xff pfctl\n"));
-        wf_check($t, 'status read: an error costs only the IPv6 part, and its text can go into the document', $s === ['mode' => 'off',
-            'pf_on' => null, 'error' => 'no ? pfctl?', 'duplicates' => [], 'unresolved' => [], 'rows' => []] && json_encode($s) !== false);
+        $b->answers = [];
+        $read($snap(WF6_BLOCK));
+        $whole = $drift === [];
+        $r = wf6_status_read($snap(WF6_BLOCK), true, false, $path, 'b1', fn (array $args): array => throw new RuntimeException("no \xff pfctl\n"));
+        wf_check($t, 'status read: an error costs only the IPv6 part, and its text can go into the document', $whole
+            && $r === ['ipv6' => ['mode' => 'off', 'pf_on' => null, 'error' => 'no ? pfctl?', 'duplicates' => [], 'unresolved' => [],
+                                  'deselected' => false, 'rows' => []], 'drift' => []] && json_encode($r) !== false);
     } finally {
         @unlink($path);
         rmdir($dir);
