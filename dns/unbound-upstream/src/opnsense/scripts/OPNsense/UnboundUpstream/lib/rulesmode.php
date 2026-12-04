@@ -104,7 +104,7 @@ function uu_rules_mode_recorded(?string $recorded, string $mode, bool $grace, bo
 
 /**
  * The log line of a mode change; null when the mode did not change, or when none was recorded (after a boot or an
- * upgrade nothing is known to have changed).
+ * upgrade nothing is known to have changed). After off there are no old rules to name.
  *
  * @param ?string $recorded the state's rules_mode before
  * @param string $next the mode now
@@ -116,8 +116,9 @@ function uu_rules_mode_line(?string $recorded, string $next, bool $loaded): ?str
         return null;
     }
     return 'firewall rules: ' . match ($next) {
-        UU_RULES_LOG => $loaded ? 'log only now, they block nothing'
-            : 'set to log only, the old rules are in pf until the filter reloads',
+        UU_RULES_LOG => $loaded ? 'log only now, they block nothing' : ($recorded === UU_RULES_OFF
+            ? 'set to log only, not in pf yet'
+            : 'set to log only, the old rules are in pf until the filter reloads'),
         UU_RULES_OFF => $loaded ? 'none written any more, they are left to you'
             : 'set to none, the old rules are in pf until the filter reloads',
         UU_RULES_BLOCK => $loaded ? 'blocking now' : 'set to block, not in pf yet',
@@ -126,8 +127,8 @@ function uu_rules_mode_line(?string $recorded, string $next, bool $loaded): ?str
 
 /**
  * What an evaluation records as the rules' mode, and the line it logs. A stop records the settings' mode, without the
- * grace and without a line: a run that was asked to stop never lists the ruleset, so it cannot say what pf holds, and
- * the grace is only for staying in the tunnel.
+ * grace and without a line. It leaves the tunnel, so it needs no grace. A requested stop never lists the ruleset, so it
+ * cannot say what pf holds.
  *
  * @param ?string $recorded the state's rules_mode
  * @param string $mode the settings' mode

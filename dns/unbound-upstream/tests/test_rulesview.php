@@ -469,6 +469,13 @@ uu_register_suite('rulesview', function (): int {
             }));
     }
 
+    uu_check($t, 'blocks left: a leftover of any kind that blocks; not a block that is asked for, nor a leftover pass '
+        . 'or log-only rule',
+        uu_try_case(fn (): bool => uu_rules_blocks_left($r('log log', 'count leftover'))
+            && uu_rules_blocks_left($r('backstop leftover')) && uu_rules_blocks_left($r('footprint_block leftover'))
+            && !uu_rules_blocks_left([]) && !uu_rules_blocks_left($r('count blocking', 'backstop wrong',
+                'footprint_block pending', 'pass leftover', 'log leftover', 'footprint_log leftover'))));
+
     $probe = ['combinations' => 0, 'summaries' => [], 'faults' => 0, 'shown' => []];
     $ran = uu_try_case(function () use (&$probe): bool {
         $probe = uu_rulesview_probe();

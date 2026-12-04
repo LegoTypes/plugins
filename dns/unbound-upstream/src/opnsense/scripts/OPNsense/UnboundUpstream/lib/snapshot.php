@@ -390,7 +390,7 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  * The rules as the snapshot keeps them: what the hook would register for these settings and this state (confs), pf's
  * verdict on it, a row per rule and the summary (rulesview.php), and beside them the counting table and what the
  * contract is told. The contract's grace is uu_rules_grace()'s, from the mode the state records; live is a plugin that
- * is on and not in dry run.
+ * is on and not in dry run; blocks_left is uu_rules_blocks_left()'s.
  *
  * When the ruleset changed, or pfctl cut the listing short, at every try, an evaluation keeps the record made for these
  * inputs (uu_rules_check()). The rows and the summary then come from that record's lines, so they speak for the ruleset
@@ -427,7 +427,7 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string, interface: string,
  *         to: string, family: string, state: string}>, summary: string},
  *     contract: array{state: string, problems: list<string>, leftovers: list<string>, mode: string, grace: bool,
- *         live: bool},
+ *         live: bool, blocks_left: bool},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_rules_snapshot(array $settings, bool $groupFound, array $members, array $records, array $st, ?array $record,
@@ -458,7 +458,7 @@ function uu_rules_snapshot(array $settings, bool $groupFound, array $members, ar
         'rules' => $rules + ['rows' => $rows, 'summary' => $summary],
         'contract' => ['state' => $rules['state'], 'problems' => $rules['problems'], 'leftovers' => $rules['leftovers'],
             'mode' => $mode, 'grace' => uu_rules_grace($st['rules_mode'], $mode, $settings['saved_at'], $wall),
-            'live' => $settings['enabled'] && !$settings['dry_run']],
+            'live' => $settings['enabled'] && !$settings['dry_run'], 'blocks_left' => uu_rules_blocks_left($rows)],
         'block_table' => $pf['block_table'],
     ];
 }
@@ -538,7 +538,7 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -578,7 +578,7 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -1040,7 +1040,7 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -1079,7 +1079,7 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -1173,7 +1173,7 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
     if (is_array($snapshot['contract_input']['rules'] ?? null)) {
         $snapshot['contract_input']['rules'] += ['leftovers' => [], 'mode' => UU_RULES_BLOCK, 'grace' => false,
             'live' => ($snapshot['settings']['enabled'] ?? false) === true
-                && ($snapshot['settings']['dry_run'] ?? true) === false];
+                && ($snapshot['settings']['dry_run'] ?? true) === false, 'blocks_left' => false];
     }
     return $snapshot;
 }
@@ -1229,7 +1229,7 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
  *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *             grace: bool, live: bool},
+ *             grace: bool, live: bool, blocks_left: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},

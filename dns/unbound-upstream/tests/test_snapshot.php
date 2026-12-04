@@ -396,7 +396,7 @@ uu_register_suite('snapshot', function (): int {
                 && array_keys($r['rules']) === ['state', 'problems', 'leftovers', 'lines', 'verified_at', 'record',
                     'pf_enabled', 'confs', 'rows', 'summary']
                 && $r['contract'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
-                    'mode' => UU_RULES_BLOCK, 'grace' => false, 'live' => true]
+                    'mode' => UU_RULES_BLOCK, 'grace' => false, 'live' => true, 'blocks_left' => false]
                 && $r['block_table']['addresses'] === ['10.2.0.1'];
         }));
     uu_check($t, 'rules: a status call never lists, in any mode, with a record, without one, or with one that has '
@@ -424,7 +424,7 @@ uu_register_suite('snapshot', function (): int {
             $left = ['still in pf: a block to <' . UU_BLOCK_TABLE . '>', 'still in pf: a block to 10.2.0.1'];
             return $first['lists'] === 1 && $next['lists'] === 0 && $first['rules']['leftovers'] === $left
                 && $next['contract'] === ['state' => 'missing', 'problems' => [], 'leftovers' => $left,
-                    'mode' => UU_RULES_LOG, 'grace' => false, 'live' => true]
+                    'mode' => UU_RULES_LOG, 'grace' => false, 'live' => true, 'blocks_left' => true]
                 && $first['rules']['summary'] === 'leftover' && $next['rules']['summary'] === 'leftover';
         }));
     uu_check($t, 'rules: the mode was saved and the filter has not reloaded: an evaluation lists once on the unchanged '
@@ -448,7 +448,8 @@ uu_register_suite('snapshot', function (): int {
                        'leftovers' => [], 'lines' => [$old]];
             $r = $rulesOf($log, ['listing' => uu_pfobserve_vsr_log() . $old . "\n", 'record' => $record]);
             return $r['rules']['leftovers'] === ['still in pf: a log-only rule to 192.0.2.1']
-                && $r['rules']['summary'] === 'stale' && in_array($old, $r['rules']['record']['lines'], true);
+                && $r['rules']['summary'] === 'stale' && in_array($old, $r['rules']['record']['lines'], true)
+                && $r['contract']['blocks_left'] === false;
         }));
     uu_check($t, 'rules: the plugin was turned off and the filter has not reloaded: a status says that its blocks are '
         . 'still there; without a verdict it says only that the plugin is off',
@@ -748,12 +749,13 @@ uu_register_suite('snapshot', function (): int {
             $dry = $of($check, ['state' => 'loaded', 'problems' => []], true);
             $rules = ['leftovers' => ['x'], 'lines' => ['y'], 'pf_enabled' => true, 'confs' => [['label' => 'z']],
                       'rows' => [], 'summary' => 'log'] + $check;
-            $input = ['leftovers' => ['x'], 'mode' => 'log', 'grace' => true, 'live' => false] + $check;
+            $input = ['leftovers' => ['x'], 'mode' => 'log', 'grace' => true, 'live' => false, 'blocks_left' => true]
+                + $check;
             $now = $of($rules, $input, false);
             return $old['rules'] === $check + ['leftovers' => [], 'lines' => null, 'pf_enabled' => null, 'confs' => [],
                     'rows' => [], 'summary' => 'unknown']
                 && $old['contract_input']['rules'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
-                    'mode' => 'block', 'grace' => false, 'live' => true]
+                    'mode' => 'block', 'grace' => false, 'live' => true, 'blocks_left' => false]
                 && $dry['contract_input']['rules']['live'] === false
                 && $now['rules'] === $rules && $now['contract_input']['rules'] === $input;
         }));

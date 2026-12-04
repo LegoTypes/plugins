@@ -47,7 +47,7 @@ require_once __DIR__ . '/scratch.php';
  *     unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *     resolver_notes: list<string>, no_next_hop: list<string>,
  *     rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
- *         grace: bool, live: bool},
+ *         grace: bool, live: bool, blocks_left: bool},
  *     zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *     fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *     core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -68,7 +68,7 @@ function uu_test_contract_input(): array
         'resolver_notes' => [],
         'no_next_hop' => [],
         'rules' => ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'mode' => 'block', 'grace' => false,
-                    'live' => true],
+                    'live' => true, 'blocks_left' => false],
         'zone' => ['shape' => 'one', 'addrs' => ['192.0.2.53@853#dns.example'], 'tls' => true, 'problems' => []],
         'fib_sync_ms' => 100,
         'cacheflush' => false,
@@ -165,7 +165,8 @@ uu_register_suite('contract', function (): int {
 
     /* the rules' mode decides what missing rules mean; live is off unless a case is about its notes */
     $rulesOf = fn (array $over): array => uu_contract(['rules' => $over + ['state' => 'missing', 'problems' => [],
-        'leftovers' => [], 'mode' => 'block', 'grace' => false, 'live' => false]] + uu_test_contract_input());
+        'leftovers' => [], 'mode' => 'block', 'grace' => false, 'live' => false, 'blocks_left' => false]]
+        + uu_test_contract_input());
     $problems = ['no pass rule for wg-b (opt2)', 'backstop block missing'];
     $waiting = ' (settings just saved, waiting for the filter reload)';
     uu_check($t, 'rules, block in the grace: each problem is a note that says what it waits for, and nothing refuses',
@@ -231,6 +232,22 @@ uu_register_suite('contract', function (): int {
                 $live = $rulesOf(['state' => 'loaded', 'mode' => $mode, 'live' => true]);
                 $not = $rulesOf(['state' => 'loaded', 'mode' => $mode]);
                 if (!$live['ok'] || $live['notes'] !== $notes || !$not['ok'] || $not['notes'] !== []) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'rules, log and off on a live plugin with a block of before in pf: its note alone, as the rules still '
+        . 'stop something; beside any other rule of before the live note stays',
+        uu_try_case(function () use ($rulesOf): bool {
+            foreach (['log' => "the plugin's firewall rules only log: they stop nothing that leaves another way",
+                      'off' => 'the plugin writes no firewall rules: they are left to you'] as $mode => $note) {
+                $of = fn (string $left, bool $blocks): array => $rulesOf(['leftovers' => [$left], 'mode' => $mode,
+                    'live' => true, 'blocks_left' => $blocks]);
+                $block = $of('still in pf: a block to 10.2.0.1', true);
+                $pass = $of('still in pf: a pass to 10.2.0.1', false);
+                if (!$block['ok'] || $block['notes'] !== ['firewall rules: still in pf: a block to 10.2.0.1']
+                    || !$pass['ok'] || $pass['notes'] !== ['firewall rules: still in pf: a pass to 10.2.0.1', $note]) {
                     return false;
                 }
             }
