@@ -17,10 +17,8 @@ You need Docker, git and a checkout of this repository. Run everything in the to
 Get the source of OPNsense, whose classes some suites use:
 
 ```sh
-git clone --depth 1 --branch 26.7.8 https://github.com/opnsense/core ../opnsense-core-26.7.8
+git clone --depth 1 --branch 26.7.10 https://github.com/opnsense/core ../opnsense-core-26.7.10
 ```
-
-The suites also run on the later releases of 26.7, up to 26.7.10.
 
 Build an image with PHP, Python and GNU `timeout`, which the plugin calls:
 
@@ -34,13 +32,13 @@ EOF
 Then run the suites in a container that has core's files and the plugin's where an OPNsense has them:
 
 ```sh
-docker run --rm -i --network none -v "$PWD/../opnsense-core-26.7.8/src:/core:ro" \
+docker run --rm -i --network none -v "$PWD/../opnsense-core-26.7.10/src:/core:ro" \
   -v "$PWD/dns/unbound-upstream:/p:ro" unbound-upstream-test sh <<'EOF'
 cp -R /core/opnsense /usr/local/opnsense
 cp -R /core/etc/. /usr/local/etc/
 cp -R /p/src/. /usr/local/
 mkdir -p /plugin /conf /var/lib/php/tmp
-cp -R /p/src /p/tests /p/+* /plugin/
+cp -R /p/. /plugin/
 echo '<?xml version="1.0"?><opnsense><interfaces/><OPNsense/></opnsense>' > /conf/config.xml
 echo '<?php function gettext(string $s): string { return $s; }' > /gettext.php
 cat > /usr/local/etc/php/conf.d/test.ini <<'INI'
@@ -90,16 +88,25 @@ On a Mac, Docker can read only the directories that it shares, so keep both chec
 | Tunnel mode is refused, with the reason, when the setup cannot work. | `test_contract.php`, `test_address.php`, `test_model.php` | Save refuses each setting the guide names. |
 | A fail-closed client gets `REFUSED` for internet names from the first query after a start, and local names still resolve. | `test_views.php`, `test_apply.php` | A client in the set and one outside it: through a fault, Unbound's restarts, a reboot and an upgrade, with core's Access Lists, and with the fallback off. |
 | A group is IPv4 or IPv6, and each member can have its own resolver. | `test_address.php`, `test_planner.php`, `test_render.php` | An IPv6 group with a resolver per member: a failover, a fallback and a recovery. |
+| The firewall rules do what the two boxes say: block, only log, or none. No setting of the boxes stops the tunnel, and a change of them makes no DNS switch. | `test_rulesmode.php`, `test_render.php`, `test_contract.php` | In tunnel mode: from block to log only, to none, and back to block. One evaluation runs between the Save and the filter reload. |
+| Rules that only log block nothing, and log what the blocks would stop. | `test_render.php`, `test_render_vm.php` | A DNS query through the tunnel is not logged. A ping to the resolver is answered, and is one line in the log under the rule's ID. |
+| The page says what pf holds, never only what is saved. It says that the rules block only when every block is in pf and packet filtering is on. | `test_rulesview.php`, `test_pfobserve.php`, `test_log.php` | The status is compared with pf's own list of rules after every change. |
+| A new install starts with rules that only log. An install that is set up keeps its rules at an upgrade. | `test_model.php`, `test_rulesmode.php` | Settings without the two boxes: the rules are the same text before and after the migration. Then the [upgrade rehearsal](#the-upgrade-rehearsal). |
+| The rule that the guide gives for writing it by hand protects as the plugin's rules do. | None. | With Create off and the route to the resolver deleted: a query and a ping to the resolver are blocked and logged on the WAN. DNS goes through each tunnel of the interface group. A tunnel that is missing from the group opens nothing. |
 | The ruleset is listed only when it changed. | `test_pfobserve.php`, `test_snapshot.php` | The listings are counted across evaluations and filter reloads. |
 | One evaluation runs at a time, and a trigger that comes meanwhile is not lost. | `test_lock.php` | A removal behind an evaluation in flight. |
 | A stop that cannot restore Unbound is tried again every minute until it can. | `test_planner.php`, `test_apply.php` | On the real cron: a root zone that cannot be restored, then repaired. |
 | Each switch is sent once to the notify URL, and a receiver that does not answer never delays a switch. | `test_notify.php` | A receiver that answers, one that refuses, and one that stays silent. |
-| Dry run changes nothing in Unbound or in the routing table. Turned on in tunnel mode, it goes back to Unbound's own forwarders first. | `test_apply.php`, `test_views.php` | Not driven. The suites prove it on recorded calls. |
+| Dry run changes nothing in Unbound or in the routing table. Turned on in tunnel mode, it goes back to Unbound's own forwarders first. | `test_apply.php`, `test_views.php` | With rules that only log, then with rules that block: the log says what would be done, the rules are in pf, and Unbound's forwarders and the routes stay as they were. Then dry run is turned off, and the tunnel is used. Turning it on in tunnel mode is proven by the suites alone. |
 | Only root writes the state. configd serves the actions to `wheel` and `wwwonly` alone, and a read-only user of the GUI changes nothing. | `test_state.php`, `test_wiring.php` | The account `nobody` and a read-only API user are refused. A key with the status privilege reads the status and nothing else. |
 | An upgrade leaves tunnel mode, and the new version enters it again. A removal leaves Unbound on its own forwarders, and no route, rule or job. | `test_contract.php`, `test_apply.php` | The [upgrade rehearsal](#the-upgrade-rehearsal). |
 
 `test_log.php` proves the log and the status document, `test_headers.php` the licence text of every file, and
 `test_harness.php` the test harness itself.
+
+`test_rulesview.php` ends with a probe. It runs the page's summary, its rows and the verdict over every combination of the
+settings and of what pf can hold, and compares them with what was put into the list. It prints the number of combinations
+and of faults.
 
 ## What needs an OPNsense
 
@@ -162,7 +169,8 @@ way.
 1. Install the previous release and bring it into tunnel mode. Capture on the WAN, then upgrade. The old version goes back
    to Unbound's own forwarders while its files are still there. The new version loads its rules and its minute job, and
    the first evaluation enters tunnel mode again. No query for the resolver was on the WAN. The status has the values it
-   had before. configd serves the new actions at once.
+   had before. configd serves the new actions at once. The plugin's rules in pf are the same text before the upgrade,
+   right after it and after one more filter reload, and the boxes Create and Enabled are on.
 2. Do the same with a fail-closed network, once from tunnel mode and once from the fallback. From the moment the old
    version falls back, a client in it gets `REFUSED` until tunnel mode is back. It never gets an answer from outside the
    tunnels.
@@ -173,6 +181,8 @@ way.
 5. Run `pkg delete` when Unbound cannot be restored at run time. Unbound is restarted onto its configured forwarders.
 6. Run `pkg delete` when Unbound's control channel does not answer at all. The route to the resolver becomes a reject
    route, so nothing leaves by the WAN, and the log names what to do.
+7. Remove the package and its settings, then install it as a new one. Create is on, Enabled is off, and the plugin has no
+   rule in pf. Set it up without touching the two boxes: the tunnel is used, and the rules only log.
 
 ## What counts as a pass
 
