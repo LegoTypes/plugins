@@ -413,7 +413,8 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  * The rules as the snapshot keeps them: what the hook would register for these settings and this state (confs), pf's
  * verdict on it, a row per rule and the summary (rulesview.php), and beside them the counting table and what the
  * contract is told. The contract's grace is uu_rules_grace()'s, from the mode the state records; live is a plugin that
- * is on and not in dry run; blocks_left is uu_rules_blocks_left()'s.
+ * is on and not in dry run; blocks_left is uu_rules_blocks_left()'s, and false while pf is off, as an old block then
+ * stops nothing.
  *
  * When the ruleset changed, or pfctl cut the listing short, at every try, an evaluation keeps the record made for these
  * inputs (uu_rules_check()). The rows and the summary then come from that record's lines, so they speak for the ruleset
@@ -485,7 +486,8 @@ function uu_rules_snapshot(array $settings, bool $groupFound, array $members, ar
             'monitors' => $mode === UU_RULES_LOG ? uu_rules_monitors($setting, $records) : []],
         'contract' => ['state' => $rules['state'], 'problems' => $rules['problems'], 'leftovers' => $rules['leftovers'],
             'mode' => $mode, 'grace' => uu_rules_grace($st['rules_mode'], $mode, $settings['saved_at'], $wall),
-            'live' => $settings['enabled'] && !$settings['dry_run'], 'blocks_left' => uu_rules_blocks_left($rows)],
+            'live' => $settings['enabled'] && !$settings['dry_run'],
+            'blocks_left' => $rules['pf_enabled'] !== false && uu_rules_blocks_left($rows)],
         'block_table' => $pf['block_table'],
     ];
 }
@@ -934,8 +936,8 @@ function uu_view_core_interfaces(): array
 }
 
 /**
- * Each interface's name by its key: the description as it was typed, or the key in upper case without one, as core
- * shows it (opt14 => WG_A). It can hold any character, so whoever shows it escapes it.
+ * Each interface's name by its key: the description as it was typed, or the key in upper case without one
+ * (opt14 => WG_A). It can hold any character, so whoever shows it escapes it.
  *
  * @param ?\SimpleXMLElement $config for the tests; the configuration when null
  * @return array<string, string>

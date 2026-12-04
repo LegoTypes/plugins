@@ -100,7 +100,7 @@ function uu_contract_scoped(array $c, bool $anyResolver): array
  *   monitors and statics are keyed by address (the gateways whose monitor it is, the static routes it lies in),
  *   rules is what uu_rules_snapshot() tells the contract: the verdict's state, problems and leftovers, the rules' mode,
  *   whether a change to block is in its grace, whether the plugin is on and not in dry run (live), and whether a block
- *   of the plugin's is in pf that the settings do not ask for (blocks_left),
+ *   of the plugin's is in pf that the settings do not ask for while pf is on (blocks_left),
  *   foreign lists the addresses whose route the plugin did not make, member_resolvers is each member's effective
  *   resolver ('' for none), resolver_notes uu_member_resolvers()'s notes, no_next_hop the members whose gateway
  *   record has no address to route through, unbound_conf uu_unbound_conf_facts() of the generated unbound.conf (null:
@@ -179,7 +179,7 @@ function uu_contract(array $c): array
     foreach ($rules['leftovers'] as $leftover) {
         $notes[] = 'firewall rules: ' . $leftover;
     }
-    /* not while an old block is in pf: it still stops something, and its own note says so */
+    /* not while an old block is in pf and pf is on: it still stops something, and its own note says so */
     $bare = $rules['live'] && !$rules['blocks_left'];
     if ($bare && $rules['mode'] === UU_RULES_LOG) {
         $notes[] = "the plugin's firewall rules only log: they stop nothing that leaves another way";
