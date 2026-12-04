@@ -21,7 +21,7 @@
         <id>unboundupstream.resolver</id>
         <label>Default resolver</label>
         <type>text</type>
-        <help>The resolver's address inside the tunnels, used by every member without its own below. IPv4 or IPv6.</help>
+        <help>The resolver's address inside the tunnels, used by every member without its own below. IPv4 or IPv6. It must validate DNSSEC. No gateway may use it as its monitor address.</help>
     </field>
     <field>
         <id>unboundupstream.failback_delay</id>
