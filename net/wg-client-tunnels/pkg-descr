@@ -100,7 +100,7 @@ Plugin Changelog
   entries in the live log. Create and Adopt have the same boxes
 * Settings has Enabled: WAN pins and Enabled: only NATed traffic under the
   two options: off, the rules are log only for every tunnel. The list shows
-  pins-log-only or nat-only-log-only on a tunnel while its rule only logs
+  pins-log-only or nat-only-log-only on a tunnel whose rule is log only
 * Adopt opens a dialog that says what the plugin will do, what it found and
   where to fix it. It warns when the rule for only NATed traffic would
   block a tunnel that has no outbound NAT, and when WAN pins would block a
@@ -114,7 +114,13 @@ Plugin Changelog
   from one that had it. No rule has changed. Its text says what to do, and
   names interfaces by their description
 * Nothing else changes on an upgrade: every new box starts on, and the
-  plugin's rules in pf are the ones 3.15 wrote, with the same IDs
+  plugin's rules in pf are the ones 3.15 wrote, with the same IDs. Only the
+  description of the WAN pins on Firewall: Rules is new, and says what the
+  rule does: it blocks a tunnel's handshakes on every other interface. A
+  tunnel that already runs over another WAN stays there until it is
+  restarted, as before
+* Going back to 3.15 makes every rule of the plugin block again and forgets
+  the Create and Enabled choices
 * tunnel.php has stop-managing and rules, and adopt takes a word for each
   of the two rules. A change ends with SAVED instead of APPLIED while a
   step after the save failed or the firewall has not loaded its rules

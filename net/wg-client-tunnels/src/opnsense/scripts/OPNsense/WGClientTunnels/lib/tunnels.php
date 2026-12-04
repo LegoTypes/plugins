@@ -1762,7 +1762,7 @@ function wgct_pin_rules(array $pinSet) {
             'interface' => $w['wan_if'], 'interfacenot' => true, 'ipprotocol' => $w['family'],
             'protocol' => 'udp', 'to' => implode(',', $w['endpoints']),
             'label' => md5('wgct-pin-wan-' . $w['wan_if'] . '-' . $w['family']),
-            'descr' => 'WireGuard Upstream Tunnels: tunnels bound to this WAN never leave by another interface',
+            'descr' => 'WireGuard Upstream Tunnels: blocks handshakes of the tunnels bound to this WAN on every other interface',
         ];
     }
     foreach ($pinSet['inner'] as $opt) {
@@ -2751,12 +2751,16 @@ function wgct_tunnels_selftest() {
 {"type":"block","direction":"out","quick":true,"log":true,"interface":"opt11","ipprotocol":"inet46","from":"opt11ip","from_not":true,"label":"f2f2af838962df92839f18253c81e648","descr":"WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it"}
 {"type":"block","direction":"out","quick":true,"log":true,"interface":"opt12","ipprotocol":"inet46","from":"opt12ip","from_not":true,"label":"932ac7f96c46d5b3f96acf39326282a6","descr":"WireGuard Upstream Tunnels: only traffic NATed to this tunnel's own address may enter it"}
 JSON;
-    wgct_check($p, 'log only: with every rule set to block, the rules, their labels and their order are 3.15\'s, and log is []',
-        $safely(function () use ($twoWans, $blocks, $rules315): bool {
+    /* only the description of the WAN pin is another one now, which is no part of the rule in pf */
+    $descr315 = '"descr":"WireGuard Upstream Tunnels: tunnels bound to this WAN never leave by another interface"';
+    $rulesNow = str_replace($descr315, '"descr":"WireGuard Upstream Tunnels: blocks handshakes of the tunnels bound to this WAN on every other interface"',
+        $rules315, $described);
+    wgct_check($p, 'log only: with every rule set to block, the rules, their labels and their order are 3.15\'s but for the WAN pins\' description, and log is []',
+        $described === 2 && $safely(function () use ($twoWans, $blocks, $rulesNow): bool {
             $d = wgct_derive($twoWans(), ['i-a', 'i-b']);
             $set = wgct_pin_set($d, ['i-a' => $blocks, 'i-b' => $blocks]);
             return $set['log'] === [] && array_keys($set) === ['wan', 'inner', 'log']
-                && implode("\n", array_map('json_encode', wgct_rules($set, wgct_mss_set($d, true)))) === $rules315;
+                && implode("\n", array_map('json_encode', wgct_rules($set, wgct_mss_set($d, true)))) === $rulesNow;
         }));
     wgct_check($p, 'log only: a tunnel the modes do not name blocks, as one set to block does',
         $safely(function () use ($twoWans, $blocks): bool {

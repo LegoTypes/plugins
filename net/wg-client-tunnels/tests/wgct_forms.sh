@@ -495,7 +495,7 @@ types[row.type].state.empty().append(ruleState(row));
 EOF
 report "page: the rows of the Firewall rules and Adopt dialogs stay where they are, and the dialogs open" "$bad"
 
-# a save whose outcome is not known leaves no table that says what is stored or loaded
+# a save whose outcome is not known leaves no table that says what is stored or loaded; the rows are read again
 bad=""
 same "it is open whether a save went through by" "$(block 'function saveUnknown(r, status) {')" << 'EOF'
 function saveUnknown(r, status) {
@@ -505,7 +505,24 @@ EOF
 same "the table is drawn anew by" "$(block "if (saved || errors.length === 0 || saveUnknown(r, status)) {")" << 'EOF'
 if (saved || errors.length === 0 || saveUnknown(r, status)) {
 render(rows);
+if (errors.length > 0 && rows.length === 0) {
+readAgain();
 }
+}
+EOF
+same "the rows are read again by" "$(block 'var readAgain = function () {')" << 'EOF'
+var readAgain = function () {
+buttonBusy(saveButton, true);
+ajaxGet(rulesUrl, {}, function (now, nowStatus) {
+if (!dialog.isOpened()) {
+return;
+}
+buttonBusy(saveButton, false);
+if (errorList(now, nowStatus).length === 0) {
+render(now.rules || []);
+}
+});
+};
 EOF
 report "page: no table of rules is left when it is not known whether a save went through" "$bad"
 

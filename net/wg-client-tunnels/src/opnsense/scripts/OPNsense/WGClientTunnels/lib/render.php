@@ -1856,6 +1856,21 @@ function wgct_render_selftest(): int {
     $total++;
     printf("[%s] labels hash: one more endpoint under the same label changes it\n", $ok ? 'PASS' : 'FAIL');
 
+    /* a release that words a description differently must not ask for a reload: nothing the plan goes by holds one */
+    $rulesA = wgct_rules($pinsA, $mss);
+    $reworded = array_map(fn (array $r): array => array_replace($r, ['descr' => 'another text']), $rulesA);
+    $inPf = wgct_selftest_pf_lines($rulesA);
+    $wantedA = ['enabled' => true, 'pins' => $pinsA, 'mss' => $mss];
+    $renderedA = ['at' => 100, 'failed' => false, 'error' => ''] + $wantedA;
+    $ok = $reworded !== $rulesA && wgct_labels_hash($reworded) === wgct_labels_hash($rulesA)
+        && wgct_missing_labels($inPf, $reworded) === 0 && wgct_selftest_pf_lines($reworded) === $inPf
+        && !str_contains((string)json_encode($wantedA), 'WireGuard Upstream Tunnels')
+        && wgct_freshness_plan($wantedA, $renderedA, null, null, 1000, wgct_missing_labels($inPf, $reworded), true)
+            === ['reload' => false, 'reason' => 'current', 'state' => null];
+    $fail += $ok ? 0 : 1;
+    $total++;
+    printf("[%s] freshness: a rule's description is no part of what asks for a reload\n", $ok ? 'PASS' : 'FAIL');
+
     $v6 = fn (string $endpoint): array => wgct_pin_rules(['wan' => [['wan_if' => 'opt1', 'family' => 'inet6', 'endpoints' => [$endpoint]]],
         'inner' => [], 'log' => []]);
     $ok = wgct_labels_hash($v6('2001:DB8:0:0::10')) === wgct_labels_hash($v6('2001:db8::10'));
