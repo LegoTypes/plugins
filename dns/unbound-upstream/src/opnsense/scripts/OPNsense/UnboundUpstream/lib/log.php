@@ -169,14 +169,19 @@ function uu_status_active(array $s, array $plan): string
 /**
  * The status page's document. The mode, member and timers are the plan's view of now (recovered
  * from the live root and route when the state file was lost); next is what the next evaluation would do and why.
- * With one address, the document without routes, addresses, fail_closed and each member's resolver is 1.3_2's status
- * key for key and value for value, so a poller such as Home Assistant reads it as it reads that one. route is the
- * active resolver's route; routes has each address of the state's map, and the active resolver when the map does not
- * hold it, with its route and whether the footprint block is rendered for it, and footprint is the first such address
- * in sorted order. A route's flags are the ones the snapshot's own read printed (route_flags), shown only for a present
- * route: the status runs no command of its own. The setting's addresses decide what is a footprint
+ * With one address, the document without routes, addresses, fail_closed, what rules has besides state, problems and
+ * verified_at, and each member's resolver is 1.3_2's status key for key and value for value, so a poller such as Home
+ * Assistant reads it as it reads that one. route is the active resolver's route; routes has each address of the state's
+ * map, and the active resolver when the map does not hold it, with its route and whether a footprint block is rendered
+ * for it, and footprint is the first such address in sorted order. In log and off no block is rendered, so each is
+ * false and footprint is null. A route's flags are the ones the snapshot's own read printed (route_flags), shown only
+ * for a present route: the status runs no command of its own. The setting's addresses decide what is a footprint
  * (uu_setting_addresses(), as the render reads them). The contract is uu_contract()'s verdict: whether tunnel mode may
  * run, its failures and its notes, which name each member it excludes.
+ *
+ * mode is tunnel or fallback; the firewall rules' mode is rules.mode (uu_status_rules()). rules_loaded is whether pf
+ * holds what that mode asks for, so it does not mean that the rules block. In off it is true when none of the plugin's
+ * is left.
  *
  * @param array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
@@ -227,6 +232,7 @@ function uu_status_active(array $s, array $plan): string
  *     reasons: list<string>, drain: list<string>} $plan uu_plan() of the snapshot and the saved state
  * @param array{armed: bool, fill: bool, blocked: ?int} $blockTable uu_block_table_view() of the snapshot's
  *     block_table and the setting's addresses
+ * @param array<string, string> $names uu_interface_names()
  * @return array{enabled: bool, dry_run: bool, resolver: string, mode: string, member: ?string, tier: ?int,
  *     unbound: array{enabled: bool, running: bool, control_ok: bool}, live_root: ?list<string>,
  *     configured_root: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
@@ -234,7 +240,10 @@ function uu_status_active(array $s, array $plan): string
  *     route: array{present: bool, gateway: string, interface: string, reject: bool, ours: bool, flags: list<string>},
  *     routes: array<string, array{present: bool, gateway: string, interface: string, reject: bool, ours: bool,
  *         flags: list<string>, footprint: bool}>,
- *     rules_loaded: bool, rules: array{state: string, problems: list<string>, verified_at: ?int},
+ *     rules_loaded: bool, rules: array{state: string, problems: list<string>, verified_at: ?int, mode: string,
+ *         summary: string, leftovers: list<string>, rows: list<array{kind: string, label: string, interface: string,
+ *         interface_name: string, to: string, family: string, state: string}>,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     footprint: ?string, addresses: list<string>, counter_armed: bool, blocked: ?int,
  *     checks: array{direct: ?array{ok: bool, at: int, member: string}, unbound: ?array{ok: bool, at: int,
  *         member: string}},
@@ -247,7 +256,7 @@ function uu_status_active(array $s, array $plan): string
  *     fail_closed: array{scope: string, interfaces: list<string>, networks: list<string>, nets: list<string>,
  *         refuse: string, problem: ?string, notes: list<string>, label: string}}
  */
-function uu_status_doc(array $s, array $plan, array $blockTable): array
+function uu_status_doc(array $s, array $plan, array $blockTable, array $names): array
 {
     $st = $plan['state'];
     $tierOf = [];
@@ -281,10 +290,11 @@ function uu_status_doc(array $s, array $plan, array $blockTable): array
             'probe_failures' => $timer['probe_failures'],
         ];
     }
-    /* the addresses the footprint block is rendered for, as the render reads them: those the setting's rules do not
-     * already cover */
-    $footprints = array_column(uu_footprints_from_state($st, [], uu_setting_addresses($s),
-        $s['settings']['rules_mode'])['footprints'], 'resolver');
+    /* the addresses a footprint block is rendered for, as the render reads them: in block, those the setting's rules
+     * do not already cover */
+    $mode = $s['settings']['rules_mode'];
+    $footprints = $mode !== UU_RULES_BLOCK ? [] : array_column(uu_footprints_from_state($st, [],
+        uu_setting_addresses($s), $mode)['footprints'], 'resolver');
     $routeOf = function (string $address) use ($s): array {
         $route = uu_plan_route($s, $address);
         return $route + ['flags' => $route['present'] ? ($s['route_flags'][$address] ?? []) : []];
@@ -316,8 +326,7 @@ function uu_status_doc(array $s, array $plan, array $blockTable): array
         'route' => $routeOf($active),
         'routes' => $routes,
         'rules_loaded' => $s['rules']['state'] === 'loaded',
-        'rules' => ['state' => $s['rules']['state'], 'problems' => $s['rules']['problems'],
-                    'verified_at' => $s['rules']['verified_at']],
+        'rules' => uu_status_rules($s, $names),
         'footprint' => $footprints[0] ?? null,
         'addresses' => uu_state_footprint($st),
         'counter_armed' => $blockTable['armed'],
@@ -328,6 +337,54 @@ function uu_status_doc(array $s, array $plan, array $blockTable): array
         'contract' => ['ok' => $contract['ok'], 'failures' => $contract['failures'], 'notes' => $contract['notes']],
         'next' => ['action' => $plan['action'], 'reasons' => $plan['reasons']],
         'fail_closed' => uu_status_fail_closed($s, $st['view']),
+    ];
+}
+
+/**
+ * The status document's rules: the verdict (state, problems, verified_at, leftovers), the rules' mode, the summary and
+ * the rows (rulesview.php), each row with its interface's name. The name is '' for a rule on any interface, and what
+ * the row has when the interface has no name. Names are as they were typed; the page escapes them.
+ *
+ * monitors, in log only: the gateways that have a resolver as their monitor address. The blocks would stop their pings,
+ * so the page can say so before they block.
+ *
+ * @param array{settings: array{rules_mode: string}, contract_input: array{monitors: array<string, list<string>>},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, verified_at: ?int,
+ *         rows: list<array{kind: string, label: string, interface: string, to: string, family: string,
+ *         state: string}>, summary: string}} $s
+ * @param array<string, string> $names uu_interface_names()
+ * @return array{state: string, problems: list<string>, verified_at: ?int, mode: string, summary: string,
+ *     leftovers: list<string>, rows: list<array{kind: string, label: string, interface: string,
+ *         interface_name: string, to: string, family: string, state: string}>,
+ *     monitors: list<array{gateway: string, address: string}>}
+ */
+function uu_status_rules(array $s, array $names): array
+{
+    $rules = $s['rules'];
+    $mode = $s['settings']['rules_mode'];
+    $monitors = [];
+    foreach ($mode === UU_RULES_LOG ? $s['contract_input']['monitors'] : [] as $address => $gateways) {
+        foreach ($gateways as $gateway) {
+            $monitors[] = ['gateway' => $gateway, 'address' => (string)$address];
+        }
+    }
+    return [
+        'state' => $rules['state'],
+        'problems' => $rules['problems'],
+        'verified_at' => $rules['verified_at'],
+        'mode' => $mode,
+        'summary' => $rules['summary'],
+        'leftovers' => $rules['leftovers'],
+        'rows' => array_map(fn (array $row): array => [
+            'kind' => $row['kind'],
+            'label' => $row['label'],
+            'interface' => $row['interface'],
+            'interface_name' => $names[$row['interface']] ?? $row['interface'],
+            'to' => $row['to'],
+            'family' => $row['family'],
+            'state' => $row['state'],
+        ], $rules['rows']),
+        'monitors' => $monitors,
     ];
 }
 

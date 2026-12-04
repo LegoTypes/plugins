@@ -760,6 +760,19 @@ uu_register_suite('snapshot', function (): int {
                 && $now['rules'] === $rules && $now['contract_input']['rules'] === $input;
         }));
 
+    /* the interfaces' names, from a configuration's own XML */
+    uu_check($t, 'interface names: the description as it was typed, entities decoded; the key in upper case without '
+        . 'one; none for a configuration with no interfaces',
+        uu_try_case(function (): bool {
+            $of = fn (string $xml): array => uu_interface_names(new \SimpleXMLElement($xml));
+            return $of('<opnsense><interfaces><wan><if>em0</if><descr>WAN</descr></wan><lan><if>em1</if><descr/></lan>'
+                    . '<opt14><if>wg1</if><descr>Bob\'s &quot;B&quot; &lt;&amp; co&gt; ' . "\u{e9}" . '</descr></opt14>'
+                    . '<opt15><if>wg2</if></opt15><opt16><if>wg3</if><descr>0</descr></opt16></interfaces></opnsense>')
+                    === ['wan' => 'WAN', 'lan' => 'LAN', 'opt14' => "Bob's \"B\" <& co> \u{e9}", 'opt15' => 'OPT15',
+                        'opt16' => '0']
+                && $of('<opnsense><interfaces/></opnsense>') === [] && $of('<opnsense/>') === [];
+        }));
+
     /* the fail-closed view the snapshot reads */
     $viewSettings = fn (array $over = []): array => $over + ['fallback' => true, 'fail_closed' => ['lan'],
         'fail_closed_networks' => []];
