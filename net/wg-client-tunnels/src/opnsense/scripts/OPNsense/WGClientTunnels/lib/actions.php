@@ -1113,7 +1113,7 @@ const WGCT_ADOPT_STEPS = [
     'unbound' => ['', 'No route ties this tunnel to a WAN. After adopting, use Rebind on its row; it adds the route and restarts the tunnel.'],
     'stale-route' => ['routes', 'A route to an address that no peer uses is left: {detail}. Rebind offers to delete it.'],
     'wan-unavailable' => ['gateways', "The WAN that this tunnel's route names cannot carry it as it is now: {detail}."
-        . ' Check it on System: Gateways and under Interfaces.'],
+        . ' While this lasts, WAN pins that block can stop the tunnel. Check it on System: Gateways and under Interfaces.'],
     'ipv6-incomplete' => ['instance', 'The tunnel has only part of an IPv6 setup: {detail}. It needs one IPv6 tunnel address and one IPv6 gateway, or neither.'],
     'mtu-override' => ['iface', "The MTU on the tunnel's interface replaces the instance's: {detail}. Clear it there, or set both to the same value."],
     'mtu-too-small' => ['instance', 'The MTU is too small for the plugin to clamp the TCP MSS: {detail}. Set it to at least 1280.'],
@@ -2388,13 +2388,17 @@ function wgct_actions_selftest(): int {
         return $s;
     };
     $toBlock = ['wan_pins' => 'block', 'inner_source' => 'keep'];
+    $pinsCanStop = 'WAN pins that block can stop the tunnel';
+    wgct_check($t, "the finding's fix says that WAN pins that block can stop the tunnel: the list shows it, and turning Enabled on in Settings has no preview",
+        str_contains(WGCT_FINDINGS['wan-unavailable'][1], $pinsCanStop));
     foreach ($unusable as $what => [$s, $want]) {
         $p = $adopt($s);
         wgct_check($t, "adopt: the route names {$what}, and WAN pins block => the notice that they would cut the tunnel off, once, in place of the finding's sentence",
-            array_values(array_filter($p['notices'], fn (array $n): bool => $n['page'] === 'gateways')) === [$want] && !$has($texts($p), $step));
-        wgct_check($t, "adopt: {$what}, with WAN pins log only, left to the user, or held at log only or off in Settings => no such notice, the finding's sentence stays",
+            array_values(array_filter($p['notices'], fn (array $n): bool => $n['page'] === 'gateways')) === [$want] && !$has($texts($p), $step)
+            && !$has($texts($p), $pinsCanStop));
+        wgct_check($t, "adopt: {$what}, with WAN pins log only, left to the user, or held at log only or off in Settings => no such notice, the finding's sentence stays and says that they can stop the tunnel once they block",
             array_filter([$adopt($s, $logPins), $adopt($s, wgct_rule_with($default, 'wan_pins', 'off')), $adopt($s, null, $pinsHeld), $adopt($s, null, $pinsGone)],
-                fn (array $p): bool => $has($texts($p), $cuts) || !$has($texts($p, 'warn'), $step)) === []);
+                fn (array $p): bool => $has($texts($p), $cuts) || $count($texts($p, 'warn'), $step) !== 1 || $count($texts($p), $pinsCanStop) !== 1) === []);
         wgct_check($t, "rules: {$what}, WAN pins from log only or Create off to block => the notice; not while Settings hold them, nor for a change of the other type",
             wgct_plan_rules($stored($s, 'log'), 'i-x', $toBlock, $switches)['notices'] === [$want]
             && wgct_plan_rules($stored($s, 'off'), 'i-x', $toBlock, $switches)['notices'] === [$want]
