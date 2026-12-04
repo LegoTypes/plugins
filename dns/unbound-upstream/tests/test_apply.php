@@ -1743,13 +1743,19 @@ function uu_test_apply_cases(array &$t): void
     $keeps = $fp;
     $keeps['settings']['enabled'] = false;
     $keeps['contract_input']['cacheflush'] = true;
-    $run = $stopAs($keeps, UU_STOP_REQUEST, $fpRefused);
-    $warned = array_values(array_filter($run['calls']->getArrayCopy(),
-        fn (string $c): bool => str_starts_with($c, 'log ' . LOG_WARNING . ' ')));
-    uu_check($t, '(a3) requested stop disabling the plugin, cacheflush on, restore refused → no restart, no route call, still tunnel, the resolver recorded, one warning that its block stays',
-        $run['action'] === 'stop' && $run['acts'] === [$restoreDot] && $run['st']['mode'] === 'tunnel'
-        && $run['st']['member'] === 'wg-a' && uu_state_footprint($run['st']) === ['192.0.2.1'] && count($warned) === 1
-        && str_contains($warned[0], '192.0.2.1') && str_contains($warned[0], 'block stays'));
+    $footprintWarning = 'the plugin is disabled but Unbound may still forward to 192.0.2.1';
+    foreach ([UU_RULES_BLOCK => ['that its block stays', ': its block stays until a stop restores the forwarders'],
+              UU_RULES_LOG => ['that its log-only rule stays',
+                               ': its log-only rule stays until a stop restores the forwarders'],
+              UU_RULES_OFF => ['that names no rule', '']] as $mode => [$what, $clause]) {
+        $run = $stopAs(array_replace_recursive($keeps, ['settings' => ['rules_mode' => $mode]]), UU_STOP_REQUEST, $fpRefused);
+        $warned = array_values(array_filter($run['calls']->getArrayCopy(),
+            fn (string $c): bool => str_starts_with($c, 'log ' . LOG_WARNING . ' ')));
+        uu_check($t, "(a3) requested stop disabling the plugin, rules $mode, cacheflush on, restore refused → no restart, no route call, still tunnel, the resolver recorded, one warning $what",
+            $run['action'] === 'stop' && $run['acts'] === [$restoreDot] && $run['st']['mode'] === 'tunnel'
+            && $run['st']['member'] === 'wg-a' && uu_state_footprint($run['st']) === ['192.0.2.1']
+            && $warned === ['log ' . LOG_WARNING . ' ' . $footprintWarning . $clause]);
+    }
     $keepsOn = $keeps;
     $keepsOn['settings']['enabled'] = true;
     foreach (["a disabled plugin's tick" => [$keeps, null],
@@ -1757,7 +1763,7 @@ function uu_test_apply_cases(array &$t): void
         $run = $stopAs($case, $cause, $fpRefused);
         uu_check($t, "(a3) $what, cacheflush on, restore refused → no restart, the route stays, no footprint warning",
             $run['action'] === 'stop' && $run['acts'] === [$restoreDot] && uu_state_footprint($run['st']) === ['192.0.2.1']
-            && !uu_test_logged($run['calls'], LOG_WARNING, 'block stays'));
+            && !uu_test_logged($run['calls'], LOG_WARNING, $footprintWarning));
     }
 
     $flushOn = $fp;
@@ -1831,7 +1837,7 @@ function uu_test_apply_cases(array &$t): void
     $run = $stopAs($fpOff, UU_STOP_REQUEST, []);
     uu_check($t, '(a9) requested stop that restores → the tail, the resolver cleared, no footprint warning',
         $run['acts'] === array_merge([$restoreDot, 'uc forward'], $fpTail) && $cleared($run['st'])
-        && !uu_test_logged($run['calls'], LOG_WARNING, 'block stays'));
+        && !uu_test_logged($run['calls'], LOG_WARNING, $footprintWarning));
 
     // A tick while the removal marker exists is a stop with the ticks' rules: a restart only for a silent
     // channel at the bound, no cacheflush override, never the reject route. remove itself keeps both

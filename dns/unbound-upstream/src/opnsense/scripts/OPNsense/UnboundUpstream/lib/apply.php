@@ -201,7 +201,7 @@ final class UuApplyRun
     /**
      * @var array{now: int, wall: int,
      *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
-     *         rows: array<string, string>, failback_delay: int},
+     *         rows: array<string, string>, failback_delay: int, rules_mode: string},
      *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
      *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
      *         monitor: string, time_period: int, interval: int, loss_interval: int, losshigh: int}>, stop: ?string,
@@ -304,7 +304,7 @@ final class UuApplyRun
      *         mirror: array<string, list<string>>, problem: ?string}} $p
      * @param array{now: int, wall: int,
      *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
-     *         rows: array<string, string>, failback_delay: int},
+     *         rows: array<string, string>, failback_delay: int, rules_mode: string},
      *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
      *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
      *         monitor: string, time_period: int, interval: int, loss_interval: int, losshigh: int}>, stop: ?string,
@@ -603,8 +603,8 @@ final class UuApplyRun
      * deletes it) and the queries follow the default route out a WAN, while the reject route keeps them local through
      * any device change. The state keeps the addresses recorded. A reject route that cannot be made (a route not ours,
      * a failed route call) leaves that route as it is, and the error says what to run. Any other stop keeps the routes
-     * for the next try; a requested stop that leaves a footprint with the plugin disabled says once that the
-     * footprint's block stays (once per change, never by the ticks that retry the stop).
+     * for the next try; a requested stop that leaves a footprint with the plugin disabled says so once, and which rule
+     * of the footprint's stays in the settings' mode (once per change, never by the ticks that retry the stop).
      *
      * @param array<string, bool> $was the addresses Unbound was, or may have been, on when the run started
      */
@@ -643,8 +643,11 @@ final class UuApplyRun
         $disabled = !$this->s['settings']['enabled'];
         if ($this->s['stop'] === UU_STOP_REQUEST && $disabled && $this->st['addresses'] !== []) {
             $this->log('the plugin is disabled but Unbound may still forward to '
-                . uu_footprint_text(uu_state_footprint($this->st)) . ': its block stays until a stop restores the '
-                . 'forwarders', LOG_WARNING);
+                . uu_footprint_text(uu_state_footprint($this->st)) . match ($this->s['settings']['rules_mode']) {
+                    UU_RULES_BLOCK => ': its block stays until a stop restores the forwarders',
+                    UU_RULES_LOG => ': its log-only rule stays until a stop restores the forwarders',
+                    UU_RULES_OFF => '',
+                }, LOG_WARNING);
         }
     }
 
@@ -1631,7 +1634,7 @@ final class UuApplyRun
  *         mirror: array<string, list<string>>, problem: ?string}} $p uu_plan()
  * @param array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
- *         rows: array<string, string>, failback_delay: int},
+ *         rows: array<string, string>, failback_delay: int, rules_mode: string},
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
  *         monitor: string, time_period: int, interval: int, loss_interval: int, losshigh: int}>, stop: ?string,
@@ -1713,7 +1716,7 @@ function uu_apply(array $p, array $s, array $io): array
  *         mirror: array<string, list<string>>, problem: ?string}} $p
  * @param array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
- *         rows: array<string, string>, failback_delay: int},
+ *         rows: array<string, string>, failback_delay: int, rules_mode: string},
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
  *         monitor: string, time_period: int, interval: int, loss_interval: int, losshigh: int}>, stop: ?string,
