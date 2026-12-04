@@ -905,6 +905,27 @@ function uu_view_core_interfaces(): array
 }
 
 /**
+ * Each interface's name by its key: the description as it was typed, or the key in upper case without one, as core
+ * shows it (opt14 => WG_A). It can hold any character, so whoever shows it escapes it.
+ *
+ * @param ?\SimpleXMLElement $config for the tests; the configuration when null
+ * @return array<string, string>
+ */
+function uu_interface_names(?\SimpleXMLElement $config = null): array
+{
+    if ($config === null) {
+        uu_load_core();
+        $config = \OPNsense\Core\Config::getInstance()->object();
+    }
+    $names = [];
+    foreach ($config->interfaces->children() ?? [] as $key => $node) {
+        $descr = (string)$node->descr;
+        $names[(string)$key] = $descr !== '' ? $descr : strtoupper((string)$key);
+    }
+    return $names;
+}
+
+/**
  * What the view reads give: view_list_local_zones and view_list_local_data of the plugin's view (loaded zones, absent,
  * unsupported, silent when either got no answer, or unreadable when the daemon answered in none of those shapes: never
  * acted on, like silence, but named apart, since the daemon did answer), and with $zones the four daemon lists the

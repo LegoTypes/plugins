@@ -119,7 +119,7 @@ uu_register_suite('log', function (): int {
     $s['route_flags'] = ['10.2.0.1' => uu_status_route_flags($route)];
     $plan = uu_plan($s, $st);
     $armed = ['armed' => true, 'fill' => false, 'blocked' => 37];
-    $doc = uu_status_doc($s, $plan, $armed);
+    $doc = uu_status_doc($s, $plan, $armed, []);
     uu_check($t, 'status: every field',
         array_keys($doc) === ['enabled', 'dry_run', 'resolver', 'mode', 'member', 'tier', 'unbound', 'live_root',
             'configured_root', 'tls_applied', 'route', 'routes', 'rules_loaded', 'rules', 'footprint', 'addresses',
@@ -130,9 +130,11 @@ uu_register_suite('log', function (): int {
         && $doc['unbound'] === ['enabled' => true, 'running' => true, 'control_ok' => true]);
     uu_check($t, 'status: the route with its flags',
         $doc['route'] === $s['routes']['10.2.0.1'] + ['flags' => ['UP', 'GATEWAY', 'HOST', 'DONE', 'STATIC']]);
+    /* the verdict in the document's rules, the keys it had before 1.9 */
+    $verdict = fn (array $doc): array => array_slice($doc['rules'], 0, 3);
     uu_check($t, 'status: the rules as the snapshot verified them, loaded; the counter armed with its table\'s count',
         $doc['rules_loaded'] === true
-        && $doc['rules'] === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792399000]
+        && $verdict($doc) === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792399000]
         && $doc['counter_armed'] === true && $doc['blocked'] === 37);
     $missing = $s;
     $problem = 'no pass rule for wg-b (opt2)';
@@ -140,23 +142,24 @@ uu_register_suite('log', function (): int {
         + $missing['rules'];
     $missing['contract_input']['rules'] = ['state' => 'missing', 'problems' => [$problem]]
         + $missing['contract_input']['rules'];
-    $d = uu_status_doc($missing, uu_plan($missing, $st), $armed);
+    $d = uu_status_doc($missing, uu_plan($missing, $st), $armed, []);
     uu_check($t, 'status: rules missing are not loaded, their problems carried and named in the contract',
         $d['rules_loaded'] === false
-        && $d['rules'] === ['state' => 'missing', 'problems' => [$problem], 'verified_at' => 1792399500]
+        && $verdict($d) === ['state' => 'missing', 'problems' => [$problem], 'verified_at' => 1792399500]
         && $d['contract']['failures'] === ['firewall rules: ' . $problem]);
     $verifying = $s;
     $verifying['rules'] = ['state' => 'verifying', 'lines' => null, 'verified_at' => null] + $verifying['rules'];
     $verifying['contract_input']['rules'] = ['state' => 'verifying'] + $verifying['contract_input']['rules'];
-    $d = uu_status_doc($verifying, uu_plan($verifying, $st), $armed);
+    $d = uu_status_doc($verifying, uu_plan($verifying, $st), $armed, []);
     uu_check($t, 'status: verifying is not loaded, has no time, and the contract carries the note only',
-        $d['rules_loaded'] === false && $d['rules'] === ['state' => 'verifying', 'problems' => [], 'verified_at' => null]
+        $d['rules_loaded'] === false
+        && $verdict($d) === ['state' => 'verifying', 'problems' => [], 'verified_at' => null]
         && $d['contract']['ok']
         && $d['contract']['notes'] === ['firewall rules are being verified (the ruleset changed)']);
-    $d = uu_status_doc($s, $plan, ['armed' => false, 'fill' => true, 'blocked' => 0]);
+    $d = uu_status_doc($s, $plan, ['armed' => false, 'fill' => true, 'blocked' => 0], []);
     uu_check($t, 'status: a table that does not hold the resolver is not armed; its count is still the table\'s',
         $d['counter_armed'] === false && $d['blocked'] === 0);
-    $d = uu_status_doc($s, $plan, ['armed' => false, 'fill' => false, 'blocked' => null]);
+    $d = uu_status_doc($s, $plan, ['armed' => false, 'fill' => false, 'blocked' => null], []);
     uu_check($t, 'status: no table: not armed, no count',
         $d['counter_armed'] === false && $d['blocked'] === null);
     uu_check($t, 'status: members with tier, reading kind, verdict, health as a duration, last down, resolver-failed '
@@ -176,7 +179,7 @@ uu_register_suite('log', function (): int {
                 $s['probes']['wg-b'] = $probeB;
                 $st = uu_test_plan_state('wg-a', ['wg-a' => uu_test_timer(500, null, $now - 60),
                     'wg-b' => uu_test_timer(500, null, $lastAt)]);
-                return uu_status_doc($s, uu_plan($s, $st), $armed)['members'][1];
+                return uu_status_doc($s, uu_plan($s, $st), $armed, [])['members'][1];
             };
             $young = $rows(uu_test_probe('none', '0.0 %', 5), $now - 60);
             $lossy = $rows(uu_test_probe('down', '100.0 %', 20), $now - 60);
@@ -204,14 +207,14 @@ uu_register_suite('log', function (): int {
     $footprint = fn (array $doc): ?string => array_key_exists('footprint', $doc) ? $doc['footprint'] : 'absent';
     uu_check($t, '(l1) status: a footprint the disabled setting does not cover is named; one equal to the enabled '
         . 'setting is null',
-        $footprint(uu_status_doc($off, uu_plan($off, $fst), $armed)) === '192.0.2.1'
-        && $footprint(uu_status_doc($s, uu_plan($s, $same), $armed)) === null);
+        $footprint(uu_status_doc($off, uu_plan($off, $fst), $armed, [])) === '192.0.2.1'
+        && $footprint(uu_status_doc($s, uu_plan($s, $same), $armed, [])) === null);
     $lost = $s;
     $lost['contract_input']['group_found'] = false;
     uu_check($t, '(l1) status: a footprint is named beside another enabled resolver, or a group that is gone, and '
         . 'none recorded is null',
-        $footprint(uu_status_doc($s, uu_plan($s, $fst), $armed)) === '192.0.2.1'
-        && $footprint(uu_status_doc($lost, uu_plan($lost, $same), $armed)) === $s['settings']['default']
+        $footprint(uu_status_doc($s, uu_plan($s, $fst), $armed, [])) === '192.0.2.1'
+        && $footprint(uu_status_doc($lost, uu_plan($lost, $same), $armed, [])) === $s['settings']['default']
         && $footprint($doc) === null);
 
     uu_check($t, '(p16) status: a found group with no member, the Default recorded on its reject route: no footprint, '
@@ -230,7 +233,7 @@ uu_register_suite('log', function (): int {
                 'forwarded' => false, 'released_at' => null]];
             $table = uu_block_table_view(['addresses' => 1, 'references' => 1, 'out_block' => 3], ['10.2.0.1'],
                 uu_setting_addresses($bare), UU_RULES_BLOCK);
-            $doc = uu_status_doc($bare, uu_plan($bare, $recorded), $table);
+            $doc = uu_status_doc($bare, uu_plan($bare, $recorded), $table, []);
             return $footprint($doc) === null && $doc['counter_armed'] === true;
         }));
     /* (l1) the status's resolver is the active one: in tunnel mode the live root's address, else the member's
@@ -294,7 +297,7 @@ uu_register_suite('log', function (): int {
                     $active($configured, uu_test_plan_state(null)), $active($onAConfigured, $stA)];
             $onB['route_flags'] = [uu_ip_canonical($b) ?? $b
                 => uu_status_route_flags(uu_snapshot_fixture('route_get_member.txt'))];
-            $doc = uu_status_doc($onB, uu_plan($onB, $stB), ['armed' => true, 'fill' => false, 'blocked' => 0]);
+            $doc = uu_status_doc($onB, uu_plan($onB, $stB), ['armed' => true, 'fill' => false, 'blocked' => 0], []);
             $got[] = $doc['resolver'];
             $got[] = $doc['route'] === $onB['routes'][uu_ip_canonical($b)] + ['flags' => ['UP', 'GATEWAY', 'HOST',
                 'DONE', 'STATIC']];
@@ -312,16 +315,19 @@ uu_register_suite('log', function (): int {
     $gone = $s;
     $gone['unbound'] = ['enabled' => true, 'pid_alive' => false, 'control_ok' => false, 'live_root' => null];
     $gone['route_flags'] = [];
-    $doc = uu_status_doc($gone, uu_plan($gone, $st), ['armed' => false, 'fill' => false, 'blocked' => null]);
+    $doc = uu_status_doc($gone, uu_plan($gone, $st), ['armed' => false, 'fill' => false, 'blocked' => null], []);
     uu_check($t, 'status: Unbound not running is reported, with no blocked count and no route flags',
         $doc['unbound']['running'] === false && $doc['blocked'] === null && $doc['route']['flags'] === []
         && uu_test_reason_has($doc['next']['reasons'], 'Unbound not running'));
 
-    /* 1.3_2's status for one address: the document without the keys added since (routes, addresses, fail_closed and
-     * each member's resolver and carried), encoded as evaluate.php status encodes it, against what 1.3_2's own code
-     * printed for the same snapshot and state (fixtures/status_1.3_2_*.json) */
+    /* 1.3_2's status for one address: the document without the keys added since (routes, addresses, fail_closed, the
+     * rules' mode, summary, leftovers, rows and monitors, and each member's resolver and carried), encoded as
+     * evaluate.php status encodes it, against what 1.3_2's own code printed for the same snapshot and state
+     * (fixtures/status_1.3_2_*.json) */
     $as132 = function (array $doc): string {
         unset($doc['routes'], $doc['addresses'], $doc['fail_closed']);
+        unset($doc['rules']['mode'], $doc['rules']['summary'], $doc['rules']['leftovers'], $doc['rules']['rows'],
+            $doc['rules']['monitors']);
         foreach (array_keys($doc['members']) as $i) {
             unset($doc['members'][$i]['resolver'], $doc['members'][$i]['carried']);
         }
@@ -335,15 +341,17 @@ uu_register_suite('log', function (): int {
                  'released_at' => null];
 
     uu_check($t, '(l2) one IPv4 address in tunnel mode: every key and value 1.3_2 printed, byte for byte',
-        uu_try_case(fn (): bool => $as132(uu_status_doc($s, $plan, $armed)) === $printed('tunnel')));
-    uu_check($t, '(l2) …and the keys it adds are only routes, addresses, fail_closed and each member\'s resolver and '
-        . 'carried: the one address, its route as route shows it',
+        uu_try_case(fn (): bool => $as132(uu_status_doc($s, $plan, $armed, [])) === $printed('tunnel')));
+    uu_check($t, '(l2) …and the keys it adds are only routes, addresses, fail_closed, the rules\' mode, summary, '
+        . 'leftovers, rows and monitors, and each member\'s resolver and carried: the one address, its route as route '
+        . 'shows it',
         uu_try_case(function () use ($s, $plan, $armed, $printed, $memberFlags): bool {
-            $doc = uu_status_doc($s, $plan, $armed);
+            $doc = uu_status_doc($s, $plan, $armed, []);
             $was = json_decode($printed('tunnel'), true);
             $added = fn (array $now, array $then): array => array_values(array_diff(array_keys($now),
                 array_keys($then)));
             return $added($doc, $was) === ['routes', 'addresses', 'fail_closed']
+                && $added($doc['rules'], $was['rules']) === ['mode', 'summary', 'leftovers', 'rows', 'monitors']
                 && $added($doc['members'][0], $was['members'][0]) === ['resolver', 'carried']
                 && $added($doc['members'][1], $was['members'][1]) === ['resolver', 'carried']
                 && $doc['routes'] === ['10.2.0.1' => $s['routes']['10.2.0.1'] + ['flags' => $memberFlags,
@@ -375,8 +383,8 @@ uu_register_suite('log', function (): int {
             $held = uu_test_resolver($onB, 'wg-a', $b);
             $stHeld = $stB;
             $stHeld['addresses'][$a]['released_at'] = $held['now'] - 10;
-            $docs = ['failover' => uu_status_doc($onB, uu_plan($onB, $stB), $view),
-                     'held' => uu_status_doc($held, uu_plan($held, $stHeld), $view), 'onB' => $onB];
+            $docs = ['failover' => uu_status_doc($onB, uu_plan($onB, $stB), $view, []),
+                     'held' => uu_status_doc($held, uu_plan($held, $stHeld), $view, []), 'onB' => $onB];
             return true;
         });
         $f = $docs['failover'] ?? [];
@@ -406,7 +414,7 @@ uu_register_suite('log', function (): int {
             $st = uu_test_plan_state(null);
             $st['addresses'] = ['10.2.0.1' => $rejected];
             $off['route_flags'] = ['10.2.0.1' => uu_status_route_flags(uu_snapshot_fixture('route_get_reject.txt'))];
-            $doc = uu_status_doc($off, uu_plan($off, $st), ['armed' => false, 'fill' => false, 'blocked' => null]);
+            $doc = uu_status_doc($off, uu_plan($off, $st), ['armed' => false, 'fill' => false, 'blocked' => null], []);
             return $doc['footprint'] === '10.2.0.1' && $as132($doc) === $printed('disabled')
                 && $doc['addresses'] === ['10.2.0.1'] && $doc['routes']['10.2.0.1']['footprint'] === true;
         }));
@@ -434,7 +442,7 @@ uu_register_suite('log', function (): int {
                 return false;
             }
             $s5['route_flags'] = ['10.2.0.1' => uu_status_route_flags($route)];
-            $doc = uu_status_doc($s5, uu_plan($s5, $st5), $armed);
+            $doc = uu_status_doc($s5, uu_plan($s5, $st5), $armed, []);
             return $as132($doc) === $printed('v5') && $doc['addresses'] === ['10.2.0.1']
                 && $doc['routes']['10.2.0.1'] === $doc['route'] + ['footprint' => false];
         }));
@@ -455,7 +463,7 @@ uu_register_suite('log', function (): int {
             $on['route_flags'] = ['2001:db8:a::53'
                 => uu_status_route_flags(uu_snapshot_fixture('route_get_member6.txt'))];
             $doc = uu_status_doc($on, uu_plan($on, uu_test_plan_state('wg-a', [], 0, null, $typed, $pm)),
-                ['armed' => true, 'fill' => false, 'blocked' => 0]);
+                ['armed' => true, 'fill' => false, 'blocked' => 0], []);
             $got = ['cleaned' => uu_settings_clean($raw)['settings']['default'], 'doc' => $doc];
             return true;
         });
@@ -489,7 +497,7 @@ uu_register_suite('log', function (): int {
             $st['checks'] = ['direct' => ['ok' => true, 'at' => 1760000000, 'member' => 'wg-a'],
                              'unbound' => ['ok' => false, 'at' => 1760000100, 'member' => 'wg-a']];
             $st['tls_applied'] = true;
-            $doc = uu_status_doc($dry, uu_plan($dry, $st), ['armed' => false, 'fill' => false, 'blocked' => null]);
+            $doc = uu_status_doc($dry, uu_plan($dry, $st), ['armed' => false, 'fill' => false, 'blocked' => null], []);
             return $dry['route_flags']['10.2.0.1'] !== [] && $as132($doc) === $printed('dryrun');
         }));
 
@@ -507,7 +515,7 @@ uu_register_suite('log', function (): int {
             $held = $rejected;
             $held['released_at'] = $on['now'] - 10;
             $st['addresses'] = [$b => $held, $a => $held];
-            $doc = uu_status_doc($on, uu_plan($on, $st), ['armed' => true, 'fill' => false, 'blocked' => 0]);
+            $doc = uu_status_doc($on, uu_plan($on, $st), ['armed' => true, 'fill' => false, 'blocked' => 0], []);
             return true;
         });
         $absent = ['present' => false, 'gateway' => '', 'interface' => '', 'reject' => false, 'ours' => false,
@@ -528,7 +536,7 @@ uu_register_suite('log', function (): int {
         $off['settings']['enabled'] = false;
         $st = uu_test_plan_state(null);
         $st['addresses'] = ['198.51.100.20' => $rejected, '198.51.100.10' => $rejected];
-        $doc = uu_status_doc($off, uu_plan($off, $st), ['armed' => false, 'fill' => false, 'blocked' => null]);
+        $doc = uu_status_doc($off, uu_plan($off, $st), ['armed' => false, 'fill' => false, 'blocked' => null], []);
         return true;
     });
     uu_check($t, '(l10) disabled with two addresses recorded in reverse order: the footprint is the sorted first, '
@@ -540,12 +548,145 @@ uu_register_suite('log', function (): int {
         && $doc['routes']['10.2.0.1']['footprint'] === false
         && $doc['addresses'] === ['198.51.100.10', '198.51.100.20']);
 
+    /* the rules in the status, from what pf prints: the document for a mode and a listing, with the tunnel on wg-a and
+     * the counting table still in pf. over: the state, the settings, the monitors and the interfaces' names */
+    $names = ['opt1' => 'WG_A', 'opt2' => "Bob's \"B\" <& co>", 'opt9' => 'WG_OLD'];
+    $rulesDoc = function (string $mode, string $listing, array $over = []) use ($names): array {
+        $s = uu_test_in_tunnel(uu_test_snapshot(), 'wg-a');
+        $s['settings'] = ['rules_mode' => $mode] + ($over['settings'] ?? []) + $s['settings'];
+        $s['contract_input']['monitors'] = $over['monitors'] ?? [];
+        $st = $over['state'] ?? uu_test_plan_state('wg-a');
+        $out = ['-si -v' => uu_pfobserve_fixture('pfctl_si_v.txt'), '-vsr' => $listing,
+                '-vvsTables' => uu_snapshot_fixture('pfctl_vvsTables.txt'),
+                '-t ' . UU_BLOCK_TABLE . ' -T show' => "   10.2.0.1\n"];
+        $pf = uu_rules_snapshot($s['settings'], true, $s['members'],
+            ['wg-old' => ['interface' => 'opt9', 'if' => 'wg9', 'gateway' => '192.0.2.2']], $st, null, $s['wall'],
+            $over['list'] ?? true, fn (array $args): array => ['out' => $out[implode(' ', $args)] ?? '', 'err' => '']);
+        $s['rules'] = $pf['rules'];
+        $s['contract_input']['rules'] = $pf['contract'];
+        $table = uu_block_table_view($pf['block_table']['table'], $pf['block_table']['addresses'],
+            uu_setting_addresses($s), $mode);
+        return uu_status_doc($s, uu_plan($s, $st), $table, $over['names'] ?? $names);
+    };
+    $row = fn (string $kind, string $label, string $interface, string $name, string $to, string $state): array => [
+        'kind' => $kind, 'label' => $label, 'interface' => $interface, 'interface_name' => $name, 'to' => $to,
+        'family' => 'inet', 'state' => $state];
+    $passes = [$row('pass', uu_label_pass('opt1', '10.2.0.1'), 'opt1', 'WG_A', '10.2.0.1', 'pass'),
+               $row('pass', uu_label_pass('opt2', '10.2.0.1'), 'opt2', "Bob's \"B\" <& co>", '10.2.0.1', 'pass')];
+    $blockRows = fn (string $state): array => [
+        $row('count', uu_label_block(), '', '', '<' . UU_BLOCK_TABLE . '>', $state),
+        $row('backstop', uu_label_backstop(), '', '', '10.2.0.1', $state)];
+    $logRow = $row('log', uu_label_log('10.2.0.1'), '', '', '10.2.0.1', 'log');
+    $blocks = implode("\n", preg_grep('/^block/', explode("\n", uu_pfobserve_vsr12())) ?: []) . "\n";
+    uu_check($t, '(l11) status in block: the rules\' keys in order, a row per rule with its interface\'s name as it '
+        . 'was typed, a block on any interface with none; loaded, armed and counted',
+        uu_try_case(function () use ($rulesDoc, $passes, $blockRows): bool {
+            $doc = $rulesDoc(UU_RULES_BLOCK, uu_pfobserve_vsr12());
+            return $doc['rules'] === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792400000,
+                    'mode' => 'block', 'summary' => 'blocking', 'leftovers' => [],
+                    'rows' => [...$passes, ...$blockRows('blocking')], 'monitors' => []]
+                && $doc['rules_loaded'] === true && $doc['counter_armed'] === true && $doc['blocked'] === 6
+                && $doc['mode'] === 'tunnel';
+        }));
+    uu_check($t, '(l12) status in log: loaded means that the log-only rules are in pf; no count and no armed counter '
+        . 'while pf still keeps the table; the top-level mode stays tunnel',
+        uu_try_case(function () use ($rulesDoc, $passes, $logRow): bool {
+            $doc = $rulesDoc(UU_RULES_LOG, uu_pfobserve_vsr_log());
+            return $doc['rules'] === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792400000,
+                    'mode' => 'log', 'summary' => 'log', 'leftovers' => [], 'rows' => [...$passes, $logRow],
+                    'monitors' => []]
+                && $doc['rules_loaded'] === true && $doc['counter_armed'] === false && $doc['blocked'] === null
+                && $doc['mode'] === 'tunnel';
+        }));
+    uu_check($t, '(l13) status in off: loaded means that no rule of the plugin\'s is left; no rows, no count',
+        uu_try_case(function () use ($rulesDoc): bool {
+            $doc = $rulesDoc(UU_RULES_OFF, '');
+            return $doc['rules'] === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792400000,
+                    'mode' => 'off', 'summary' => 'none', 'leftovers' => [], 'rows' => [], 'monitors' => []]
+                && $doc['rules_loaded'] === true && $doc['counter_armed'] === false && $doc['blocked'] === null
+                && $doc['mode'] === 'tunnel';
+        }));
+    uu_check($t, '(l14) status in log and off with the blocks of before in pf: not loaded, the blocks named and shown '
+        . 'as leftovers, and no note that nothing is stopped; in block without them not loaded, the rows pending',
+        uu_try_case(function () use ($rulesDoc, $blocks, $blockRows, $passes): bool {
+            $left = ['still in pf: a block to <' . UU_BLOCK_TABLE . '>', 'still in pf: a block to 10.2.0.1'];
+            foreach ([UU_RULES_LOG => uu_pfobserve_vsr_log() . $blocks, UU_RULES_OFF => $blocks] as $mode => $listing) {
+                $doc = $rulesDoc($mode, $listing);
+                if ($doc['rules_loaded'] || $doc['rules']['state'] !== 'missing' || $doc['rules']['leftovers'] !== $left
+                    || $doc['rules']['summary'] !== 'leftover' || $doc['rules']['mode'] !== $mode
+                    || array_slice($doc['rules']['rows'], -2) !== $blockRows('leftover')
+                    || $doc['contract']['notes'] !== ['firewall rules: ' . $left[0], 'firewall rules: ' . $left[1]]) {
+                    return false;
+                }
+            }
+            $doc = $rulesDoc(UU_RULES_BLOCK, uu_pfobserve_vsr_log());
+            return !$doc['rules_loaded'] && $doc['rules']['summary'] === 'pending'
+                && array_slice($doc['rules']['rows'], 0, 4) === [...$passes, ...$blockRows('pending')];
+        }));
+    uu_check($t, '(l15) status after the ruleset changed, in each mode: verifying, not loaded, no leftovers, and every '
+        . 'row verifying',
+        uu_try_case(function () use ($rulesDoc): bool {
+            foreach ([UU_RULES_BLOCK => 4, UU_RULES_LOG => 3, UU_RULES_OFF => 0] as $mode => $count) {
+                $doc = $rulesDoc($mode, '', ['list' => false]);
+                if ($doc['rules_loaded'] || $doc['rules']['state'] !== 'verifying'
+                    || $doc['rules']['summary'] !== 'verifying' || $doc['rules']['mode'] !== $mode
+                    || $doc['rules']['leftovers'] !== [] || $doc['rules']['verified_at'] !== null
+                    || array_column($doc['rules']['rows'], 'state') !== array_fill(0, $count, 'verifying')) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, '(l16) status: monitors are the gateways that have a resolver as their monitor, in log only; the '
+        . 'contract\'s verdict on them is the same in every mode',
+        uu_try_case(function () use ($rulesDoc): bool {
+            $monitors = ['10.2.0.1' => ['wg-a', 'wg-x'], '2001:db8:a::53' => ['wg-six']];
+            $of = fn (string $mode): array => $rulesDoc($mode, '', ['monitors' => $monitors]);
+            $log = $of(UU_RULES_LOG);
+            return $log['rules']['monitors'] === [['gateway' => 'wg-a', 'address' => '10.2.0.1'],
+                    ['gateway' => 'wg-x', 'address' => '10.2.0.1'],
+                    ['gateway' => 'wg-six', 'address' => '2001:db8:a::53']]
+                && $of(UU_RULES_BLOCK)['rules']['monitors'] === [] && $of(UU_RULES_OFF)['rules']['monitors'] === []
+                && in_array('resolver is the monitor of wg-a', $log['contract']['failures'], true)
+                && in_array('resolver is the monitor of wg-a', $of(UU_RULES_OFF)['contract']['failures'], true);
+        }));
+    uu_check($t, '(l17) status: an address the plugin last used is a footprint block in block only, though the state '
+        . 'records it in every mode; its rows are in block and log',
+        uu_try_case(function () use ($rulesDoc): bool {
+            $st = uu_test_plan_state('wg-a');
+            $st['addresses']['192.0.2.1'] = ['route' => ['kind' => 'member', 'next_hop' => '192.0.2.2', 'if' => 'wg9'],
+                'forwarded' => false, 'released_at' => null];
+            foreach ([UU_RULES_BLOCK => ['footprint_pass', 'footprint_block'],
+                      UU_RULES_LOG => ['footprint_pass', 'footprint_log'], UU_RULES_OFF => []] as $mode => $kinds) {
+                $doc = $rulesDoc($mode, '', ['state' => $st]);
+                $rows = array_values(array_filter($doc['rules']['rows'],
+                    fn (array $row): bool => str_starts_with($row['kind'], 'footprint_')));
+                if ($doc['footprint'] !== ($mode === UU_RULES_BLOCK ? '192.0.2.1' : null)
+                    || $doc['routes']['192.0.2.1']['footprint'] !== ($mode === UU_RULES_BLOCK)
+                    || $doc['routes']['10.2.0.1']['footprint'] !== false
+                    || $doc['addresses'] !== ['10.2.0.1', '192.0.2.1'] || array_column($rows, 'kind') !== $kinds
+                    || array_column($rows, 'interface_name') !== ($kinds === [] ? [] : ['WG_OLD', ''])) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, '(l18) status: a rule on an interface or device that has no name is shown with what the row has',
+        uu_try_case(function () use ($rulesDoc): bool {
+            $old = 'pass out quick on wg7 inet proto udp from (wg7) to 10.2.0.1 port = domain keep state (if-bound) '
+                . 'label "' . uu_label_pass('opt1', '10.2.0.1') . '"';
+            $rows = $rulesDoc(UU_RULES_OFF, $old . "\n", ['names' => []])['rules']['rows'];
+            $known = $rulesDoc(UU_RULES_LOG, uu_pfobserve_vsr_log(), ['names' => []])['rules']['rows'];
+            return array_column($rows, 'interface_name', 'interface') === ['wg7' => 'wg7']
+                && array_column($known, 'interface_name') === ['opt1', 'opt2', ''];
+        }));
+
     /* the fail-closed view: the state's record, the settings' selection and the snapshot's notes */
     $fcNone = ['scope' => 'none', 'interfaces' => [], 'networks' => [], 'nets' => [], 'refuse' => 'none',
                'problem' => null, 'notes' => [], 'label' => 'off'];
     uu_check($t, 'status: fail_closed none for the defaults',
         uu_try_case(fn (): bool => uu_status_doc(uu_test_snapshot(), uu_plan(uu_test_snapshot(), uu_test_plan_state(null)),
-            ['armed' => false, 'fill' => false, 'blocked' => null])['fail_closed'] === $fcNone));
+            ['armed' => false, 'fill' => false, 'blocked' => null], [])['fail_closed'] === $fcNone));
     $fcView = ['refuse' => 'armed', 'scope' => 'selected', 'nets' => ['192.0.2.0/24', '2001:db8:1::/64'],
                'problem' => null, 'restarted' => null, 'unwritable' => 0];
     $fcSnap = function (string $loaded, array $viewZones) {
@@ -563,7 +704,7 @@ uu_register_suite('log', function (): int {
             $v = $fcSnap('zones', ['.' => 'refuse']);
             $st = uu_test_plan_state(null);
             $st['view'] = $fcView;
-            return uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null])
+            return uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null], [])
                 ['fail_closed'] === ['scope' => 'selected', 'interfaces' => ['lan'], 'networks' => ['203.0.113.0/24'],
                     'nets' => ['192.0.2.0/24', '2001:db8:1::/64'], 'refuse' => 'armed', 'problem' => null,
                     'notes' => ['no IPv6 net yet for lan'],
@@ -574,7 +715,7 @@ uu_register_suite('log', function (): int {
             $v = $fcSnap('zones', []);
             $st = uu_test_plan_state(null);
             $st['view'] = $fcView;
-            return uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null])
+            return uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null], [])
                 ['fail_closed']['refuse'] === 'lifted';
         }));
     uu_check($t, 'status: Unbound down still reports fail_closed from the state',
@@ -583,7 +724,7 @@ uu_register_suite('log', function (): int {
             $v['unbound']['pid_alive'] = false;
             $st = uu_test_plan_state(null);
             $st['view'] = ['problem' => 'Fail closed not armed: restart Unbound to load the view'] + $fcView;
-            $fc = uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null])
+            $fc = uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null], [])
                 ['fail_closed'];
             return $fc['refuse'] === 'armed' && $fc['scope'] === 'selected'
                 && $fc['problem'] === 'Fail closed not armed: restart Unbound to load the view'
@@ -616,7 +757,7 @@ uu_register_suite('log', function (): int {
             $v = $fcSnap('zones', ['.' => 'refuse']);
             $st = uu_test_plan_state(null);
             $st['view'] = ['unwritable' => 2] + $fcView;
-            $fc = uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null])
+            $fc = uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null], [])
                 ['fail_closed'];
             $note = '2 local record(s) are not written into the view file; the next evaluation copies them into the '
                 . 'view';
@@ -628,7 +769,7 @@ uu_register_suite('log', function (): int {
             $v = $fcSnap('unreadable', []);
             $st = uu_test_plan_state(null);
             $st['view'] = $fcView;
-            $fc = uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null])
+            $fc = uu_status_doc($v, uu_plan($v, $st), ['armed' => false, 'fill' => false, 'blocked' => null], [])
                 ['fail_closed'];
             return $fc['refuse'] === 'armed'
                 && $fc['notes'] === ['no IPv6 net yet for lan', "Unbound's list of the view's zones could not be read"];

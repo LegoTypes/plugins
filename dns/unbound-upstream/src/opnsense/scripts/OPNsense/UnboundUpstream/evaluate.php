@@ -373,7 +373,7 @@ function uu_status_main(): int
     $p = uu_plan($s, $st);
     $table = uu_block_table_view($s['block_table']['table'], $s['block_table']['addresses'],
         uu_setting_addresses($s), $settings['rules_mode']);
-    $doc = uu_status_doc($s, $p, $table);
+    $doc = uu_status_doc($s, $p, $table, uu_interface_names());
     echo json_encode($doc, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), "\n";
     return 0;
 }

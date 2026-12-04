@@ -251,6 +251,18 @@ uu_register_suite('snapshot_vm', function (): int {
         $c['rules'] === ['state' => $r['state'], 'problems' => $r['problems'], 'leftovers' => $r['leftovers'],
             'mode' => 'block', 'grace' => false, 'live' => false,
             'blocks_left' => uu_rules_blocks_left($r['rows'])]);
+    /* an interface added to the configuration in memory and taken out again, nothing is saved */
+    uu_check($t, 'interface names: without an argument they are those of the configuration',
+        uu_try_case(function (): bool {
+            $config = \OPNsense\Core\Config::getInstance()->object();
+            $config->interfaces->addChild('uuselftest')->addChild('descr', 'WG_TEST');
+            try {
+                $names = uu_interface_names();
+            } finally {
+                unset($config->interfaces->uuselftest);
+            }
+            return ($names['uuselftest'] ?? null) === 'WG_TEST' && !isset(uu_interface_names()['uuselftest']);
+        }));
     uu_check($t, 'block table: no addresses without the table',
         $s['block_table']['table'] !== null || $s['block_table']['addresses'] === []);
     /* an evaluation snapshot under the test settings, which the VM does not render rules for: a record made for

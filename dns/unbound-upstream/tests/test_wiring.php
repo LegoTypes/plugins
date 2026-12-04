@@ -1125,13 +1125,15 @@ VOLT;
         }
     }
     $s9Docs = $s9['docs'] ?? [null, null];
+    /* the saved settings' rules decide whether the recorded address has a footprint block: in block only */
+    $blocks = uu_settings()['rules_mode'] === UU_RULES_BLOCK;
     if ($s9 !== null && $s9['between'] !== []) {
         printf("  plugin log lines between the marks: %s\n", implode(' | ', array_slice($s9['between'], 0, 3)));
     }
     uu_check($t, '(s9) status twice over a version 5 tunnel-mode file prints its mode, member, last switch and footprint, '
         . 'the same both times',
         is_array($s9Docs[0]) && $s9Docs[0] === $s9Docs[1] && $s9Docs[0]['mode'] === 'tunnel'
-        && $s9Docs[0]['member'] === 'wg-a' && $s9Docs[0]['footprint'] === '10.2.0.1'
+        && $s9Docs[0]['member'] === 'wg-a' && $s9Docs[0]['footprint'] === ($blocks ? '10.2.0.1' : null)
         && $s9Docs[0]['last_switch']['to'] === 'wg-a' && $s9Docs[0]['resolver'] === uu_settings()['default']);
     uu_check($t, '(s9) …without a plugin log line between the marks, and the file\'s bytes and modification time unchanged',
         $s9 !== null && $s9['between'] === [] && $s9['same']);
@@ -1143,18 +1145,24 @@ VOLT;
     $l6 = ($s9Doc['addresses'] ?? null) === ['10.2.0.1'] && array_keys($s9Doc['routes'] ?? []) === ['10.2.0.1']
         && is_array($entry) && array_keys($entry) === ['present', 'gateway', 'interface', 'reject', 'ours', 'flags',
             'footprint']
-        && is_array($entry['flags']) && $entry['footprint'] === true;
+        && is_array($entry['flags']) && $entry['footprint'] === $blocks;
     if (!$l6) {
         printf("  resolver %s, addresses %s, route %s, routes %s\n", json_encode($s9Doc['resolver'] ?? null),
             json_encode($s9Doc['addresses'] ?? null), json_encode($s9Doc['route'] ?? null),
             json_encode($s9Doc['routes'] ?? null));
     }
     uu_check($t, '(l6) status over the version 5 file: its one address with its route as the status reads one, a '
-        . 'footprint while the plugin is disabled', $l6);
+        . 'footprint while the plugin is disabled, in block', $l6);
 
     $state = json_decode(trim((string)shell_exec('/usr/local/sbin/configctl unboundupstream state')), true);
     uu_check($t, 'configctl state returns the status JSON', is_array($state) && isset($state['mode'], $state['members'])
         && $state['enabled'] === false);
+    uu_check($t, 'configctl state carries the rules with the saved settings\' mode, beside the mode pollers read',
+        is_array($state) && in_array($state['mode'] ?? null, ['tunnel', 'fallback'], true)
+        && array_keys($state['rules'] ?? []) === ['state', 'problems', 'verified_at', 'mode', 'summary', 'leftovers',
+            'rows', 'monitors']
+        && $state['rules']['mode'] === uu_settings()['rules_mode']
+        && $state['rules_loaded'] === ($state['rules']['state'] === 'loaded'));
     $expected = is_array($state['addresses'] ?? null) ? $state['addresses'] : [];
     if (is_string($state['resolver'] ?? null) && $state['resolver'] !== '' && !in_array($state['resolver'], $expected,
         true)) {
