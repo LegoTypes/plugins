@@ -28,7 +28,7 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * The live snapshot against the test VM's gateways. Runs only where core and the VM's
- * proton_test_grp exist; elsewhere it registers a suite that skips. Read-only, except that a snapshot makes the
+ * wg_test_grp exist; elsewhere it registers a suite that skips. Read-only, except that a snapshot makes the
  * plugin's run directory 0700 if it is missing or another mode, and that two cases store the plugin's fail-closed
  * settings, and its rules' switches, in the configuration object only (never saved) and put them back.
  */
@@ -44,8 +44,8 @@ uu_register_suite('snapshot_vm', function (): int {
     return uu_tally_report('snapshot_vm', $t);
     }
     uu_load_core();
-    if (!isset((new \OPNsense\Routing\GatewayGroups())->getGroupsConfig()['proton_test_grp'])) {
-        printf("[SKIP] snapshot_vm: the test VM's proton_test_grp is not configured\n");
+    if (!isset((new \OPNsense\Routing\GatewayGroups())->getGroupsConfig()['wg_test_grp'])) {
+        printf("[SKIP] snapshot_vm: the test VM's wg_test_grp is not configured\n");
         return uu_tally_report('snapshot_vm', $t);
     }
     /* a repeat the settings form now refuses, saved before it did, still runs: the scripts read the set once */
@@ -109,7 +109,7 @@ uu_register_suite('snapshot_vm', function (): int {
             }
             return $ok;
         }));
-    $settings = ['enabled' => true, 'dry_run' => true, 'group' => 'proton_test_grp',
+    $settings = ['enabled' => true, 'dry_run' => true, 'group' => 'wg_test_grp',
                  'default' => '10.2.0.1', 'rows' => [], 'failback_delay' => 120,
                  'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => [], 'rules_mode' => 'block',
                  'saved_at' => null];

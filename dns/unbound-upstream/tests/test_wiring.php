@@ -668,7 +668,7 @@ VOLT;
      * only, with the controller's save counted instead of run (the controller's own validation and actions, only save()
      * replaced), so no case and no broken action writes config.xml: search lists a row with its member's name, get
      * reads it, add and set refuse what fails validation, del finds no row by an unknown id. Then, with the plugin
-     * enabled on proton_test_grp in memory, every row change is checked against the whole model as a Save is: a
+     * enabled on wg_test_grp in memory, every row change is checked against the whole model as a Save is: a
      * non-member's row, a second row for one gateway (the message lands on the other row) and a delete that leaves a
      * member with no resolver are refused unsaved; a member's row and a delete that leaves the model valid are saved.
      * The stub has no write path; config.xml's md5 across the block is the guard that fails should anything write it,
@@ -752,7 +752,7 @@ VOLT;
         $groupUuid = '';
         $memberNames = [];
         foreach ((new \OPNsense\Routing\GatewayGroups())->gateway_group->iterateItems() as $key => $g) {
-            if ($g->name->getValue() === 'proton_test_grp') {
+            if ($g->name->getValue() === 'wg_test_grp') {
                 $groupUuid = (string)$key;
                 foreach (['item', 'item2', 'item3', 'item4', 'item5'] as $tier) {
                     foreach (explode(',', $g->$tier->getValue()) as $entry) {

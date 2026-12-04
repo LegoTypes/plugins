@@ -327,7 +327,7 @@ uu_register_suite('model', function (): int {
         }));
     uu_check($t, 'model: Save names a listed network overlapping a member\'s live net',
         uu_try_case(function () use ($netField): bool {
-            $group = uu_test_model_group_uuid('proton_test_grp');
+            $group = uu_test_model_group_uuid('wg_test_grp');
             $gateways = (new \OPNsense\Routing\Gateways())->gatewaysIndexedByName(true);
             $id = (string)($gateways['wg-test-429']['interface'] ?? '');
             $device = \OPNsense\UnboundUpstream\UnboundUpstream::interfaceDevices()[$id] ?? '';
@@ -354,7 +354,7 @@ uu_register_suite('model', function (): int {
             === ['Resolver 2001:db8::50 lies inside the static route 2001:DB8::0050.']));
     uu_check($t, 'model: the static-route refusal reads a route\'s length as core does, leading zeros included',
         uu_try_case(fn (): bool => \OPNsense\UnboundUpstream\UnboundUpstream::resolverProblems('192.0.2.5',
-            'proton_test_grp', 'inet', true, [], ['192.0.2.0/024'])
+            'wg_test_grp', 'inet', true, [], ['192.0.2.0/024'])
             === ['Resolver 192.0.2.5 lies inside the static route 192.0.2.0/024.']
             && \OPNsense\UnboundUpstream\UnboundUpstream::resolverProblems('2001:db8::5', 'uu_far6_grp', 'inet6',
                 true, [], ['2001:db8::/0064'])
@@ -408,7 +408,7 @@ uu_register_suite('model', function (): int {
         . 'own address.';
     uu_check($t, 'model: Save refuses Unbound\'s Outgoing Network Interfaces while enabled, not while disabled',
         uu_try_case(function () use ($outgoing): bool {
-            $set = ['gateway_group' => uu_test_model_group_uuid('proton_test_grp'), 'resolver' => '10.2.0.1'];
+            $set = ['gateway_group' => uu_test_model_group_uuid('wg_test_grp'), 'resolver' => '10.2.0.1'];
             $on = [];
             $off = [];
             $ok = uu_test_model_with_unbound(function (\OPNsense\Unbound\Unbound $u): callable {
@@ -447,7 +447,7 @@ uu_register_suite('model', function (): int {
     uu_check($t, 'model: Save refuses a root forward to a member\'s resolver on the field the address came from, both '
         . 'families',
         uu_try_case(function (): bool {
-            $v4 = uu_test_model_group_uuid('proton_test_grp');
+            $v4 = uu_test_model_group_uuid('wg_test_grp');
             $v6 = uu_test_model_group_uuid('uu_far6_grp');
             $gwA = uu_test_model_gateway_uuid('wg-far-a-ipv6');
             $gwB = uu_test_model_gateway_uuid('wg-far-b-ipv6');
@@ -616,11 +616,11 @@ uu_register_suite('model', function (): int {
         uu_try_case(fn (): bool => $migrates(null, '0')));
     uu_check($t, 'migration 1.1.0: a 1.0.0 section with an empty group (never set up): Enabled off',
         uu_try_case(fn (): bool => $migrates(uu_test_model_section('0', '1', ''), '0')));
-    $group = uu_test_model_group_uuid('proton_test_grp');
+    $group = uu_test_model_group_uuid('wg_test_grp');
     foreach (['a group set and enabled' => ['1', '0'], 'a group set and disabled' => ['0', '0'],
               'a group set and dry run on' => ['1', '1']] as $what => [$on, $dry]) {
         if ($group === '') {
-            printf("  no proton_test_grp on this box: not run\n");
+            printf("  no wg_test_grp on this box: not run\n");
             uu_check($t, "migration 1.1.0: $what: skipped, no gateway group here", true);
             continue;
         }
@@ -680,13 +680,13 @@ uu_register_suite('model', function (): int {
         in_array('gateway_group', uu_test_model_refused(['enabled' => '1', 'gateway_group' => $uuid, 'resolver' => '10.2.0.1']), true)
     );
 
-    $v4 = uu_test_model_group_uuid('proton_test_grp');
+    $v4 = uu_test_model_group_uuid('wg_test_grp');
     $v6 = uu_test_model_group_uuid('uu_far6_grp');
     $gw429 = uu_test_model_gateway_uuid('wg-test-429');
     $gwA = uu_test_model_gateway_uuid('wg-far-a-ipv6');
     $gwB = uu_test_model_gateway_uuid('wg-far-b-ipv6');
     if ($v4 === '' || $v6 === '' || $gw429 === '' || $gwA === '' || $gwB === '') {
-        uu_check($t, 'model: the Proton and far-end groups and gateways are not on this box (base missing)', false);
+        uu_check($t, 'model: the WireGuard and far-end groups and gateways are not on this box (base missing)', false);
         return uu_tally_report('model', $t);
     }
     uu_check(
@@ -715,15 +715,15 @@ uu_register_suite('model', function (): int {
         \OPNsense\UnboundUpstream\UnboundUpstream::resolverProblems($addr, $group, $family, $v6, $mon, $nets);
     $linkLocal = 'Enter a resolver address that is not link-local, multicast, loopback or unspecified.';
     $v6Group = 'The group uu_far6_grp is IPv6; its resolvers must be IPv6 addresses.';
-    $v4Group = 'The group proton_test_grp is IPv4; its resolvers must be IPv4 addresses.';
+    $v4Group = 'The group wg_test_grp is IPv4; its resolvers must be IPv4 addresses.';
 
     uu_check(
         $t,
         'resolverProblems: an IPv6 address in an IPv6 group has none; an IPv4 one gets exactly the IPv6-group message, and the reverse',
         $problems('2001:db8:a::53', 'uu_far6_grp', 'inet6', true, [], []) === []
             && $problems('192.0.2.53', 'uu_far6_grp', 'inet6', true, [], []) === [$v6Group]
-            && $problems('192.0.2.53', 'proton_test_grp', 'inet', true, [], []) === []
-            && $problems('2001:db8:a::53', 'proton_test_grp', 'inet', true, [], []) === [$v4Group]
+            && $problems('192.0.2.53', 'wg_test_grp', 'inet', true, [], []) === []
+            && $problems('2001:db8:a::53', 'wg_test_grp', 'inet', true, [], []) === [$v4Group]
     );
     $bad = ['fe80::1' => 'inet6', '169.254.0.1' => 'inet', 'ff02::1' => 'inet6', '224.0.0.251' => 'inet', '::' => 'inet6',
         '0.0.0.0' => 'inet', '::1' => 'inet6', '127.0.0.53' => 'inet', '::ffff:192.0.2.1' => 'inet6',
@@ -740,22 +740,22 @@ uu_register_suite('model', function (): int {
     uu_check(
         $t,
         'resolverProblems: multicast is exactly 224.0.0.0/4; 240.0.0.1 is left to the other checks',
-        $problems('240.0.0.1', 'proton_test_grp', 'inet', true, [], []) === []
-            && $problems('223.255.255.255', 'proton_test_grp', 'inet', true, [], []) === []
+        $problems('240.0.0.1', 'wg_test_grp', 'inet', true, [], []) === []
+            && $problems('223.255.255.255', 'wg_test_grp', 'inet', true, [], []) === []
     );
     uu_check(
         $t,
         'resolverProblems: an IPv6 address while IPv6 is not allowed gets the IPv6-allowed message; IPv4 does not',
         $problems('2001:db8:a::53', 'uu_far6_grp', 'inet6', false, [], [])
             === ['Unbound does not use IPv6 while IPv6 is not allowed.']
-            && $problems('192.0.2.53', 'proton_test_grp', 'inet', false, [], []) === []
+            && $problems('192.0.2.53', 'wg_test_grp', 'inet', false, [], []) === []
     );
     uu_check(
         $t,
         'resolverProblems: a gateway monitor equal to the resolver is refused in canonical form, both families',
         $problems('2001:db8:a::53', 'uu_far6_grp', 'inet6', true, ['g' => '2001:DB8:A:0::53'], [])
             === ['Resolver 2001:db8:a::53 is the monitor address of gateway g.']
-            && $problems('10.2.0.1', 'proton_test_grp', 'inet', true, ['g' => '10.2.0.1'], [])
+            && $problems('10.2.0.1', 'wg_test_grp', 'inet', true, ['g' => '10.2.0.1'], [])
             === ['Resolver 10.2.0.1 is the monitor address of gateway g.']
             && $problems('2001:DB8:A:0::53', 'uu_far6_grp', 'inet6', true, ['g' => '2001:db8:a::53'], [])
             === ['Resolver 2001:db8:a::53 is the monitor address of gateway g.']
@@ -768,12 +768,12 @@ uu_register_suite('model', function (): int {
         'resolverProblems: a static route holding the resolver is refused, both families, and not the other family',
         $problems('2001:db8:a::53', 'uu_far6_grp', 'inet6', true, [], ['2001:db8:a::/48'])
             === ['Resolver 2001:db8:a::53 lies inside the static route 2001:db8:a::/48.']
-            && $problems('10.2.0.1', 'proton_test_grp', 'inet', true, [], ['10.2.0.0/24'])
+            && $problems('10.2.0.1', 'wg_test_grp', 'inet', true, [], ['10.2.0.0/24'])
             === ['Resolver 10.2.0.1 lies inside the static route 10.2.0.0/24.']
             && $problems('2001:0db8:a::0053', 'uu_far6_grp', 'inet6', true, [], ['2001:db8:a::/48'])
             === ['Resolver 2001:db8:a::53 lies inside the static route 2001:db8:a::/48.']
             && $problems('2001:db8:a::53', 'uu_far6_grp', 'inet6', true, [], ['10.2.0.0/24']) === []
-            && $problems('10.2.0.1', 'proton_test_grp', 'inet', true, [], ['2001:db8:a::/48']) === []
+            && $problems('10.2.0.1', 'wg_test_grp', 'inet', true, [], ['2001:db8:a::/48']) === []
     );
 
     $far = ['enabled' => '1', 'gateway_group' => $v6];

@@ -223,14 +223,14 @@ uu_register_suite('render_vm', function (): int {
     }
 
     /* (r6) the saved model's rows reach the render by each gateway's UUID: a child php enables the plugin on the VM's
-     * proton_test_grp with the Default and rows (gateway name => address) in its own copy of the configuration, never
+     * wg_test_grp with the Default and rows (gateway name => address) in its own copy of the configuration, never
      * saved, and returns what the render would render. $nodes are settings that replace those */
     $wantedOf = function (string $default, array $rows, array $nodes = []): ?array {
         $code = 'require "config.inc"; require "/usr/local/opnsense/mvc/script/load_phalcon.php"; '
             . 'require $argv[1]; require dirname($argv[1]) . "/views.php"; $rows = json_decode($argv[3], true); '
             . '$recs = (new \\OPNsense\\Routing\\Gateways())->gatewaysIndexedByName(true); $group = ""; '
             . 'foreach ((new \\OPNsense\\Routing\\GatewayGroups())->gateway_group->iterateItems() as $k => $g) { '
-            . 'if ($g->name->getValue() === "proton_test_grp") { $group = (string)$k; } } '
+            . 'if ($g->name->getValue() === "wg_test_grp") { $group = (string)$k; } } '
             . '$m = new \\OPNsense\\UnboundUpstream\\UnboundUpstream(); '
             . '$m->setNodes(json_decode($argv[4], true) + ["enabled" => "1", "gateway_group" => $group, '
             . '"resolver" => $argv[2], "rules_create" => "1", "rules_enabled" => "1"]); '
