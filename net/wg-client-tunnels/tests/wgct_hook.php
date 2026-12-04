@@ -26,7 +26,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * VM test for the filter hook's fallback to the footprint, and for what else the inc registers with core.
- * Root on the disposable test VM only (vm_selftest.sh), never on a firewall. It loads the working tree's
+ * Root on the disposable test VM only, never on a firewall. It loads the working tree's
  * plugins.inc.d/wgclienttunnels.inc beside a stub \OPNsense\Firewall\Plugin that only records what is
  * registered, and calls wgclienttunnels_firewall_at() with a temporary library, footprint and run directory,
  * so no plugin state, pf or config is touched. The hook logs to the WireGuard log, so log counts are of the lines between a marker this test

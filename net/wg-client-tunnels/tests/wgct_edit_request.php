@@ -27,8 +27,8 @@
  *
  * Test VM only, never a firewall: the plugin's Edit request (tunnel.php --json edit reads it on stdin) that turns a
  * tunnel's IPv6 on or off. It carries the instance's own key and endpoint, with its IPv4 tunnel addresses and ADDR6
- * added (on) or not (off), as a replacement config. wgct_api.sh runs it; the VM harness's vmh.php `edit` loads it
- * for wgct_edit_request().
+ * added (on) or not (off), as a replacement config. wgct_api.sh runs it; the scripts that drive the test machine
+ * load it for wgct_edit_request().
  *
  * Usage: wgct_edit_request.php NAME on|off ADDR6 [MONITOR6]   prints the request's JSON
  */

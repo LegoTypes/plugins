@@ -30,7 +30,7 @@ declare(strict_types=1);
 
 /*
  * The plugin's entry scripts as the box runs them, and the package scripts as the package ships them. Needs the test
- * VM: the suite runs from vm_selftest.sh, where core's files exist (evaluate.php loads core's script/load_phalcon.php),
+ * VM: the suite runs there, where core's files exist (evaluate.php loads core's script/load_phalcon.php),
  * and runs the tree's own scripts with the VM's php. Changes nothing lasting.
  */
 
@@ -145,7 +145,7 @@ wf_register_suite('wiring', function (): int {
             trim($r['out']) === '' ? '(none)' : trim($r['out']), $mount === '' ? '(not read)' : $mount,
             $settings === false ? '(not read)' : (isset($settings->items->held) ? 'declares held' : 'no held'));
     }
-    /* the package scripts as the package ships them (vm_selftest.sh uploads them beside src/): pkg's payload check
+    /* the package scripts as the package ships them (on the test machine they are beside src/): pkg's payload check
      * refuses anything but printable ASCII with a final newline */
     $scripts = [];
     foreach (['+PRE_DEINSTALL.pre', '+POST_DEINSTALL.post', '+POST_INSTALL.pre', '+POST_INSTALL.post'] as $name) {
@@ -386,8 +386,8 @@ wf_register_suite('wiring', function (): int {
     wf_check($t, "the tree's snapshot of WAN_DHCP and WAN_B with WAN_B's monitoring off carries each WAN's disabled and "
         . 'monitor_disable, and reads no judging drift', $ok);
     if (!$ok) {
-        printf("    exit %d, config.xml %s, output: %s\n", $r['rc'], $written ? 'WRITTEN: restore the VM to the '
-            . "'wan-failover base' checkpoint" : 'unchanged', trim($r['out']) === '' ? '(none)' : trim($r['out']));
+        printf("    exit %d, config.xml %s, output: %s\n", $r['rc'], $written ? 'WRITTEN: restore the test '
+            . "machine's snapshot" : 'unchanged', trim($r['out']) === '' ? '(none)' : trim($r['out']));
     }
     /* the package ships only what runs on the box: the test helper is under tests/, not src/ */
     $shipped = [];

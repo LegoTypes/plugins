@@ -27,9 +27,9 @@
 # VM test of the settings model's 3.0.0 -> 3.1.0 migration (the models are at 3.2.0 and 1.2.0, which core brings the
 # nodes to after it): the
 # managed list and the mirror's holds move from the settings model into the engine model. Root on the disposable
-# test VM only, never on a firewall, after vm_overlay.sh has put the 3.8 tree onto the installed package.
+# test VM only, never on a firewall, after the 3.8 tree has been put over the installed package.
 #
-# It rewrites /conf/config.xml for a few seconds, so vm_selftest.sh runs it last, after every suite that reads
+# It rewrites /conf/config.xml for a few seconds, so run it last, after every suite that reads
 # config. config.xml is backed up first and put back through core's Config::restoreBackup() at exit, even on
 # failure or a dropped session. The whole run holds the mirror's health.lock, so no mirror tick acts on a
 # 3.7_1-shaped config or releases the carried hold before it is checked.
@@ -167,7 +167,7 @@ foreach ($root->OPNsense->Gateways->gateway_item as $g) {
 }
 if (in_array('', $ids, true) || $opt === '' || $other6) {
     $cfg->unlock();
-    fwrite(STDERR, "rehearse or WAN_B is missing (vm_base.sh), or rehearse already has an IPv6 gateway of its own\n");
+    fwrite(STDERR, "rehearse or WAN_B is missing (the setup of the test machine makes them), or rehearse already has an IPv6 gateway of its own\n");
     exit(1);
 }
 /* the earlier scenario's staged IPv6 gateway goes; this scenario writes it again */

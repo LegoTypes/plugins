@@ -26,7 +26,7 @@
 #
 # VM test of what a package removal does:
 # `tunnel.php --json release-holds` and the plugin's +PRE_DEINSTALL.pre, +POST_DEINSTALL.post and +POST_INSTALL.pre, run
-# against the plugin vm_overlay.sh put onto the installed package. Root on the disposable test VM only, never on a
+# against the working tree, put over the installed package. Root on the disposable test VM only, never on a
 # firewall. The real `pkg delete` and `pkg add -f` halves run on the CI-built package, not here.
 #
 # The VM's tunnel `rehearse` is bound to WAN_B, the second VM WAN. A hold is taken the way the mirror takes one:
@@ -264,7 +264,7 @@ if ! cq=$(cron_quiesce); then
     printf '%s\n' "$cq" | sed 's/^/      | /'
 fi
 RGW=$($PHP "$T/fact.php" uuid rehearse)
-[ -n "$RGW" ] && [ -n "$($PHP "$T/fact.php" uuid WAN_B)" ] || { echo "[FAIL] rehearse or WAN_B is missing (vm_base.sh)"; exit 1; }
+[ -n "$RGW" ] && [ -n "$($PHP "$T/fact.php" uuid WAN_B)" ] || { echo "[FAIL] rehearse or WAN_B is missing (the setup of the test machine makes them)"; exit 1; }
 check "start: rehearse and WAN_B are not forced down, no hold record, WAN_DHCP not forced down, no removal marker" \
     "$(facts) $([ -e "$MARKER" ] && echo marker || echo none)" "0 0 0 0 none"
 check "start: no tick or reconcile started by cron is still pending" \
