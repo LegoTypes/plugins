@@ -168,13 +168,14 @@ function uu_rules_blocks_left(array $rows): bool
  *   unknown    pf could not be read
  *   leftover   blocks are in pf that the mode, or a plugin that is off or has no group, does not ask for, whatever
  *              rules a footprint has beside them
+ *   stale      a pass or a log-only rule is in pf that a plugin that is off or has no group does not ask for
  *   disabled   no rule, as the plugin is off; before verifying, as a plugin that is off never lists again
  *   no_group   no rule, as there is no gateway group, or it was not found
  *   verifying  the ruleset changed since the last verdict
  *   footprint  the only rules are those of an address the plugin last used
  *   blocking   in block, every block is in pf as written
  *   log        in log, the rules are in pf as written, and nothing else of the plugin's is
- *   stale      in log or off, a pass or a log-only rule that the settings no longer ask for is in pf
+ *   stale      also, in log or off, a pass or a log-only rule that the settings no longer ask for is in pf
  *   none       in off, no rule of the plugin's is in pf
  *   pending    a rule is not in pf, or not as written; or, in block and log, the settings name no address, so there is
  *              no rule to write
@@ -201,11 +202,11 @@ function uu_rules_summary(string $mode, bool $enabled, bool $groupFound, ?bool $
     if (uu_rules_blocks_left($rows) && ($mode !== UU_RULES_BLOCK || $setting === [])) {
         return 'leftover';
     }
-    if ($rendered === [] && !$enabled) {
-        return 'disabled';
-    }
-    if ($rendered === [] && !$groupFound) {
-        return 'no_group';
+    if ($rendered === [] && (!$enabled || !$groupFound)) {
+        if ($leftovers !== []) {
+            return 'stale';
+        }
+        return $enabled ? 'no_group' : 'disabled';
     }
     if ($checkState === 'verifying') {
         return 'verifying';
