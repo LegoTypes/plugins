@@ -28,7 +28,8 @@ declare(strict_types=1);
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * The text core's firewall plugin renders from the allow-list confs, in block and in log. Runs only where core's MVC
- * library is present (the test VM); elsewhere it registers a suite that skips.
+ * library is present: a disposable test VM, an OPNsense with the plugin's src/ put over the installed package and the
+ * gateway group wg_test_grp. Elsewhere it registers a suite that skips.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';

@@ -27,8 +27,9 @@ declare(strict_types=1);
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  *
- * The settings model: defaults and Save-time validation. Needs the OPNsense model
- * classes, so it runs only on the test VM (vm_selftest.sh) and reports a skip anywhere else.
+ * The settings model: defaults, Save-time validation and the migration. Needs core's model classes and the Phalcon
+ * extension, so it runs only on a disposable test VM: an OPNsense with the plugin's src/ put over the installed package,
+ * and the gateway groups wg_test_grp (IPv4) and uu_far6_grp (IPv6). Anywhere else it reports a skip.
  *
  * The suite does not write config.xml. Some cases change Unbound's settings, or the plugin's own section, in the
  * configuration object in memory and put them back (uu_test_model_with_unbound(), uu_test_model_with_section()), with
@@ -133,8 +134,8 @@ function uu_test_model_with_unbound(callable $change, callable $body): bool
         }
         $written = md5_file($config) !== $before;
         if ($written) {
-            printf("  config.xml was written while Unbound's settings were changed in memory: restore the VM to the "
-                . "'unbound-upstream base' checkpoint before anything else runs\n");
+            printf("  config.xml was written while Unbound's settings were changed in memory: restore the "
+                . "test VM's snapshot before anything else runs\n");
         }
     }
     return $ok && !$written;
@@ -184,8 +185,8 @@ function uu_test_model_with_section(?string $section, callable $body): bool
         }
         $written = md5_file($config) !== $before;
         if ($written) {
-            printf("  config.xml was written while the plugin's section was changed in memory: restore the VM to the "
-                . "'unbound-upstream base' checkpoint before anything else runs\n");
+            printf("  config.xml was written while the plugin's section was changed in memory: restore the "
+                . "test VM's snapshot before anything else runs\n");
         }
     }
     return $ok && !$written;

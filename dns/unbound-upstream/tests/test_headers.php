@@ -52,7 +52,8 @@ function uu_headers_licence(string $hooks): array
  * One row per file under $root that carries a copyright marker: the file's path below $root, the numbers of its
  * lines that are not exactly the handle's header, and whether the handle line is followed, line by line, by the
  * $licence lines after each line's comment prefix (" *", "#" or " #", then one space; a blank line is the prefix
- * alone); a file $read cannot read is a row with null for bad and false for licence.
+ * alone); a file $read cannot read is a row with null for bad and false for licence. $root's pkg-descr is left out: it
+ * has no header, and its changelog quotes the copyright line.
  *
  * @param list<string> $licence
  * @return list<array{path: string, bad: ?list<int>, licence: bool}>
@@ -62,7 +63,7 @@ function uu_headers_scan(string $root, callable $read, array $licence): array
     $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
     $paths = [];
     foreach ($files as $file) {
-        if ($file->isFile() && !$file->isLink()) {
+        if ($file->isFile() && !$file->isLink() && $file->getPathname() !== $root . '/pkg-descr') {
             $paths[] = $file->getPathname();
         }
     }
@@ -113,7 +114,7 @@ uu_register_suite('headers', function (): int {
             $m = 'Copyright ' . '(C)';
             $mk = ['ok.php' => "# $m 2026 cayossarian\n", 'lower.php' => '# ' . strtolower($m) . " 2026 cayossarian\n",
                    'spaced.php' => '# ' . str_replace(' ', '', $m) . " 2026 cayossarian\n", 'locked.php' => "# $m 2026 cayossarian\n",
-                   'none.txt' => "no marker here\n",
+                   'none.txt' => "no marker here\n", 'pkg-descr' => "* The header reads \"$m 2026 cayossarian\"\n",
                    'full.php' => "/*\n * $m 2026 cayossarian\n * All rights reserved.\n *\n * Redistribution.\n */\n",
                    'full.py' => "# $m 2026 cayossarian\n# All rights reserved.\n#\n# Redistribution.\n",
                    'full.volt' => "{#\n # $m 2026 cayossarian\n # All rights reserved.\n #\n # Redistribution.\n #}\n",
@@ -129,6 +130,7 @@ uu_register_suite('headers', function (): int {
             $has = array_column($rows, 'licence', 'path');
             uu_check($t, 'scan: the exact header passes, a file with no marker is not listed',
                 ($by['ok.php'] ?? null) === [] && !array_key_exists('none.txt', $by));
+            uu_check($t, 'scan: the tree\'s pkg-descr is left out', !array_key_exists('pkg-descr', $by));
             uu_check($t, 'scan: a lower-case marker is held to the exact header', ($by['lower.php'] ?? null) === [1]);
             uu_check($t, 'scan: a marker spelled without the space is held to the exact header', ($by['spaced.php'] ?? null) === [1]);
             uu_check($t, 'scan: a handle line followed by the full licence passes, in PHP, # and volt comments',

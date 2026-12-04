@@ -27,9 +27,10 @@ declare(strict_types=1);
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  *
- * The plugin's wiring on the test VM: the hook table, the hook order, the privileges,
- * configd's answers and the evaluate that Unbound's own start leads to (seen in configd's log). Needs the tree overlaid onto the VM (vm_overlay.sh) with the
- * plugin disabled; elsewhere it registers a suite that skips. Changes nothing lasting: it adds a minute job by hand
+ * The plugin's wiring on a disposable test VM: the hook table, the hook order, the privileges, configd's answers and
+ * the evaluate that Unbound's own start leads to (seen in configd's log). Needs an OPNsense with the plugin's src/ put
+ * over the installed package, configd restarted after that, the plugin disabled, and the gateway group wg_test_grp;
+ * elsewhere it registers a suite that skips. Changes nothing lasting: it adds a minute job by hand
  * for stop's cron restart to remove, runs one pluginctl unbound_start and one configctl unbound restart (reading
  * unbound.conf all the while), which restart Unbound, swaps a do-ip6 line of unbound.conf under the evaluate lock and
  * puts it back, writes two
@@ -97,7 +98,7 @@ function uu_test_unbound_menu(string $file): array
 
 /**
  * configd's log, every daily file: latest.log can still point at an earlier day's file (syslog-ng moves it on the
- * next rotation, and a VM restored from a checkpoint crosses midnight UTC without one).
+ * next rotation, and a VM restored from a snapshot crosses midnight UTC without one).
  */
 function uu_test_configd_log(): string
 {
@@ -231,8 +232,8 @@ function uu_test_clear_of_tick(int $margin): bool
 function uu_test_config_written_line(string $plugin, string $backup): string
 {
     return 'config.xml was written during the resolver actions and is left written (its plugin settings now read '
-        . (string)preg_replace('/\s+/', ' ', $plugin) . "; the write's backup is $backup): restore the VM to the "
-        . "'unbound-upstream base' checkpoint before anything else runs";
+        . (string)preg_replace('/\s+/', ' ', $plugin) . "; the write's backup is $backup): restore the "
+        . "test VM's snapshot before anything else runs";
 }
 
 uu_register_suite('wiring', function (): int {
@@ -672,7 +673,7 @@ VOLT;
      * non-member's row, a second row for one gateway (the message lands on the other row) and a delete that leaves a
      * member with no resolver are refused unsaved; a member's row and a delete that leaves the model valid are saved.
      * The stub has no write path; config.xml's md5 across the block is the guard that fails should anything write it,
-     * naming the backup the write left and the restore of the VM's base checkpoint that must come first */
+     * naming the backup the write left and the restore of the VM's snapshot that must come first */
     $ctl = null;
     $config = '/conf/config.xml';
     $configBefore = md5_file($config);
@@ -829,10 +830,10 @@ VOLT;
     uu_check($t, '(l5) config.xml was not written by the resolver actions', $configChanged === false);
     $written = uu_test_config_written_line("<UnboundUpstream>\n  <enabled>1</enabled>\n</UnboundUpstream>",
         '/conf/backup/config-1793000000.0001.xml');
-    uu_check($t, '(l5) the guard\'s line, should it fire, names the backup the write left and the restore of the base '
-        . 'checkpoint that must come before anything else',
+    uu_check($t, '(l5) the guard\'s line, should it fire, names the backup the write left and the restore of the '
+        . 'VM\'s snapshot that must come before anything else',
         str_contains($written, "the write's backup is /conf/backup/config-1793000000.0001.xml")
-        && str_contains($written, "restore the VM to the 'unbound-upstream base' checkpoint before anything else runs")
+        && str_contains($written, "restore the test VM's snapshot before anything else runs")
         && str_contains($written, '<UnboundUpstream> <enabled>1</enabled> </UnboundUpstream>'));
     $gwOption = $ctl['get']['resolver']['gateway'][$ctl['gateway'] ?? ''] ?? null;
     uu_check($t, '(l5) search_resolver lists the row with its member\'s name and address and searches both; '

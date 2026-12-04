@@ -20,8 +20,7 @@ Get the source of OPNsense, whose classes some suites use:
 git clone --depth 1 --branch 26.7.8 https://github.com/opnsense/core ../opnsense-core-26.7.8
 ```
 
-Use this tag. From 26.7.9 on, core's rule registry takes one more argument than the stand-in in `test_render.php`, and PHP
-stops there with a fatal error. The plugin itself runs on both.
+The suites also run on the later releases of 26.7, up to 26.7.10.
 
 Build an image with PHP, Python and GNU `timeout`, which the plugin calls:
 
@@ -74,9 +73,6 @@ One case fails in a container, always, so the command exits with 1:
 
 It needs FreeBSD's `/dev/tun`. The run is good when this is the only `[FAIL]` line and the `views` summary, the last one,
 is there.
-
-The command copies `src`, `tests` and the package scripts, and not `pkg-descr`. `test_headers.php` reads every file beside
-it, and the changelog in `pkg-descr` quotes the copyright line, which the test takes for a header.
 
 On a Mac, Docker can read only the directories that it shares, so keep both checkouts in one of them.
 
