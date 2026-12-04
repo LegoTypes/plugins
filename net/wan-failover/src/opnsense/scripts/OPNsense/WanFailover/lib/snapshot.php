@@ -62,34 +62,102 @@ function wf_route_get(string $dst): array
 }
 
 /**
- * /sbin/pfctl with $args and no shell: its stdout, its stderr kept apart (in a temporary file, so a long listing cannot
- * block on a full pipe), and its exit status. A pfctl that cannot be started, or no temporary file for its stderr, is a
- * failed run (rc -1). Every pf listing the snapshot and the failback gate read comes through here (wf_pf_listing()).
+ * /sbin/pfctl with $args and no shell: its stdout, its stderr kept apart, and its exit status. A pfctl that cannot be
+ * started, or whose output cannot be read, is a failed run (rc -1). Every pf listing the snapshot and the failback gate
+ * read comes through here (wf_pf_listing()).
  *
  * @param list<string> $args
  * @return array{out: string, err: string, rc: int}
  */
 function wf_pfctl_run(array $args): array
 {
-    $errFile = tempnam(sys_get_temp_dir(), 'wf_pfctl');
-    if ($errFile === false) {
-        return ['out' => '', 'err' => 'pfctl: no temporary file for its stderr', 'rc' => -1];
+    return wf_command_run(array_merge(['/sbin/pfctl'], $args));
+}
+
+/**
+ * A command and its arguments, run without a shell and with an empty stdin. stdout and stderr have a pipe each, and what is
+ * there is read from both until both are at their end, so a long output on one cannot block on a full pipe while the other is
+ * waited for. No file is made, so it also runs with a full disk.
+ *
+ * When the pipes cannot be read to their end, the command is ended and the run is a failed one (rc -1): a short listing with
+ * the exit status 0 would pass for a whole one.
+ *
+ * @param non-empty-list<string> $command
+ * @param ?callable(array<int, resource>): ?array<int, resource> $wait null for wf_wait_readable()
+ * @return array{out: string, err: string, rc: int} rc: the exit status, or the number of the signal that ended the command
+ */
+function wf_command_run(array $command, ?callable $wait = null): array
+{
+    $wait ??= 'wf_wait_readable';
+    $name = basename($command[0]);
+    $open = [];
+    $proc = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $open);
+    if (!is_resource($proc)) {
+        return ['out' => '', 'err' => "{$name}: could not be started", 'rc' => -1];
     }
+    $text = [1 => '', 2 => ''];
     try {
-        $pipes = [];
-        $proc = proc_open(array_merge(['/sbin/pfctl'], $args),
-            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $errFile, 'w']], $pipes);
-        if (!is_resource($proc)) {
-            return ['out' => '', 'err' => 'pfctl: could not be started', 'rc' => -1];
+        while ($open !== []) {
+            $ready = $wait($open);
+            if ($ready === null) {
+                break;
+            }
+            foreach ($ready as $n => $pipe) {
+                $part = fread($pipe, 65536);
+                if ($part === false) {
+                    break 2;
+                }
+                $text[$n] .= $part;
+                if (feof($pipe)) {
+                    fclose($pipe);
+                    unset($open[$n]);
+                }
+            }
         }
-        $out = (string)stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-        $rc = proc_close($proc);
-        $err = (string)file_get_contents($errFile);
     } finally {
-        unlink($errFile);
+        $whole = $open === [];
+        if (!$whole) {
+            /* SIGKILL, as proc_close() waits for its end */
+            proc_terminate($proc, 9);
+            array_map('fclose', $open);
+        }
+        $rc = proc_close($proc);
     }
-    return ['out' => $out, 'err' => $err, 'rc' => $rc];
+    return $whole ? ['out' => $text[1], 'err' => $text[2], 'rc' => $rc]
+        : ['out' => '', 'err' => "{$name}: its output could not be read", 'rc' => -1];
+}
+
+/**
+ * Wait until one of the streams has something to read or is at its end. stream_select() says only in its warning why it
+ * failed, so the warning is taken here and not logged.
+ *
+ * @param non-empty-array<int, resource> $streams
+ * @return ?array<int, resource> those, under their keys; none when a signal interrupted the wait, null when it failed
+ */
+function wf_wait_readable(array $streams): ?array
+{
+    $warning = '';
+    set_error_handler(function (int $level, string $message) use (&$warning): bool {
+        $warning = $message;
+        return true;
+    });
+    try {
+        $write = null;
+        $except = null;
+        $count = stream_select($streams, $write, $except, null);
+    } finally {
+        restore_error_handler();
+    }
+    if ($count === false) {
+        return wf_select_interrupted($warning) ? [] : null;
+    }
+    return $streams;
+}
+
+/** Whether stream_select()'s warning names a signal as the reason: errno 4, EINTR. */
+function wf_select_interrupted(string $warning): bool
+{
+    return str_contains($warning, 'Unable to select [4]:');
 }
 
 /** pf's ruleset checksum (wf_pf_checksum()), or null when pfctl fails or prints none. */

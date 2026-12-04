@@ -36,33 +36,149 @@ declare(strict_types=1);
 require_once __DIR__ . '/selftest.php';
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/WanFailover/lib/parsers.php';
 
+const WF_T_SNAPSHOT = __DIR__ . '/../src/opnsense/scripts/OPNsense/WanFailover/lib/snapshot.php';
+
 /**
- * Loads snapshot.php without OPNsense: empty files stand in for the core files it loads, as the functions tested here call
- * nothing of core's.
+ * Calls $use with a directory of empty files that stand in for the core files snapshot.php loads, as the functions tested here
+ * call nothing of core's.
+ *
+ * @param callable(string): void $use
  */
-function wf_t_load_snapshot(): void
+function wf_t_with_core_files(callable $use): void
 {
-    if (function_exists('wf_gateway_read')) {
-        return;
-    }
     $dir = sys_get_temp_dir() . '/wf_snapshot_' . bin2hex(random_bytes(6));
     $core = ['config.inc', 'util.inc', 'interfaces.inc', 'plugins.inc.d/dpinger.inc'];
     mkdir($dir . '/plugins.inc.d', 0700, true);
-    $was = (string)get_include_path();
     try {
         foreach ($core as $file) {
             file_put_contents("{$dir}/{$file}", "<?php\n");
         }
-        set_include_path($dir . PATH_SEPARATOR . $was);
-        require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/WanFailover/lib/snapshot.php';
+        $use($dir);
     } finally {
-        set_include_path($was);
         foreach ($core as $file) {
             @unlink("{$dir}/{$file}");
         }
         rmdir($dir . '/plugins.inc.d');
         rmdir($dir);
     }
+}
+
+/** Loads snapshot.php without OPNsense. */
+function wf_t_load_snapshot(): void
+{
+    if (function_exists('wf_gateway_read')) {
+        return;
+    }
+    wf_t_with_core_files(function (string $dir): void {
+        $was = (string)get_include_path();
+        try {
+            set_include_path($dir . PATH_SEPARATOR . $was);
+            require_once WF_T_SNAPSHOT;
+        } finally {
+            set_include_path($was);
+        }
+    });
+}
+
+/**
+ * The runner of pfctl, with PHP programs in its place.
+ *
+ * @param array{fail: int, total: int} $t
+ */
+function wf_t_command_run(array &$t): void
+{
+    $php = fn (string $code): array => [PHP_BINARY, '-n', '-r', $code];
+    /* 1 KB of a text's own character and number, so a lost, doubled or moved piece shows */
+    $piece = '$p = fn (string $c, int $i): string => str_pad("{$c}{$i} ", 1023, $c) . "\n"; ';
+    $text = fn (string $c, int $from, int $to): string
+        => implode('', array_map(fn (int $i): string => str_pad("{$c}{$i} ", 1023, $c) . "\n", range($from, $to - 1)));
+    $same = function (array $r, string $out, string $err, int $rc = 0): bool {
+        if ($r === ['out' => $out, 'err' => $err, 'rc' => $rc]) {
+            return true;
+        }
+        printf("    out %d of %d bytes, err %d of %d bytes, rc %d: %s\n", strlen($r['out']), strlen($out), strlen($r['err']),
+            strlen($err), $r['rc'], substr($r['err'], 0, 200));
+        return false;
+    };
+    $resources = fn (): array => [count(get_resources('stream')), count(get_resources('process'))];
+    $before = $resources();
+
+    $o = $text('o', 0, 4096);
+    $e = $text('e', 0, 1024);
+    wf_check($t, 'a command: 4 MB on stdout and 1 MB on stderr, in turns, are each whole and apart', $same(wf_command_run($php($piece
+        . 'for ($i = 0; $i < 4096; $i++) { fwrite(STDOUT, $p("o", $i)); if ($i % 4 === 0) { fwrite(STDERR, $p("e", intdiv($i, 4))); } }')), $o, $e));
+    wf_check($t, 'a command: 1 MB on stderr before 4 MB on stdout, and the other way round, block nothing',
+        $same(wf_command_run($php($piece . 'for ($i = 0; $i < 1024; $i++) { fwrite(STDERR, $p("e", $i)); } '
+            . 'for ($i = 0; $i < 4096; $i++) { fwrite(STDOUT, $p("o", $i)); }')), $o, $e)
+        && $same(wf_command_run($php($piece . 'for ($i = 0; $i < 4096; $i++) { fwrite(STDOUT, $p("o", $i)); } '
+            . 'for ($i = 0; $i < 1024; $i++) { fwrite(STDERR, $p("e", $i)); }')), $o, $e));
+    wf_check($t, 'a command: 4 MB on stdout alone and 1 MB on stderr alone are whole',
+        $same(wf_command_run($php($piece . 'for ($i = 0; $i < 4096; $i++) { fwrite(STDOUT, $p("o", $i)); }')), $o, '')
+        && $same(wf_command_run($php($piece . 'for ($i = 0; $i < 1024; $i++) { fwrite(STDERR, $p("e", $i)); }')), '', $e));
+    $two = $text('o', 0, 2) . $text('o', 2, 1026);
+    wf_check($t, 'a command: stderr that is closed early does not end stdout, and the other way round',
+        $same(wf_command_run($php($piece . 'fwrite(STDERR, "e"); fwrite(STDOUT, $p("o", 0) . $p("o", 1)); fclose(STDERR); usleep(100000); '
+            . 'for ($i = 2; $i < 1026; $i++) { fwrite(STDOUT, $p("o", $i)); }')), $two, 'e')
+        && $same(wf_command_run($php($piece . 'fwrite(STDOUT, "o"); fwrite(STDERR, $p("o", 0) . $p("o", 1)); fclose(STDOUT); usleep(100000); '
+            . 'for ($i = 2; $i < 1026; $i++) { fwrite(STDERR, $p("o", $i)); }')), 'o', $two));
+    wf_check($t, 'a command: its exit status is that of one which closed both and went on',
+        $same(wf_command_run($php('echo "x"; fclose(STDOUT); fclose(STDERR); usleep(200000); exit(3);')), 'x', '', 3));
+    wf_check($t, 'a command: exit statuses 0 and 1, and the number of the signal that ended it',
+        $same(wf_command_run(['/bin/sh', '-c', 'echo a; echo b >&2']), "a\n", "b\n")
+        && $same(wf_command_run(['/bin/sh', '-c', 'echo a; echo b >&2; exit 1']), "a\n", "b\n", 1)
+        && $same(wf_command_run(['/bin/sh', '-c', 'echo a; echo b >&2; kill -9 $$']), "a\n", "b\n", 9)
+        && $same(wf_command_run(['/bin/sh', '-c', 'echo a; kill -15 $$']), "a\n", '', 15));
+    wf_check($t, 'a command: no shell reads its arguments, and its stdin is empty',
+        $same(wf_command_run([...$php('echo json_encode([array_slice($argv, 1), stream_get_contents(STDIN)]);'), '--', 'a b', '$(x)', '']),
+            '[["a b","$(x)",""],""]', ''));
+    wf_check($t, 'a command that does not exist could not be started, by its name',
+        $same(@wf_command_run(['/nonexistent/pfctl', '-sr']), '', 'pfctl: could not be started', -1));
+
+    /* the wait: interrupted it goes on, and when it fails the run has failed */
+    $waits = 0;
+    $interrupted = function (array $open) use (&$waits): ?array {
+        return ++$waits % 2 === 1 ? [] : wf_wait_readable($open);
+    };
+    wf_check($t, 'a command: a wait that a signal interrupts is no end and no error', $same(wf_command_run($php($piece
+        . 'for ($i = 0; $i < 4096; $i++) { fwrite(STDOUT, $p("o", $i)); }'), $interrupted), $o, '') && $waits > 2);
+    $pidFile = (string)tempnam(sys_get_temp_dir(), 'wf_t_pid');
+    $waits = 0;
+    $at = microtime(true);
+    $r = wf_command_run($php('file_put_contents(' . var_export($pidFile, true) . ', getmypid()); echo "partial"; sleep(30);'),
+        function (array $open) use (&$waits): ?array {
+            return ++$waits > 1 ? null : wf_wait_readable($open);
+        });
+    $pid = (int)file_get_contents($pidFile);
+    unlink($pidFile);
+    exec("kill -0 {$pid} 2>&1", $said, $gone);
+    wf_check($t, 'a command: a wait that fails gives a failed run and no short output, and the command is ended',
+        $same($r, '', 'php: its output could not be read', -1) && $waits === 2 && $pid > 0 && $gone !== 0 && microtime(true) - $at < 10);
+    wf_check($t, 'a wait is interrupted only by a signal: any other error of stream_select() is a failure',
+        wf_select_interrupted('stream_select(): Unable to select [4]: Interrupted system call (max_fd=7)')
+        && !wf_select_interrupted('stream_select(): Unable to select [9]: Bad file descriptor (max_fd=4)')
+        && !wf_select_interrupted('stream_select(): Unable to select [22]: Invalid argument (max_fd=4)') && !wf_select_interrupted(''));
+    if (function_exists('pcntl_alarm')) {
+        $alarms = 0;
+        pcntl_async_signals(true);
+        pcntl_signal(SIGALRM, function () use (&$alarms): void { $alarms++; }, false);
+        pcntl_alarm(1);
+        $r = wf_command_run($php('echo "a"; sleep(2); echo "b"; fwrite(STDERR, "c");'));
+        pcntl_signal(SIGALRM, SIG_DFL);
+        wf_check($t, 'a command: a real signal while it is waited for changes nothing', $same($r, 'ab', 'c') && $alarms === 1);
+    }
+    wf_check($t, 'a command: no stream and no process is left behind', $resources() === $before);
+
+    /* a PHP of its own, as the temporary directory is read once */
+    wf_t_with_core_files(function (string $dir) use (&$t): void {
+        $code = 'set_include_path(' . var_export($dir, true) . '); require ' . var_export(WF_T_SNAPSHOT, true) . '; '
+            . 'echo json_encode([@tempnam(sys_get_temp_dir(), "x"), wf_command_run(["/bin/sh", "-c", "echo a; echo b >&2"])]);';
+        exec(escapeshellarg(PHP_BINARY) . ' -d log_errors=0 -d sys_temp_dir=/dev/null -r ' . escapeshellarg($code) . ' 2>&1', $out);
+        $ok = $out === ['[false,{"out":"a\n","err":"b\n","rc":0}]'];
+        wf_check($t, 'a command runs where no temporary file can be made', $ok);
+        if (!$ok) {
+            echo '    ', implode("\n    ", $out), "\n";
+        }
+    });
 }
 
 wf_register_suite('snapshot', function (): int {
@@ -193,5 +309,6 @@ wf_register_suite('snapshot', function (): int {
     wf_check($t, 'IPv6 read: one that throws is its error, and nothing else', $six === ['ipv6' => ['mode' => WF6_OFF, 'gateways' => [],
         'duplicates' => [], 'unresolved' => [], 'error' => 'no such ? field?'], 'drift' => []]
         && wf_ipv6_try(fn (): array => ['ipv6' => ['mode' => WF6_LOG], 'drift' => ['x']]) === ['ipv6' => ['mode' => WF6_LOG], 'drift' => ['x']]);
+    wf_t_command_run($t);
     return wf_tally_report('snapshot', $t);
 });
