@@ -287,7 +287,8 @@ uu_register_suite('render', function (): int {
     uu_check($t, 'the records read fails with no footprint: no rules, and one error naming the read alone',
         uu_scratch_case(function (string $dir) use ($render, $on): bool {
             $r = $render($dir . '/state.json', $on('192.0.2.9'), null);
-            return uu_footprints_from_state(uu_state_new(), null, []) === ['footprints' => [], 'problem' => null]
+            return uu_footprints_from_state(uu_state_new(), null, [], UU_RULES_BLOCK)
+                    === ['footprints' => [], 'problem' => null]
                 && $r['rules'] === [] && $r['logged'] === [['err', 'rules for the setting not rendered: cannot read '
                     . 'the gateway records: records unreadable']];
         }));
@@ -689,7 +690,7 @@ uu_register_suite('render', function (): int {
 
     /* the footprint reader itself: the first footprint, as one address was read before there were several */
     $first = fn (array $state, ?array $recs, array $setting): ?array
-        => uu_footprints_from_state($state, $recs, $setting)['footprints'][0] ?? null;
+        => uu_footprints_from_state($state, $recs, $setting, UU_RULES_BLOCK)['footprints'][0] ?? null;
     uu_check($t, 'footprint: none recorded is none',
         uu_try_case(fn (): bool => $first($stateOf(null, null), $records, [])
             === null));
@@ -702,11 +703,11 @@ uu_register_suite('render', function (): int {
     uu_check($t, '(r4) footprint: a route of the reject kind is no member route, even recorded on a member\'s device '
         . 'and next hop: its block only',
         uu_try_case(fn (): bool => uu_footprints_from_state($stateOf('192.0.2.1', ['kind' => 'reject',
-            'next_hop' => '192.0.2.2', 'if' => 'wg1']), $records, [])
+            'next_hop' => '192.0.2.2', 'if' => 'wg1']), $records, [], UU_RULES_BLOCK)
             === ['footprints' => [['resolver' => '192.0.2.1', 'interface' => '']], 'problem' => null]));
     uu_check($t, '(v7) footprint: a setting address in another spelling is still the setting\'s: no footprint',
         uu_try_case(fn (): bool => uu_footprints_from_state($stateOf('2001:db8:a::53', null), $records,
-            ['2001:DB8:A:0::53']) === ['footprints' => [], 'problem' => null]));
+            ['2001:DB8:A:0::53'], UU_RULES_BLOCK) === ['footprints' => [], 'problem' => null]));
     uu_check($t, 'footprint: a record on the device with another next hop is not the route\'s',
         uu_try_case(fn (): bool => $first($stateOf('192.0.2.1', ['kind' => 'member',
             'next_hop' => '192.0.2.3', 'if' => 'wg1']), $records, [])
@@ -871,19 +872,37 @@ uu_register_suite('render', function (): int {
             return $log['rules'] === $at([$fpPass, $fpLogConf('192.0.2.1', 'inet')]) && $log['logged'] === $line
                 && $block['rules'] === $at([$fpPass, $fpBlock]) && $block['logged'] === $line;
         }));
-    uu_check($t, 'the gateway records cannot be read: in log the footprint has its log-only rule alone, in off '
-        . 'nothing, and the error never says that DNS is blocked',
+    uu_check($t, 'the gateway records cannot be read: in log the footprint has its log-only rule alone, and the error '
+        . 'never says that DNS is blocked',
         uu_scratch_case(function (string $dir) use ($render, $recording, $on, $in, $at, $fpLogConf): bool {
             $read = 'rules for the setting not rendered: cannot read the gateway records: records unreadable; ';
             uu_state_save($dir . '/state.json', $recording(UU_RULES_BLOCK));
             $log = $render($dir . '/state.json', $in(UU_RULES_LOG, $on('192.0.2.9')), null);
-            $none = $render($dir . '/state.json', $in(UU_RULES_OFF, $on('192.0.2.9')), null);
             return $log['rules'] === $at([$fpLogConf('192.0.2.1', 'inet')]) && $log['tables'] === []
                 && $log['logged'] === [['err', $read . 'the plugin\'s rules block nothing, and all DNS to 192.0.2.1 is '
-                    . 'logged until a filter reload can read the gateway records']]
-                && $none['rules'] === [] && $none['tables'] === []
-                && $none['logged'] === [['err', $read . 'the plugin writes no firewall rules, so none is missing for '
-                    . '192.0.2.1']];
+                    . 'logged until a filter reload can read the gateway records']];
+        }));
+    uu_check($t, 'off: nothing is meant to be rendered, so a records read that would fail, a refused Default, an '
+        . 'unreadable state file and unreadable groups log nothing',
+        uu_scratch_case(function (string $dir) use ($render, $recording, $records, $on, $off, $in): bool {
+            $silent = fn (array $r): bool => $r['rules'] === [] && $r['tables'] === [] && $r['logged'] === [];
+            uu_state_save($dir . '/state.json', $recording(UU_RULES_BLOCK));
+            $read = $render($dir . '/state.json', $in(UU_RULES_OFF, $on('192.0.2.9')), null);
+            $refused = $render($dir . '/state.json', $in(UU_RULES_OFF, $on('fe80::1')), $records);
+            $groups = $render($dir . '/state.json', $in(UU_RULES_OFF, $off) + ['problem' => 'groups unreadable'],
+                $records);
+            uu_scratch_place('dir', $dir . '/none.json', '');
+            $state = $render($dir . '/none.json', $in(UU_RULES_OFF, $on('192.0.2.9')), $records);
+            return $silent($read) && $silent($refused) && $silent($groups) && $silent($state);
+        }));
+    uu_check($t, 'log: a refused Default and an unreadable state file keep their lines',
+        uu_scratch_case(function (string $dir) use ($render, $records, $on, $in): bool {
+            $refused = $render($dir . '/state.json', $in(UU_RULES_LOG, $on('fe80::1')), $records);
+            uu_scratch_place('dir', $dir . '/none.json', '');
+            $state = $render($dir . '/none.json', $in(UU_RULES_LOG, $on('192.0.2.9')), $records);
+            return $refused['logged'] === [['err', 'rules for the resolver setting not rendered: resolver is link-local']]
+                && count($state['logged']) === 1 && $state['logged'][0][0] === 'warning'
+                && str_contains($state['logged'][0][1], 'not a regular file');
         }));
     uu_check($t, 'wanted: the mode is part of what to render, from the settings or the state',
         uu_scratch_case(function (string $dir) use ($recording, $records, $on, $in): bool {
@@ -896,13 +915,13 @@ uu_register_suite('render', function (): int {
         }));
 
     /* a rule core refuses costs only itself: every block after it still registers, with one error naming it */
-    $refused = function (string $label) use ($a, $b, $resolving): array {
+    $refused = function (string $label, string $mode = UU_RULES_BLOCK) use ($a, $b, $resolving): array {
         $fw = uu_test_fw();
         $fw->ruleThrowsOn = $label;
         $logged = [];
         $threw = false;
         try {
-            uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK,
+            uu_render_firewall($fw, fn (): array => ['mode' => $mode,
                 'enabled' => true, 'default' => '192.0.2.9',
                 'members' => $resolving([$a, $b], '192.0.2.9'), 'addresses' => ['192.0.2.9'],
                 'footprints' => [['resolver' => '192.0.2.1', 'interface' => 'opt14']],
@@ -928,6 +947,13 @@ uu_register_suite('render', function (): int {
         !$r['threw'] && $r['labels'] === [md5('uu-pass-opt15-192.0.2.9'), md5('uu-footprint-pass-opt14-192.0.2.1'),
             md5('uu-block'), md5('uu-backstop'), md5('uu-footprint')]
         && count($r['logged']) === 1 && $r['logged'][0][0] === 'err');
+    $r = $refused(md5('uu-log-192.0.2.9'), UU_RULES_LOG);
+    uu_check($t, 'log: a refused first log-only rule costs only itself: the footprint\'s still registers, one error '
+        . 'naming the rule',
+        !$r['threw'] && $r['labels'] === [md5('uu-pass-opt14-192.0.2.9'), md5('uu-pass-opt15-192.0.2.9'),
+            md5('uu-footprint-pass-opt14-192.0.2.1'), md5('uu-footprint-log-192.0.2.1')]
+        && $r['logged'] === [['err', 'rules: "Unbound upstream: anything else to the resolver (log only, blocks '
+            . 'nothing)" not rendered: refused; twice']]);
 
     return uu_tally_report('render', $t);
 });

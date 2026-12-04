@@ -49,6 +49,19 @@ function uu_rules_mode(bool $create, bool $enabled): string
 }
 
 /**
+ * The mode the two fields give as they are stored. Each is on unless it is stored as 0, so an empty or damaged value
+ * blocks, as a missing one does.
+ *
+ * @param string $create the field rules_create
+ * @param string $enabled the field rules_enabled
+ * @return string a UU_RULES_* mode
+ */
+function uu_rules_mode_stored(string $create, string $enabled): string
+{
+    return uu_rules_mode($create !== '0', $enabled !== '0');
+}
+
+/**
  * The mode when the settings cannot be read: the recorded one, and block when there is none.
  *
  * @param ?string $recorded the state's rules_mode

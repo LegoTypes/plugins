@@ -161,7 +161,7 @@ function uu_status_active(array $s, array $plan): string
  * @param array{now: int, wall: int,
  *     settings: array{enabled: bool, dry_run: bool, group: string, default: string,
  *         rows: array<string, string>, failback_delay: int, fail_closed: list<string>,
- *         fail_closed_networks: list<string>},
+ *         fail_closed_networks: list<string>, rules_mode: string},
  *     trigger: string, tiers: list<list<string>>, family: string,
  *     members: array<string, array{name: string, interface: string, if: string, ipprotocol: string,
  *         resolver: string, next_hop: string, disabled: bool, force_down: bool, monitor_disable: bool,
@@ -259,7 +259,8 @@ function uu_status_doc(array $s, array $plan, array $blockTable): array
     }
     /* the addresses the footprint block is rendered for, as the render reads them: those the setting's rules do not
      * already cover */
-    $footprints = array_column(uu_footprints_from_state($st, [], uu_setting_addresses($s))['footprints'], 'resolver');
+    $footprints = array_column(uu_footprints_from_state($st, [], uu_setting_addresses($s),
+        $s['settings']['rules_mode'])['footprints'], 'resolver');
     $routeOf = function (string $address) use ($s): array {
         $route = uu_plan_route($s, $address);
         return $route + ['flags' => $route['present'] ? ($s['route_flags'][$address] ?? []) : []];
