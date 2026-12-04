@@ -1753,7 +1753,7 @@ function wgct_pin_rules(array $pinSet) {
                 'type' => 'block', 'direction' => 'out', 'quick' => true, 'log' => true,
                 'ipprotocol' => $w['family'], 'protocol' => 'udp', 'to' => implode(',', $w['endpoints']),
                 'label' => wgct_anywhere_label($w['family']),
-                'descr' => "WireGuard Upstream Tunnels: this tunnel's bound WAN is unavailable, so its handshakes leave by no interface",
+                'descr' => "WireGuard Upstream Tunnels: this tunnel's bound WAN is unavailable, so its handshakes are blocked on every interface",
             ];
             continue;
         }
@@ -2359,7 +2359,8 @@ function wgct_tunnels_selftest() {
         && !array_key_exists('interface', $wanRuleUnknown) && !array_key_exists('interfacenot', $wanRuleUnknown)
         && $wanRuleUnknown['type'] === 'block' && $wanRuleUnknown['direction'] === 'out' && $wanRuleUnknown['quick'] === true
         && $wanRuleUnknown['log'] === true && $wanRuleUnknown['ipprotocol'] === 'inet' && $wanRuleUnknown['protocol'] === 'udp'
-        && $wanRuleUnknown['to'] === '198.51.100.10' && $wanRuleUnknown['label'] === md5('wgct-pin-wan-anywhere-inet');
+        && $wanRuleUnknown['to'] === '198.51.100.10' && $wanRuleUnknown['label'] === md5('wgct-pin-wan-anywhere-inet')
+        && $wanRuleUnknown['descr'] === "WireGuard Upstream Tunnels: this tunnel's bound WAN is unavailable, so its handshakes are blocked on every interface";
     $fail += $ok ? 0 : 1; $total++;
     printf("[%s] render: unknown gateway on the bound route => interface-less WAN pin, fail closed\n", $ok ? 'PASS' : 'FAIL');
 

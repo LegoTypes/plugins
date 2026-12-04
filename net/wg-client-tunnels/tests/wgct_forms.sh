@@ -32,8 +32,8 @@
 # and Stop managing, a text for every state and reason the command line has a word for, and no text in its script
 # that is not translated. What a rule reads as, which rule is a link and which words are posted are held word for word:
 # the page must not say Blocking of a rule that only logs, nor post what the boxes do not show. Every text of the script is
-# decoded, the lines of changes wrap, and the rows of boxes stay in place while one is changed. It reads the plugin tree
-# directly, with POSIX sh, sed, awk and grep, so it runs on the Mac, like the header test.
+# decoded, the lines of changes wrap and stay apart, and the rows of boxes stay in place while one is changed. It reads the
+# plugin tree directly, with POSIX sh, sed, awk and grep, so it runs on the Mac, like the header test.
 #
 # Usage: wgct_forms.sh /path/to/net/wg-client-tunnels
 
@@ -212,8 +212,8 @@ for f in wan_pins inner_source; do
 }general.xml: after wgclienttunnels.$f comes \"$got\", not its checkbox $label"
     fields dialogCreate.xml | grep -q -x -F "$field checkbox $label" || bad="$bad${bad:+
 }dialogCreate.xml: $field is not called $label"
-    grep -A4 -F "<id>wgclienttunnels.$f</id>" "$F/general.xml" | grep -q -F "turn off $label below" || bad="$bad${bad:+
-}general.xml: the help of $f does not name $label"
+    grep -A4 -F "<id>wgclienttunnels.$f</id>" "$F/general.xml" | grep -q -F "To review the rules before they block, turn off $label below" || bad="$bad${bad:+
+}general.xml: the help of $f does not say that $label is how to review the rules"
     grep -q -F "'$code' => [false, \"Firewall rules on the tunnel's row, or $label in Settings\"]," \
         "$D/src/opnsense/scripts/OPNsense/WGClientTunnels/lib/tunnels.php" || bad="$bad${bad:+
 }tunnels.php: the finding $code does not name $label in Settings"
@@ -532,11 +532,39 @@ block 'function ruleGroupNote() {' | grep -q -F 'Automatically generated rules' 
 }ruleGroupNote() is not used in both places that list rules by ID"
 report "page: where a rule's ID opens Firewall: Rules, the group to open there is named" "$bad"
 
-# lines of changes wrap: core's theme gives <pre> a break inside words, and no wrapping at spaces
+# lines of changes wrap: core's theme gives <pre> a break inside words, and no wrapping at spaces. Each is a block of its
+# own with a hanging indent, so a line that wraps does not run into the next one
 bad=$(printf '%s\n' "$live" | grep -e '<pre' | grep -v -F "\$('<pre style=\"white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;\"/>')")
 [ "$(printf '%s\n' "$live" | grep -c -e '<pre')" = 1 ] || bad="$bad${bad:+
 }the changes are not listed in one place"
-report "page: the lines of changes wrap" "$bad"
+same "the lines of changes are written by" "$(block 'function lineList(lines) {')" << 'EOF'
+function lineList(lines) {
+var list = $('<pre style="white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;"/>');
+$.each(lines, function (i, line) {
+list.append($('<div style="padding-left: 1.5em; text-indent: -1.5em; margin: 0.25em 0;"/>').text(line));
+});
+return list;
+}
+EOF
+printf '%s\n' "$live" | grep -q -F 'body.append(lineList(lines));' || bad="$bad${bad:+
+}resultBody() does not list the changes with lineList()"
+report "page: the lines of changes wrap, each in a block of its own" "$bad"
+
+# the log's page is named as the library names it
+log=$(sed -n "s/^const WGCT_LOG_PAGE = '\(.*\)';\$/\1/p" "$D/src/opnsense/scripts/OPNsense/WGClientTunnels/lib/tunnels.php")
+bad=$(printf '%s\n' "$live" | grep -o -e 'VPN > WireGuard > [^.]*' | grep -v -x -F -e "$log")
+printf '%s\n' "$live" | grep -q -F -e "${log:-no WGCT_LOG_PAGE}" || bad="$bad${bad:+
+}the page does not name the log's page"
+report "page: the log's page has the library's name for it" "$bad"
+
+# a WAN select with nothing to offer says what to do, for both IP versions
+bad=""
+for text in "(no saved IPv6 gateway: save the WAN\\'s DHCPv6 gateway once on System > Gateways)" \
+    "(no saved IPv4 gateway: save the WAN\\'s gateway once on System > Gateways)"; do
+    printf '%s\n' "$live" | grep -q -F -e "lang._('$text')" || bad="$bad${bad:+
+}missing: $text"
+done
+report "page: a WAN select without a saved gateway says what to do" "$bad"
 
 # core's theme has alert-success in green on green
 report "page: no message is green on green" "$(printf '%s\n' "$live" | grep -n -e 'alert-success')"

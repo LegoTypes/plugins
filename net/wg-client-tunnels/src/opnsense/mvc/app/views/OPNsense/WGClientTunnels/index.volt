@@ -300,6 +300,16 @@
             return list;
         }
 
+        /* the lines of changes, each a block of its own with a hanging indent: one that wraps does not run into the next.
+         * Core's theme breaks preformatted lines inside words and does not wrap them */
+        function lineList(lines) {
+            var list = $('<pre style="white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;"/>');
+            $.each(lines, function (i, line) {
+                list.append($('<div style="padding-left: 1.5em; text-indent: -1.5em; margin: 0.25em 0;"/>').text(line));
+            });
+            return list;
+        }
+
         /* alerts: what is shown for the errors, when that is more than the errors themselves */
         function resultBody(r, status, alerts) {
             var body = $('<div/>');
@@ -307,8 +317,7 @@
             body.append(alerts || errorAlerts(errors));
             var lines = errors.length && !(r && 'changes' in r) ? [] : resultLines(r);
             if (lines.length) {
-                /* core's theme breaks preformatted lines inside words and does not wrap them */
-                body.append($('<pre style="white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere;"/>').text(lines.join('\n')));
+                body.append(lineList(lines));
             } else if (!errors.length) {
                 body.append($('<p/>').text(tr("{{ lang._('Nothing to change.') }}")));
             }
@@ -357,7 +366,7 @@
                  * failure gets a plainer message instead of a misleading "Apply again". */
                 body.prepend($('<div class="alert alert-warning"/>').text(applyUuid
                     ? tr("{{ lang._('Saved; the apply did not complete. Apply again, or use the Apply button in the tunnel row.') }}")
-                    : tr("{{ lang._('Saved; a step after it did not complete, as said below. Check the list and VPN > WireGuard > Upstream tunnels log.') }}")
+                    : tr("{{ lang._('Saved; a step after it did not complete, as said below. Check the list and VPN > WireGuard > Log File.') }}")
                 ));
             }
             if (r && r.rules && r.rules.length) {
@@ -887,7 +896,7 @@
             var f = family || 'inet';
             return [{value: '', disabled: true, label: f === 'inet6'
                 ? tr("{{ lang._('(no saved IPv6 gateway: save the WAN\'s DHCPv6 gateway once on System > Gateways)') }}")
-                : tr("{{ lang._('(no saved IPv4 gateway)') }}")}];
+                : tr("{{ lang._('(no saved IPv4 gateway: save the WAN\'s gateway once on System > Gateways)') }}")}];
         }
 
         /* the public parts of a wg-quick config, read in the browser; the private key is never touched */

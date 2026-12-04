@@ -562,7 +562,7 @@ function wgct_nat_after(array $snap, string $opt, array $add, array $delete): ar
  */
 function wgct_nat_missing_warning(string $what, array $behind, string $mode, bool $blocks): string {
     return "WARNING nat-missing: {$what}" . ($behind === [] ? '' : ' (' . wgct_nat_behind_text($behind, $mode) . ')')
-        . ($blocks ? '; the inner-source block drops everything a LAN sends into this tunnel' : '');
+        . ($blocks ? '; the rule ' . WGCT_RULE_LABELS['inner_source'] . ' drops everything a LAN sends into this tunnel' : '');
 }
 
 /* where the boxes are that a notice says to turn off, for a reader who has none in front of them */
@@ -598,8 +598,8 @@ function wgct_nat_only_notice(array $core, array $t, string $mode, bool $boxes =
 
 /**
  * What a person must know before WAN pins block for a tunnel whose WAN the plugin cannot use (wgct_binding_target()). Two cases:
- *   - the pin has no WAN interface: it blocks the endpoint on every interface, which stops a tunnel that works, as over a
- *     gateway core knows and the configuration does not;
+ *   - the pin has no WAN interface: it blocks the endpoint on every interface, which stops a tunnel that works at its
+ *     next new connection, as over a gateway core knows and the configuration does not;
  *   - the gateway is disabled and its interface is not: the pin keeps that interface, but core adds no static route through a
  *     disabled gateway, so the connection may leave by another WAN, where the pin blocks it.
  * A disabled route gives no pin. Core can lack the route in ways the configuration does not show, and of those nothing is
@@ -630,9 +630,11 @@ function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen 
             count($t['pins']['peers']) > 1 => ["that the route to {$ip} names", $ip, 'that peer'],
             default => ["that this tunnel's route names", 'its server', 'the tunnel'],
         };
-        [$but, $if] = $target['interface'] === null ? ['', ''] : [" but that WAN's", ' if the connection leaves by another one'];
+        /* a tunnel that runs keeps its open connection; one whose WAN is being chosen has none on it yet */
+        [$stops, $it] = $chosen ? ['would not connect', 'the connection'] : ['would stop at its next new connection', 'that'];
+        [$but, $if] = $target['interface'] === null ? ['', ''] : [" but that WAN's", " if {$it} leaves by another one"];
         $notices[] = wgct_notice('warn', "The plugin cannot use the WAN {$wan}: {$target['problem']}. Until that is fixed, WAN pins would block the tunnel's"
-            . " connection to {$server} on every interface{$but}, and {$who} would stop working{$if}. Fix it first, or turn Enabled off for "
+            . " connection to {$server} on every interface{$but}, and {$who} {$stops}{$if}. Fix it first, or turn Enabled off for "
             . WGCT_RULE_LABELS['wan_pins'] . ($boxes ? '' : ' ' . WGCT_RULE_BOXES_PLACE) . '.', 'gateways');
     }
     return $notices;
@@ -2111,13 +2113,15 @@ function wgct_actions_selftest(): int {
     /* the WAN pins of the tunnel Create adds, on a saved gateway that cannot carry it */
     $cutOff = fn (string $detail, string $wan = "that this tunnel's route names", string $server = 'its server', string $who = 'the tunnel'): array => ['level' => 'warn',
         'text' => "The plugin cannot use the WAN {$wan}: {$detail}. Until that is fixed, WAN pins would block the tunnel's connection to {$server}"
-            . " on every interface, and {$who} would stop working. Fix it first, or turn Enabled off for WAN pins under Firewall rules on the tunnel's row.",
+            . " on every interface, and {$who} " . ($wan === 'chosen for this tunnel' ? 'would not connect' : 'would stop at its next new connection')
+            . ". Fix it first, or turn Enabled off for WAN pins under Firewall rules on the tunnel's row.",
         'page' => 'gateways', 'id' => ''];
     /* the same for a disabled gateway whose interface is enabled */
     $otherWan = fn (string $gateway, string $wan = "that this tunnel's route names", string $server = 'its server', string $who = 'the tunnel'): array => ['level' => 'warn',
         'text' => "The plugin cannot use the WAN {$wan}: {$gateway} or its interface is disabled. Until that is fixed, WAN pins would block the tunnel's connection to"
-            . " {$server} on every interface but that WAN's, and {$who} would stop working if the connection leaves by another one. Fix it first, or turn Enabled"
-            . " off for WAN pins under Firewall rules on the tunnel's row.", 'page' => 'gateways', 'id' => ''];
+            . " {$server} on every interface but that WAN's, and {$who} " . ($wan === 'chosen for this tunnel'
+                ? 'would not connect if the connection leaves by another one' : 'would stop at its next new connection if that leaves by another one')
+            . ". Fix it first, or turn Enabled off for WAN pins under Firewall rules on the tunnel's row.", 'page' => 'gateways', 'id' => ''];
     $chosen = fn (string $wan): array => $cutOff("{$wan} or its interface is disabled", 'chosen for this tunnel');
     $wanOff = function (array $s, string $interface): array {
         $s['core']['interfaces'][$interface]['enable'] = false;
