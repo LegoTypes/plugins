@@ -33,6 +33,12 @@ declare(strict_types=1);
  * configuration. Core calls the plugin's firewall hook both for a real reload and to list rules for display, so the
  * hook only registers.
  *
+ * The rules follow the mode of the two settings (rulesmode.php). block: the passes and the blocks. log: the same
+ * passes, and in the place of the blocks one log-only rule per address (match out log, never quick), which logs what
+ * the blocks would stop and stops nothing. It has no counting rule and no table, so a packet is logged once. off: no
+ * rule at all. The footprints follow the mode too, and the mode is read whatever Enable and the gateway group say. When
+ * the settings cannot be read it is the mode the state records, and block when it records none.
+ *
  * Why there are two kinds of block and a table: the counting blocks (one per family) target the table
  * __unboundupstream_block, which holds exactly the setting's addresses, so the status can read which addresses the
  * table holds and how many packets it stopped; a backstop per setting address targets that address literally and
@@ -43,17 +49,19 @@ declare(strict_types=1);
  * can share it.
  *
  * The footprints: while the state records an address the plugin's route or Unbound's live root may still refer to
- * and that is no setting address, that address keeps a block of its own, and a pass on the device of the plugin's
- * route while that is a member route, whatever the settings say, until a stop or its drain clears it, so a stop that
- * could not undo the plugin's changes never leaves them unenforced. The counting table never holds a footprint: its
- * literal block covers it. Core also calls the hook in the web GUI's PHP to list the automatic rules; it runs as
- * root, so the listing reads the same state and shows the footprints' rules too. A process that cannot search the
- * root-only run directory reads no footprint and renders the setting's rules only.
+ * and that is no setting address, that address keeps a block of its own (in log a log-only rule), and a pass on the
+ * device of the plugin's route while that is a member route, whatever Enable, the group and the resolvers say, until a
+ * stop or its drain clears it, so in block a stop that could not undo the plugin's changes never leaves them
+ * unenforced. The counting table never holds a footprint: its literal block covers it. Core also calls the hook in the
+ * web GUI's PHP to list the automatic rules; it runs as root, so the listing reads the same state and shows the
+ * footprints' rules too. A process that cannot search the root-only run directory reads no footprint and renders the
+ * setting's rules only.
  */
 
 require_once __DIR__ . '/constants.php';
 require_once __DIR__ . '/address.php';
 require_once __DIR__ . '/logline.php';
+require_once __DIR__ . '/rulesmode.php';
 require_once __DIR__ . '/state.php';
 
 /**
@@ -93,18 +101,36 @@ function uu_label_footprint_pass(string $opt, string $address): string
     return md5('uu-footprint-pass-' . $opt . '-' . $address);
 }
 
+/** The pf label of the log-only rule in the place of a setting address's blocks, per address ($address canonical). */
+function uu_label_log(string $address): string
+{
+    return md5('uu-log-' . $address);
+}
+
+/** The pf label of the log-only rule in the place of a footprint's block, per address ($address canonical). */
+function uu_label_footprint_log(string $address): string
+{
+    return md5('uu-footprint-log-' . $address);
+}
+
 /**
- * The rules, every pass before every block, so that no block, the counting blocks' table included, can shadow a pass:
- * the members' passes, the footprints' passes (each that has an interface), the counting blocks, the backstops, the
- * footprints' blocks. Each rule is in its own address's family.
+ * The rules of a mode. In block every pass comes before every block, so that no block, the counting blocks' table
+ * included, can shadow a pass: the members' passes, the footprints' passes (each that has an interface), the counting
+ * blocks, the backstops, the footprints' blocks. In log the passes are the same, and after them come the setting's
+ * log-only rules and the footprints', so DNS that a pass allows is never logged; $counting has no say. In off there is
+ * none. Each rule is in its own address's family.
  *
+ * @param string $mode a UU_RULES_* mode
  * @param list<array{interface: string, resolver: string}> $members
  * @param list<string> $settingAddresses the setting's addresses (uu_setting_addresses()), canonical
  * @param list<array{resolver: string, interface: string}> $footprints uu_footprints_from_state()'s
  * @return list<array<string, string|bool>>
  */
-function uu_rule_confs(array $members, bool $counting, array $settingAddresses, array $footprints): array
+function uu_rule_confs(string $mode, array $members, bool $counting, array $settingAddresses, array $footprints): array
 {
+    if ($mode === UU_RULES_OFF) {
+        return [];
+    }
     $confs = uu_setting_passes($members);
     foreach ($footprints as $footprint) {
         if ($footprint['interface'] !== '') {
@@ -112,6 +138,14 @@ function uu_rule_confs(array $members, bool $counting, array $settingAddresses, 
                 uu_label_footprint_pass($footprint['interface'], $footprint['resolver']),
                 'Unbound upstream: the address the plugin last used, through the device of its route');
         }
+    }
+    if ($mode === UU_RULES_LOG) {
+        array_push($confs, ...uu_setting_logs($settingAddresses));
+        foreach ($footprints as $footprint) {
+            $confs[] = uu_log_conf($footprint['resolver'], uu_label_footprint_log($footprint['resolver']),
+                'Unbound upstream: anything else to the address the plugin last used (log only, blocks nothing)');
+        }
+        return $confs;
     }
     array_push($confs, ...uu_setting_blocks($settingAddresses, $counting));
     foreach ($footprints as $footprint) {
@@ -180,6 +214,25 @@ function uu_setting_blocks(array $settingAddresses, bool $counting): array
 }
 
 /**
+ * The setting's log-only rules: one per setting address, to the address itself, as its backstop is.
+ *
+ * @param list<string> $settingAddresses
+ * @return list<array<string, string|bool>>
+ */
+function uu_setting_logs(array $settingAddresses): array
+{
+    $confs = [];
+    foreach ($settingAddresses as $address) {
+        $canonical = uu_ip_canonical($address);
+        if ($canonical !== null) {
+            $confs[] = uu_log_conf($canonical, uu_label_log($canonical),
+                'Unbound upstream: anything else to the resolver (log only, blocks nothing)');
+        }
+    }
+    return $confs;
+}
+
+/**
  * A pass to an address, with the address's own protocol. disablereplyto keeps the pass from also stamping reply-to.
  * Its states are bound to the interface (keep state (if-bound); core renders a state-policy only beside a statetype):
  * a floating state would let a packet of an established connection (a TCP ACK or FIN) leave by whatever route the
@@ -217,14 +270,29 @@ function uu_block_conf(string $to, string $label, string $descr, string $family)
 }
 
 /**
+ * A log-only rule to an address, in its family: pf logs the packet and goes on to the rules after it. quick is set to
+ * false, as core makes a rule without the key quick.
+ *
+ * @return array<string, string|bool>
+ */
+function uu_log_conf(string $to, string $label, string $descr): array
+{
+    return [
+        'type' => 'match', 'direction' => 'out', 'quick' => false, 'log' => true,
+        'ipprotocol' => uu_ip_family($to) ?? 'inet', 'to' => $to, 'label' => $label, 'descr' => $descr,
+    ];
+}
+
+/**
  * The footprints: every address the state records that is not one of the setting's addresses ($settingAddresses, the
  * addresses the setting's rules already go to; none when they render none), compared in canonical form, in the
  * state's sorted order, each with the friendly interface of the plugin's route to it. That interface is the one of the
  * gateway record on the route's device with the route's next hop (compared in canonical form), the first such record
  * by name that has one; it is '' when the route is no member route, no record names it or the records could not be
- * read ($records null), and the footprint then has its block only, since core renders an interface it does not know
- * as a placeholder that breaks the ruleset. problem is set only when the records could not be read and there is a
- * footprint: DNS to its addresses is blocked until a filter reload can read them.
+ * read ($records null), and the footprint then has no pass, since core renders an interface it does not know as a
+ * placeholder that breaks the ruleset. problem is set only when the records could not be read and there is a footprint:
+ * it says what that means for its addresses in $mode, which decides nothing else here. In block, DNS to them is blocked
+ * until a filter reload can read the records.
  *
  * @param array{version: int, mode: string, member: ?string,
  *     timers: array<string, array{usable_since: ?int, counted: int, last_at: ?int, resolver_failed_until: ?int,
@@ -241,9 +309,11 @@ function uu_block_conf(string $to, string $label, string $descr, string $family)
  * @param ?array<array-key, array<string, mixed>> $records gatewaysIndexedByName()'s shape, or null when it could not
  *     be read
  * @param list<string> $settingAddresses
+ * @param string $mode a UU_RULES_* mode
  * @return array{footprints: list<array{resolver: string, interface: string}>, problem: ?string}
  */
-function uu_footprints_from_state(array $state, ?array $records, array $settingAddresses): array
+function uu_footprints_from_state(array $state, ?array $records, array $settingAddresses,
+    string $mode = UU_RULES_BLOCK): array
 {
     $setting = [];
     foreach ($settingAddresses as $address) {
@@ -272,10 +342,16 @@ function uu_footprints_from_state(array $state, ?array $records, array $settingA
         }
         $footprints[] = ['resolver' => $address, 'interface' => $interface];
     }
-    $problem = $records === null && $footprints !== []
-        ? 'DNS to ' . implode(', ', array_column($footprints, 'resolver'))
-            . ' is blocked until a filter reload can read the gateway records'
-        : null;
+    $problem = null;
+    if ($records === null && $footprints !== []) {
+        $to = implode(', ', array_column($footprints, 'resolver'));
+        $problem = match ($mode) {
+            UU_RULES_OFF => 'the plugin writes no firewall rules, so none is missing for ' . $to,
+            UU_RULES_LOG => 'the plugin\'s rules block nothing, and all DNS to ' . $to
+                . ' is logged until a filter reload can read the gateway records',
+            default => 'DNS to ' . $to . ' is blocked until a filter reload can read the gateway records',
+        };
+    }
     return ['footprints' => $footprints, 'problem' => $problem];
 }
 
@@ -287,17 +363,20 @@ function uu_footprints_from_state(array $state, ?array $records, array $settingA
  * the UUID of its record, else the Default when that is an address the model accepts, the same refusal as
  * uu_settings_clean(), in its canonical form; '' for none), and the setting's addresses are uu_setting_addresses()'s
  * (with no member found, the accepted Default).
- * default is the Default as the setting has it, so the hook can name a refused one. A failed settings read renders the
- * footprints as if the setting rendered nothing (their passes and blocks); a failed records read leaves the footprints
- * their blocks alone, which error then names (uu_footprints_from_state()). Each failed read is part of error, which is
+ * default is the Default as the setting has it, so the hook can name a refused one. mode is the settings' mode; only
+ * when the settings could not give one is it the state's (uu_rules_mode_fallback()), so a failed read never turns log
+ * only into a block or a block into log only. A failed settings read renders the footprints as if the setting rendered
+ * nothing (their passes, and their blocks or log-only rules); a failed records read leaves the footprints without their
+ * passes, and error then says what that means (uu_footprints_from_state()). Each failed read is part of error, which is
  * null when every read needed succeeded; a state file that cannot be read is no footprint, and its problem is
  * footprint_problem.
  *
- * @param callable(): array{default: string, rows: array<string, string>, gateways: ?list<string>} $model the
- *     settings: the Default, the per-member rows (gateway UUID => canonical address), and the group's gateway names
- *     when the plugin is on with a group found, else null
+ * @param callable(): array{mode: string, default: string, rows: array<string, string>, gateways: ?list<string>,
+ *     problem?: string} $model the settings: the rules' mode, the Default, the per-member rows (gateway UUID =>
+ *     canonical address), and the group's gateway names when the plugin is on with a group found, else null; problem
+ *     is there when the mode was read and the rest could not be
  * @param callable(): array<array-key, array<string, mixed>> $records gatewaysIndexedByName(true)'s shape
- * @return array{enabled: bool, default: string,
+ * @return array{mode: string, enabled: bool, default: string,
  *     members: list<array{name: string, interface: string, if: string, resolver: string}>, addresses: list<string>,
  *     footprints: list<array{resolver: string, interface: string}>, footprint_problem: ?string, error: ?string}
  */
@@ -308,9 +387,14 @@ function uu_wanted_from(callable $model, callable $records, string $statePath): 
     $settings = null;
     try {
         $settings = $model();
+        $unread = $settings['problem'] ?? null;
     } catch (\Throwable $e) {
-        $errors[] = 'cannot read the settings: ' . $e->getMessage();
+        $unread = $e->getMessage();
     }
+    if ($unread !== null) {
+        $errors[] = 'cannot read the settings: ' . $unread;
+    }
+    $mode = $settings !== null ? $settings['mode'] : uu_rules_mode_fallback($read['state']['rules_mode']);
     $gateways = $settings['gateways'] ?? null;
     $recs = null;
     $recsFailed = false;
@@ -342,47 +426,57 @@ function uu_wanted_from(callable $model, callable $records, string $statePath): 
     }
     $addresses = uu_setting_addresses(['settings' => ['enabled' => $enabled, 'default' => $accepted],
         'contract_input' => ['group_found' => $gateways !== null], 'members' => $byName]);
-    $found = uu_footprints_from_state($read['state'], $recsFailed ? null : ($recs ?? []), $addresses);
+    $found = uu_footprints_from_state($read['state'], $recsFailed ? null : ($recs ?? []), $addresses, $mode);
     if ($found['problem'] !== null) {
         $errors[] = $found['problem'];
     }
-    return ['enabled' => $enabled, 'default' => $default, 'members' => $members, 'addresses' => $addresses,
-        'footprints' => $found['footprints'],
+    return ['mode' => $mode, 'enabled' => $enabled, 'default' => $default, 'members' => $members,
+        'addresses' => $addresses, 'footprints' => $found['footprints'],
         'footprint_problem' => $read['problem'] !== null ? 'the state file is ' . $read['problem'] : null,
         'error' => $errors === [] ? null : implode('; ', $errors)];
 }
 
 /**
- * The plugin's settings as uu_wanted_from() takes them, from the saved model and core's gateway groups: the Default
- * as saved, the per-member rows (uu_rows_clean(): a row the model would refuse is dropped, as the evaluation drops it),
- * and the group's gateway names only when the plugin is on and a group is chosen and found.
+ * The plugin's settings as uu_wanted_from() takes them, from the saved model and core's gateway groups: the rules' mode
+ * whatever Enable and the group say, as a footprint needs it exactly when the plugin is off (each of its two fields is
+ * on unless it is stored as 0, as in uu_settings()), the Default as saved, the per-member rows (uu_rows_clean(): a row
+ * the model would refuse is dropped, as the evaluation drops it), and the group's gateway names only when the plugin is
+ * on and a group is chosen and found. When the rows or the groups cannot be read, the mode still comes back, with the
+ * problem.
  *
- * @return array{default: string, rows: array<string, string>, gateways: ?list<string>}
+ * @return array{mode: string, default: string, rows: array<string, string>, gateways: ?list<string>, problem?: string}
  */
 function uu_render_model(): array
 {
     $mdl = new \OPNsense\UnboundUpstream\UnboundUpstream();
+    $none = ['mode' => uu_rules_mode(!$mdl->rules_create->isEqual('0'), !$mdl->rules_enabled->isEqual('0')),
+             'default' => '', 'rows' => [], 'gateways' => null];
     if (!$mdl->enabled->isEqual('1') || $mdl->gateway_group->isEmpty()) {
-        return ['default' => '', 'rows' => [], 'gateways' => null];
+        return $none;
     }
-    $rows = [];
-    foreach ($mdl->resolvers->resolver->iterateItems() as $row) {
-        $rows[] = ['gateway' => $row->gateway->getValue(), 'address' => $row->address->getValue()];
-    }
-    $groups = new \OPNsense\Routing\GatewayGroups();
-    foreach ($groups->gateway_group->iterateItems() as $uuid => $item) {
-        if ($uuid === $mdl->gateway_group->getValue()) {
-            return ['default' => $mdl->resolver->getValue(), 'rows' => uu_rows_clean($rows)['rows'],
-                    'gateways' => array_map('strval', array_values($groups->gatewaysInGroup($item)))];
+    try {
+        $rows = [];
+        foreach ($mdl->resolvers->resolver->iterateItems() as $row) {
+            $rows[] = ['gateway' => $row->gateway->getValue(), 'address' => $row->address->getValue()];
         }
+        $groups = new \OPNsense\Routing\GatewayGroups();
+        foreach ($groups->gateway_group->iterateItems() as $uuid => $item) {
+            if ($uuid === $mdl->gateway_group->getValue()) {
+                return ['mode' => $none['mode'], 'default' => $mdl->resolver->getValue(),
+                        'rows' => uu_rows_clean($rows)['rows'],
+                        'gateways' => array_map('strval', array_values($groups->gatewaysInGroup($item)))];
+            }
+        }
+    } catch (\Throwable $e) {
+        return $none + ['problem' => $e->getMessage()];
     }
-    return ['default' => '', 'rows' => [], 'gateways' => null];
+    return $none;
 }
 
 /**
  * What to render, from the plugin's state file, the saved model and the live gateway records (uu_wanted_from()).
  *
- * @return array{enabled: bool, default: string,
+ * @return array{mode: string, enabled: bool, default: string,
  *     members: list<array{name: string, interface: string, if: string, resolver: string}>, addresses: list<string>,
  *     footprints: list<array{resolver: string, interface: string}>, footprint_problem: ?string, error: ?string}
  */
@@ -403,14 +497,14 @@ function uu_wanted_render(): array
  * - a table that cannot be registered costs only the counting blocks;
  * - a rule that cannot be registered costs only itself, and is one error naming its description;
  * - anything else that throws renders nothing, and is one error.
- * The table is registered for the setting's counting blocks only.
+ * The table is registered for the setting's counting blocks only, so in block only.
  *
  * Lines go through logger(1), not openlog(): the hook runs inside core's filter reload and must not replace core's
  * syslog ident or drop its connection.
  *
- * @param ?callable(): array{enabled: bool, default: string, members: list<array{interface: string, resolver: string}>,
- *     addresses: list<string>, footprints: list<array{resolver: string, interface: string}>,
- *     footprint_problem: ?string, error: ?string} $wanted
+ * @param ?callable(): array{mode: string, enabled: bool, default: string,
+ *     members: list<array{interface: string, resolver: string}>, addresses: list<string>,
+ *     footprints: list<array{resolver: string, interface: string}>, footprint_problem: ?string, error: ?string} $wanted
  * @param ?callable(string, string): void $log receives the message and its syslog level name (err, warning); default
  *     logs it as UU_SYSLOG_IDENT at local4
  */
@@ -439,7 +533,7 @@ function uu_render_firewall(\OPNsense\Firewall\Plugin $fw, ?callable $wanted = n
         $addresses = $w['enabled'] ? $w['addresses'] : [];
         // The counting blocks need their table; a failure here must never cost the passes or the backstops.
         $counting = false;
-        if ($addresses !== []) {
+        if ($w['mode'] === UU_RULES_BLOCK && $addresses !== []) {
             try {
                 $fw->registerTable(UU_BLOCK_TABLE);
                 $counting = true;
@@ -449,7 +543,7 @@ function uu_render_firewall(\OPNsense\Firewall\Plugin $fw, ?callable $wanted = n
             }
         }
         // Each rule registers on its own: a rule core refuses must never cost the blocks after it.
-        foreach (uu_rule_confs($members, $counting, $addresses, $w['footprints']) as $conf) {
+        foreach (uu_rule_confs($w['mode'], $members, $counting, $addresses, $w['footprints']) as $conf) {
             try {
                 $fw->registerFilterRule(UU_RULE_PRIORITY, $conf);
             } catch (\Throwable $e) {

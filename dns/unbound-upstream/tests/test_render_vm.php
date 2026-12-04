@@ -27,8 +27,8 @@ declare(strict_types=1);
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  *
- * The text core's firewall plugin renders from the allow-list confs. Runs only where core's MVC library is
- * present (the test VM); elsewhere it registers a suite that skips.
+ * The text core's firewall plugin renders from the allow-list confs, in block and in log. Runs only where core's MVC
+ * library is present (the test VM); elsewhere it registers a suite that skips.
  */
 
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/selftest.php';
@@ -56,7 +56,7 @@ uu_register_suite('render_vm', function (): int {
     $b['if'] = 'wg2';
     $resolving = fn (array $members, string $resolver): array
         => array_map(fn (array $m): array => $m + ['resolver' => $resolver], $members);
-    uu_render_firewall($fw, fn (): array => ['enabled' => true, 'default' => '10.2.0.1',
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK, 'enabled' => true, 'default' => '10.2.0.1',
         'members' => $resolving([$a, $b], '10.2.0.1'), 'addresses' => ['10.2.0.1'], 'footprints' => [],
         'footprint_problem' => null, 'error' => null]);
     $text = $fw->outputFilterRules();
@@ -86,9 +86,9 @@ uu_register_suite('render_vm', function (): int {
     /* (r10) the footprint's rules with the plugin disabled: a pass on the route's device */
     $fw = new \OPNsense\Firewall\Plugin();
     $fw->setInterfaceMapping($mapping);
-    uu_render_firewall($fw, fn (): array => ['enabled' => false, 'default' => '', 'members' => [], 'addresses' => [],
-        'footprints' => [['resolver' => '192.0.2.1', 'interface' => 'opt1']], 'footprint_problem' => null,
-        'error' => null]);
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK, 'enabled' => false, 'default' => '',
+        'members' => [], 'addresses' => [], 'footprints' => [['resolver' => '192.0.2.1', 'interface' => 'opt1']],
+        'footprint_problem' => null, 'error' => null]);
     $text = $fw->outputFilterRules();
     uu_check($t, '(r10) the footprint pass on opt1 renders on wg1, from its address, to 192.0.2.1 port 53, under '
         . 'its own label',
@@ -112,9 +112,9 @@ uu_register_suite('render_vm', function (): int {
     $c['name'] = 'wg-a6';
     $c['interface'] = 'opt1';
     $c['if'] = 'wg1';
-    uu_render_firewall($fw, fn (): array => ['enabled' => true, 'default' => '2001:db8:a::53',
-        'members' => $resolving([$c], '2001:db8:a::53'), 'addresses' => ['2001:db8:a::53'], 'footprints' => [],
-        'footprint_problem' => null, 'error' => null]);
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK, 'enabled' => true,
+        'default' => '2001:db8:a::53', 'members' => $resolving([$c], '2001:db8:a::53'),
+        'addresses' => ['2001:db8:a::53'], 'footprints' => [], 'footprint_problem' => null, 'error' => null]);
     $text = $fw->outputFilterRules();
     uu_check($t, '(t9) the IPv6 pass renders on wg1 as inet6, from the interface address, to the resolver, port 53',
         str_contains($text, 'on wg1 inet6 proto {tcp udp} from {(wg1)} to {2001:db8:a::53} port {53}'));
@@ -136,8 +136,8 @@ uu_register_suite('render_vm', function (): int {
     $fw->setInterfaceMapping($mapping6b);
     $a6 = ['name' => 'wg-a6', 'interface' => 'opt1', 'if' => 'wg1', 'resolver' => '2001:db8:a::53'];
     $b6 = ['name' => 'wg-b6', 'interface' => 'opt2', 'if' => 'wg2', 'resolver' => '2001:db8:b::53'];
-    uu_render_firewall($fw, fn (): array => ['enabled' => true, 'default' => '', 'members' => [$a6, $b6],
-        'addresses' => ['2001:db8:a::53', '2001:db8:b::53'],
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_BLOCK, 'enabled' => true, 'default' => '',
+        'members' => [$a6, $b6], 'addresses' => ['2001:db8:a::53', '2001:db8:b::53'],
         'footprints' => [['resolver' => '2001:db8:c::53', 'interface' => 'opt1']], 'footprint_problem' => null,
         'error' => null]);
     $text = $fw->outputFilterRules();
@@ -180,23 +180,67 @@ uu_register_suite('render_vm', function (): int {
         printf("%s\n", preg_replace('/^/m', '    | ', $listed));
     }
 
+    /* log: the passes, then a log-only rule per address in its own family, the footprint's last; pf takes them */
+    $fw = new \OPNsense\Firewall\Plugin();
+    $fw->setInterfaceMapping($mapping);
+    uu_render_firewall($fw, fn (): array => ['mode' => UU_RULES_LOG, 'enabled' => true, 'default' => '10.2.0.1',
+        'members' => [['name' => 'wg-a', 'interface' => 'opt1', 'if' => 'wg1', 'resolver' => '10.2.0.1'],
+                      ['name' => 'wg-b6', 'interface' => 'opt2', 'if' => 'wg2', 'resolver' => '2001:db8:b::53']],
+        'addresses' => ['10.2.0.1', '2001:db8:b::53'],
+        'footprints' => [['resolver' => '192.0.2.1', 'interface' => 'opt1']], 'footprint_problem' => null,
+        'error' => null]);
+    $text = $fw->outputFilterRules();
+    $logged = [['inet', '10.2.0.1', uu_label_log('10.2.0.1')],
+               ['inet6', '2001:db8:b::53', uu_label_log('2001:db8:b::53')],
+               ['inet', '192.0.2.1', uu_label_footprint_log('192.0.2.1')]];
+    /* without core's line for the priority, which is a comment */
+    $lines = array_values(preg_grep('/^[a-z]/', explode("\n", $text)) ?: []);
+    $matches = array_map(fn (array $r): string => "match out log {$r[0]} from {any} to {{$r[1]}} label \"{$r[2]}\"",
+        $logged);
+    uu_check($t, 'log: three passes, then match out log without quick per address under its own label; no block, no '
+        . 'table, no ## placeholder',
+        count($lines) === 6
+        && array_map(fn (string $line): bool => str_starts_with($line, 'pass out quick on wg'), $lines)
+            === [true, true, true, false, false, false]
+        && array_map(fn (string $want, string $line): bool => str_starts_with($line, $want), $matches,
+            array_slice($lines, 3)) === [true, true, true]
+        && !str_contains($text, 'block ') && !str_contains($text, '##') && trim($fw->tablesToText()) === '');
+    printf("%s", preg_replace('/^/m', '    | ', $text));
+    $listed = '';
+    $parsed = uu_scratch_case(function (string $dir) use ($fw, &$listed): bool {
+        file_put_contents($dir . '/rules.conf', $fw->tablesToText() . "\n" . $fw->outputFilterRules());
+        $out = [];
+        $rc = 0;
+        exec('/sbin/pfctl -nvf ' . escapeshellarg($dir . '/rules.conf') . ' 2>&1', $out, $rc);
+        $listed = implode("\n", $out);
+        return $rc === 0;
+    });
+    $inPf = array_map(fn (array $r): bool
+        => str_contains($listed, "match out log {$r[0]} from any to {$r[1]} label \"{$r[2]}\""), $logged);
+    uu_check($t, 'log: pfctl -n takes the log-only rules as match out log', $parsed && $inPf === [true, true, true]);
+    if (!$parsed || $inPf !== [true, true, true]) {
+        printf("%s\n", preg_replace('/^/m', '    | ', $listed));
+    }
+
     /* (r6) the saved model's rows reach the render by each gateway's UUID: a child php enables the plugin on the VM's
      * proton_test_grp with the Default and rows (gateway name => address) in its own copy of the configuration, never
-     * saved, and returns what the render would render */
-    $wantedOf = function (string $default, array $rows): ?array {
+     * saved, and returns what the render would render. $nodes are settings that replace those */
+    $wantedOf = function (string $default, array $rows, array $nodes = []): ?array {
         $code = 'require "config.inc"; require "/usr/local/opnsense/mvc/script/load_phalcon.php"; '
             . 'require $argv[1]; require dirname($argv[1]) . "/views.php"; $rows = json_decode($argv[3], true); '
             . '$recs = (new \\OPNsense\\Routing\\Gateways())->gatewaysIndexedByName(true); $group = ""; '
             . 'foreach ((new \\OPNsense\\Routing\\GatewayGroups())->gateway_group->iterateItems() as $k => $g) { '
             . 'if ($g->name->getValue() === "proton_test_grp") { $group = (string)$k; } } '
             . '$m = new \\OPNsense\\UnboundUpstream\\UnboundUpstream(); '
-            . '$m->setNodes(["enabled" => "1", "gateway_group" => $group, "resolver" => $argv[2]]); '
+            . '$m->setNodes(json_decode($argv[4], true) + ["enabled" => "1", "gateway_group" => $group, '
+            . '"resolver" => $argv[2], "rules_create" => "1", "rules_enabled" => "1"]); '
             . 'foreach ($rows as $name => $address) { $m->getNodeByReference("resolvers.resolver")->Add()->setNodes('
             . '["gateway" => (string)($recs[$name]["uuid"] ?? ""), "address" => $address]); } '
-            . '$m->serializeToConfig(); echo json_encode(uu_wanted_render());';
+            . '$m->serializeToConfig(false, true); echo json_encode(uu_wanted_render());';
         $out = (string)shell_exec('/usr/local/bin/php -d log_errors=0 -r ' . escapeshellarg($code) . ' '
             . escapeshellarg(__DIR__ . '/../src/opnsense/scripts/OPNsense/UnboundUpstream/lib/render.php') . ' '
-            . escapeshellarg($default) . ' ' . escapeshellarg((string)json_encode($rows)) . ' 2>&1');
+            . escapeshellarg($default) . ' ' . escapeshellarg((string)json_encode($rows)) . ' '
+            . escapeshellarg((string)json_encode($nodes)) . ' 2>&1');
         $w = json_decode($out, true);
         if (!is_array($w)) {
             printf("  the child php printed: %s\n", substr(preg_replace('/[^\x20-\x7e]/', '?', $out) ?? '', 0, 400));
@@ -209,12 +253,32 @@ uu_register_suite('render_vm', function (): int {
         . 'Default, and the setting\'s addresses are both',
         is_array($w) && array_column($w['members'] ?? [], 'resolver', 'name')
             === ['wg-test-429' => '10.2.0.1', 'wg-test-529' => '10.2.0.9']
-        && ($w['addresses'] ?? null) === ['10.2.0.1', '10.2.0.9'] && ($w['enabled'] ?? null) === true);
+        && ($w['addresses'] ?? null) === ['10.2.0.1', '10.2.0.9'] && ($w['enabled'] ?? null) === true
+        && ($w['mode'] ?? null) === UU_RULES_BLOCK);
     $w = $wantedOf('', ['wg-test-429' => '10.2.0.1', 'wg-test-529' => '10.2.0.9']);
     uu_check($t, '(r6) with no Default and a row for every member, the plugin still renders: each member its row',
         is_array($w) && ($w['enabled'] ?? null) === true
         && array_column($w['members'] ?? [], 'resolver', 'name')
             === ['wg-test-429' => '10.2.0.1', 'wg-test-529' => '10.2.0.9']
         && ($w['addresses'] ?? null) === ['10.2.0.1', '10.2.0.9']);
+    $logOnly = ['rules_enabled' => '0'];
+    $got = [];
+    $cases = ['on' => $logOnly, 'plugin off' => $logOnly + ['enabled' => '0'],
+              'no group' => $logOnly + ['gateway_group' => ''],
+              'group gone' => $logOnly + ['gateway_group' => '0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d6a'],
+              'none, plugin off' => ['rules_create' => '0', 'enabled' => '0'],
+              'damaged, plugin off' => ['rules_create' => 'x', 'rules_enabled' => '', 'enabled' => '0']];
+    foreach ($cases as $case => $nodes) {
+        $w = $wantedOf('10.2.0.1', [], $nodes);
+        $got[$case] = [$w['mode'] ?? null, $w['enabled'] ?? null];
+    }
+    $ok = $got === ['on' => ['log', true], 'plugin off' => ['log', false], 'no group' => ['log', false],
+        'group gone' => ['log', false], 'none, plugin off' => ['off', false],
+        'damaged, plugin off' => ['block', false]];
+    uu_check($t, 'the saved model\'s mode reaches the render whatever Enable and the group say, and a field that is '
+        . 'empty or damaged is on', $ok);
+    if (!$ok) {
+        printf("  modes and enabled: %s\n", json_encode($got));
+    }
     return uu_tally_report('render_vm', $t);
 });
