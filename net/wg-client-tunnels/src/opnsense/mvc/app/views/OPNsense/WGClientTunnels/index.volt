@@ -441,6 +441,7 @@
             'log shared-endpoint': tr("{{ lang._('Log only, though another enforced tunnel blocks one of its endpoints') }}"),
             pending: tr("{{ lang._('Not loaded yet') }}"),
             unknown: tr("{{ lang._('Not known: pf could not be read. Open this again.') }}"),
+            'none shared-endpoint': tr("{{ lang._('None of its own, though another enforced tunnel blocks one of its endpoints') }}"),
             'none left-to-you': tr("{{ lang._('None: left to you') }}"),
             'none option-off': tr("{{ lang._('None: off in Settings') }}"),
             'none plugin-off': tr("{{ lang._('None: the plugin is disabled') }}"),
