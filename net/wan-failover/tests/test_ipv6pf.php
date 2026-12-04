@@ -240,5 +240,9 @@ wf_register_suite('ipv6pf', function (): int {
     wf_check($t, 'a state without an id is left out',
         wf_t_6ended("all udp 2001:db8:1::2[1] -> 2001:db8:2::2[443]       SINGLE:MULTIPLE\n   origif: igc1\n", 'igc1', $own) === []);
 
+    wf_check($t, 'whether pf is on is read from its status line, and nothing else tells',
+        wf6_pf_on("Status: Enabled for 3 days 01:02:03           Debug: Urgent\n\nChecksum: 0x1f\n") === true
+        && wf6_pf_on("Status: Disabled for 0 days 00:00:09          Debug: Urgent\n") === false
+        && wf6_pf_on('') === null && wf6_pf_on("Status: Enabledish\n") === null && wf6_pf_on("Old Status: Enabled\n") === null);
     return wf_tally_report('ipv6pf', $t);
 });

@@ -31,7 +31,8 @@ declare(strict_types=1);
 /*
  * Reads the status page's template as text and holds three properties of its script: plain() is the exact inverse
  * of core's escaping with no HTML parser, the notice banner sets one text line per note, and the page reads the
- * count of hold records that were not this plugin's and the core drift only the package removal depends on.
+ * count of hold records that were not this plugin's and the core drift only the package removal depends on. For IPv6 it
+ * also holds the texts, the links, and that a value is never markup. What the script does needs a browser.
  */
 
 require_once __DIR__ . '/selftest.php';
@@ -84,6 +85,75 @@ wf_register_suite('view', function (): int {
     $tailscaleNote = strpos($view, '(data.contract || {}).tailscale');
     wf_check($t, 'the page notes a failback drift', $commandNote !== false && $failbackNote !== false && $tailscaleNote !== false
         && $commandNote < $failbackNote && $failbackNote < $tailscaleNote);
+
+
+    /* IPv6. Every value of the status is set as text: a .text(), an .attr() of core's link, or asText() for a dialog */
+    $script = substr($view, 0, (int)strpos($view, '</script>'));
+    wf_check($t, 'the script ends once, so it is the whole of it that is read here', substr_count($view, '</script>') === 1
+        && strlen($script) > 5000);
+    preg_match_all('/\.(append|prepend|before|after|replaceWith|prop|attr)\(([^\n]*)/', $script, $calls);
+    wf_check($t, 'no string with a value in it is ever appended as markup',
+        preg_grep('/^\s*(["\'][^"\']*["\']\s*\+|plain\(|tr\(|data\.|row\.|rule\.|w\.)/', array_map(fn (string $c, string $f): string =>
+            in_array($f, ['prop', 'attr'], true) ? '' : $c, $calls[2], $calls[1])) === []
+        && !str_contains($script, 'innerHTML') && !str_contains($script, 'outerHTML') && !str_contains($script, 'parseHTML'));
+    wf_check($t, 'the title, the message and the buttons of the question are text nodes, never strings',
+        preg_match_all('/\b(?:title|label): (?!asText\()/', $script) === 0 && preg_match_all('/\b(?:title|label): asText\(/', $script) === 3
+        && str_contains($script, "return \$('<span/>').text(text);") && str_contains($script, 'message: message,')
+        && str_contains($script, "message.append(\$('<p/>').append(asText(fill("));
+    /* what is new goes through tr(), as core escapes quotes in a translated text; what 1.9 had stays as it is */
+    preg_match_all('/lang\._\(\'((?:[^\'\\\\]|\\\\.)*)\'\)/', $script, $all);
+    preg_match_all('/tr\("\{\{ lang\._\(\'((?:[^\'\\\\]|\\\\.)*)\'\) \}\}"\)/', $script, $through);
+    $said = array_merge($through[1], array_diff($all[1], $through[1]));
+    $missing = fn (array $texts): array => array_values(array_diff($texts, $through[1]));
+    wf_check($t, 'the states of an IPv6 gateway have their texts', $missing(['in service', 'refused', 'lossy (dry run)', 'lossy (log only)',
+        'lossy (watching only)', 'lossy, the rule is not loaded yet', 'lossy, no IPv4 good enough to use instead',
+        'lossy, and IPv4 on the same link is too']) === []);
+    wf_check($t, 'the states of a rule have their texts', $missing(['ready', 'refusing', 'log only', 'not loaded yet',
+        'still in pf until the next reload', 'being verified', 'not known', 'resets:', 'none: watching only', 'packet filtering is off']) === []);
+    $keys = fn (string $name): array => preg_match('/var ' . $name . ' = \{(.*?)\n        \};/s', $script, $m) === 1
+        && preg_match_all('/^\s+\'(\w+)\': /m', $m[1], $k) > 0 ? $k[1] : [];
+    wf_check($t, 'each state that the status can have has a text', $keys('ipv6States') === ['in_service', 'refused', 'lossy_dry', 'lossy_log',
+        'lossy_watch', 'lossy_pending', 'no_ipv4', 'same_link']
+        && $keys('ruleStates') === ['ready', 'refusing', 'log', 'pending', 'leftover', 'verifying', 'unknown']);
+    wf_check($t, 'a rule opens on the Rules page by its ID, and its log on the live log',
+        str_contains($script, "return '/ui/firewall/filter#search=' + hashValue(id);")
+        && str_contains($script, "return '/ui/diagnostics/firewall/log#field=rid&operator==&value=' + hashValue(id);")
+        && str_contains($script, 'return encodeURIComponent(plain(value));')
+        && str_contains($script, "\$('<a/>').attr({href: href, target: '_blank', rel: 'noopener noreferrer'}).text(text)"));
+    wf_check($t, 'below the table the page says where the rules are, and links to the full list',
+        str_contains($view, "{{ lang._(\"The rules are in the group Automatically generated rules: after OPNsense's own rules and before all "
+            . "of yours. Open that group, as it is closed at first.\") }}")
+        && str_contains($view, '<a href="/ui/firewall/filter#interface=__any" target="_blank" rel="noopener noreferrer">'
+            . "{{ lang._('See them in the full list of rules') }}</a>"));
+    preg_match('/id="wanfailover-ipv6">.*?<\/thead>/s', $view, $head);
+    preg_match_all('/<th>\{\{ lang\._\(\'([^\']+)\'\) \}\}<\/th>/', $head[0] ?? '', $columns);
+    wf_check($t, 'the IPv6 table is hidden at first, under the WANs, with its columns', $columns[1] === ['Gateway', 'IPv6', 'Status', 'Loss',
+        'Judgement', 'Rule', 'Refused', 'ID'] && str_contains($view, 'id="wanfailover-ipv6-box" style="display: none;"')
+        && strpos($view, 'id="wanfailover-ipv6-box"') > strpos($view, 'id="failbackNowAct"'));
+    wf_check($t, 'the boxes follow the IPv6 selection, also when it is cleared with the link, which raises no change',
+        str_contains($script, "owners.on('change refreshed.bs.select', settle);")
+        && str_contains($script, "enabledFollows(field('ipv6_gateways'), field('ipv6_create'), ")
+        && str_contains($script, "enabledFollows(field('ipv6_gateways').add(field('ipv6_create')), field('ipv6_enabled'), "));
+    wf_check($t, 'the question on Apply has its texts and can only be left by a button', $missing(['IPv6 will be refused now',
+        '%s is lossy at the moment. After Apply, its open IPv6 connections end and devices use IPv4.', 'Cancel', 'Apply']) === []
+        && str_contains($script, 'closable: false,') && str_contains($script, 'if (dialog.isOpened()) {'));
+    wf_check($t, 'it is asked when the form asks for refusing, the saved one did not, and a gateway selected in it is lossy by a fresh status',
+        str_contains($script, "return on('enabled') && !on('dry') && on('ipv6_create') && on('ipv6_enabled') && ipv6Selected().length > 0;")
+        && str_contains($script, 'if (!asksRefusing() || refusingSaved) {')
+        && str_contains($script, "refreshHolds(function () {\n                var names = asksRefusing() ? lossySelected() : [];")
+        && str_contains($script, "return row.state.indexOf('lossy') === 0 && \$.inArray(plain(row.name), selected) !== -1 ? plain(row.name) : null;")
+        && str_contains($script, 'function () { refusingSaved = refusing; dfObj.resolve(); }'));
+    wf_check($t, 'the page asks for the status again by itself only with something about IPv6 to show',
+        substr_count($script, 'setInterval(') === 1 && str_contains($script, "setInterval(function () {\n            if (!watching) { return; }\n"));
+    $watcherNote = strpos($view, '(data.contract || {}).watcher');
+    $ipv6Note = strpos($view, '(data.contract || {}).ipv6');
+    wf_check($t, 'the page notes an IPv6 drift, after the others', $watcherNote !== false && $ipv6Note !== false && $watcherNote < $ipv6Note
+        && in_array('Core changed (IPv6 is never refused):', $through[1], true));
+    wf_check($t, 'with fewer than two WANs the note speaks of IPv4 only while an IPv6 gateway is selected, and is the one of 1.9 otherwise',
+        in_array('Fewer than two WAN gateways selected: no IPv4 WAN can be held.', $through[1], true)
+        && in_array('Fewer than two WAN gateways selected: nothing can be held.', $said, true)
+        && !in_array('Fewer than two WAN gateways selected: nothing can be held.', $through[1], true));
+    wf_check($t, 'the button keeps its label', str_contains($view, "data-label=\"{{ lang._('Release holds') }}\""));
 
     return wf_tally_report('view', $t);
 });

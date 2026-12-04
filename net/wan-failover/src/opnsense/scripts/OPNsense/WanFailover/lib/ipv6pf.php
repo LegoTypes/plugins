@@ -54,6 +54,12 @@ function wf6_labels_in(string $listing, array $labels): array
     return array_values(array_filter($labels, fn (string $label): bool => str_contains($listing, ' label "' . $label . '"')));
 }
 
+/** Whether pf is on, from the "Status: Enabled" or "Status: Disabled" that `pfctl -si -v` prints; null for neither. */
+function wf6_pf_on(string $siOut): ?bool
+{
+    return preg_match('/^Status:\s+(Enabled|Disabled)\b/m', $siOut, $m) === 1 ? $m[1] === 'Enabled' : null;
+}
+
 /**
  * Which of $labels pf holds. The ruleset is listed only when pf's checksum, the boot or $labels changed since $record, as
  * the listing takes long on a large ruleset. A record made or read without a known boot never counts.

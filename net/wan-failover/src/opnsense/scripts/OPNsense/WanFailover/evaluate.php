@@ -145,7 +145,9 @@ function wf_main(string $mode, array $args): int
                           'unresolved' => $snap['unresolved'],
                           'contract' => wf_contract_kept($snap['contract'], $s['contract_last'], $s['said'], $snap['now'])['contract'],
                           'tailscale' => ['default_gw' => $s['ts']['default_gw'], 'restarted_at' => $s['ts']['restarted_at']],
-                          'state_corrupt' => $loaded['corrupt'], 'foreign' => count($s['foreign_pruned'])]), "\n";
+                          'state_corrupt' => $loaded['corrupt'], 'foreign' => count($s['foreign_pruned']),
+                          'ipv6' => wf6_status_read($snap['ipv6'], $snap['enabled'], $snap['dry'], WF6_STATE, $snap['boot_id'], 'wf_pfctl_run')]),
+            "\n";
         return 0;
     }
     if ($mode === 'deinstall') {

@@ -403,6 +403,23 @@ wf_register_suite('wiring', function (): int {
         str_contains($src, "'enabled' => \$snap['enabled'], 'rules_enabled' => \$enabled, 'dry' => \$snap['dry'],")
         && str_contains($src, "'release' => \$snap['release'] === 'requested',")
         && str_contains($src, "\$held = \$plan[\$applied['problem'] === null ? 'held_after' : 'held_now'];"));
+    /* the status document, as the page gets it: what 1.9 had, and the IPv6 part, read without a write */
+    $holdsMode = substr($src, (int)strpos($src, "    if (\$mode === 'holds') {\n"));
+    $holdsMode = substr($holdsMode, 0, (int)strpos($holdsMode, "\n    }\n"));
+    wf_check($t, 'the status document\'s IPv6 part comes from wf6_status_read(), and the mode writes, locks and reloads nothing',
+        str_contains($holdsMode, "'ipv6' => wf6_status_read(\$snap['ipv6'], \$snap['enabled'], \$snap['dry'], WF6_STATE, "
+            . "\$snap['boot_id'], 'wf_pfctl_run')")
+        && preg_match('/_save\(|_lock|wf6_live_io|wf6_evaluate|configdRun/', $holdsMode) === 0);
+    $r = wf_t_run_script($evaluate, ['holds']);
+    $doc = json_decode(trim($r['out']), true);
+    $ok = $r['rc'] === 0 && is_array($doc) && array_keys($doc) === ['enabled', 'dry', 'wans', 'unresolved', 'contract', 'tailscale',
+            'state_corrupt', 'foreign', 'ipv6']
+        && array_keys($doc['ipv6']) === ['mode', 'pf_on', 'error', 'duplicates', 'unresolved', 'rows'] && $doc['ipv6']['error'] === null
+        && isset($doc['contract']['ipv6']) && ($doc['ipv6']['rows'] !== [] || $doc['ipv6']['pf_on'] === null);
+    wf_check($t, 'the status document has ipv6 after the fields of 1.9', $ok);
+    if (!$ok) {
+        printf("    exit %d, output: %s\n", $r['rc'], trim($r['out']) === '' ? '(none)' : trim($r['out']));
+    }
     $deinstall = substr($src, (int)strpos($src, 'function wf_deinstall(): int'));
     $first = strpos($deinstall, 'wf6_empty_all(');
     $second = $first === false ? false : strpos($deinstall, 'wf6_empty_all(', $first + 1);
