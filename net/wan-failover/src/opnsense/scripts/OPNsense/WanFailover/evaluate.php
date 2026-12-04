@@ -111,7 +111,7 @@ function wf_main(string $mode, array $args): int
                   'holds_dupes' => [], 'legacy_held' => []];
         /* a snapshot 1.4_3 or earlier wrote carries no monitor_disable */
         $snap['wans'] = array_map(fn (array $w): array => $w + ['monitor_disable' => false], $snap['wans']);
-        /* nor one 1.9 or earlier wrote anything of IPv6 */
+        /* nor does one without an IPv6 part, which an older file can be */
         $snap += ['ipv6' => ['mode' => WF6_OFF, 'gateways' => [], 'duplicates' => [], 'unresolved' => [], 'error' => null]];
         $snap['contract'] += ['ipv6' => []];
         $state = isset($args[2]) ? wf_state_load($args[2], (string)$snap['boot_id'])['state'] : wf_state_new((string)$snap['boot_id']);

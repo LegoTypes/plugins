@@ -223,7 +223,7 @@ wf_register_suite('model', function (): int {
         $fresh->ipv6_gateways->getDefault() === '' && $fresh->ipv6_create->getDefault() === '1'
         && $fresh->ipv6_enabled->getDefault() === '0'
         && (string)simplexml_load_file(substr($class, 0, -3) . 'xml')->version === '1.1.0');
-    /* the settings as 1.9 saved them: without the three IPv6 fields, in a child's configuration object only */
+    /* settings saved before there were any for IPv6: without the three fields, in a child's configuration object only */
     $config = '/conf/config.xml';
     $before = md5_file($config);
     $out = [];
@@ -242,7 +242,7 @@ wf_register_suite('model', function (): int {
         echo json_encode([isset($saved->ipv6_create), $m->enabled->getValue(), $m->dry->getValue(), $m->failback_delay->getValue(),
             $m->ipv6_gateways->getValue(), $m->ipv6_create->getValue(), $m->ipv6_enabled->getValue()]);') . ' 2>&1', $out, $rc);
     $ok = $rc === 0 && $out === ['[false,"1","0","7","","1","0"]'] && md5_file($config) === $before;
-    wf_check($t, 'model: a configuration that 1.9 saved keeps its settings, has no IPv6 gateway, Create on and Enabled off', $ok);
+    wf_check($t, 'model: a configuration saved before there were settings for IPv6 keeps its own, has no IPv6 gateway, Create on and Enabled off', $ok);
     if (!$ok) {
         printf("  exit %d, config.xml %s, output: %s\n", $rc, md5_file($config) === $before ? 'unchanged'
             : "WRITTEN: restore the test machine's snapshot", implode(' | ', $out));

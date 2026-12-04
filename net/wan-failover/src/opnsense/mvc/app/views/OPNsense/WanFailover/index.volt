@@ -223,6 +223,8 @@
         var askedAt = 0;
         /* whether the last status had something about IPv6: the page then keeps itself current */
         var watching = false;
+        /* the selected gateways that are not watched, as another one on their interface is */
+        var ipv6Duplicates = [];
         /* whether a reply has a status in it: a request that failed has no WANs */
         function isStatus(data) {
             return !!data && data.status !== 'failed' && !!data.wans;
@@ -248,6 +250,7 @@
                 return;
             }
             watching = hasIpv6(data);
+            ipv6Duplicates = $.map(data.ipv6 ? data.ipv6.duplicates : [], plain);
             var body = $('#wanfailover-holds tbody').empty();
             $.each(data.wans || [], function (i, w) {
                 body.append($('<tr/>')
@@ -278,7 +281,7 @@
             $.each((data.contract || {}).removal || [], function (i, p) { notes.push("{{ lang._('Core changed (affects only a package removal when configd does not answer):') }} " + plain(p)); });
             $.each((data.contract || {}).names || [], function (i, p) { notes.push("{{ lang._('Core changed (a gateway name core accepts may read here as unresolved):') }} " + plain(p)); });
             $.each((data.contract || {}).watcher || [], function (i, p) { notes.push("{{ lang._('Core changed (every hold and release restarts all gateway monitors):') }} " + plain(p)); });
-            $.each((data.contract || {}).ipv6 || [], function (i, p) { notes.push(tr("{{ lang._('Core changed (no new IPv6 refusal; all end if it lasts 3 minutes):') }}") + ' ' + plain(p)); });
+            $.each((data.contract || {}).ipv6 || [], function (i, p) { notes.push(tr("{{ lang._('Core changed (no new IPv6 refusal; all end within 3 minutes if it lasts):') }}") + ' ' + plain(p)); });
             showNotes($('#wanfailover-notes'), notes);
             showIpv6(data);
         }
@@ -310,9 +313,13 @@
         function refusingIds() {
             return $.map(refusingIn(), function (option) { return option.value; });
         }
+        /* a gateway that another one on its interface kept out is new too once a gateway is deselected: it can be the next one
+           that is watched there */
         function newlyRefusing() {
+            var ids = refusingIds();
+            var deselects = refusingSaved.some(function (id) { return $.inArray(id, ids) === -1; });
             return $.grep(refusingIn(), function (option) {
-                return $.inArray(option.value, refusingSaved) === -1;
+                return $.inArray(option.value, refusingSaved) === -1 || (deselects && $.inArray($(option).text(), ipv6Duplicates) !== -1);
             });
         }
         /* what the question says of a gateway, by a status: that it is lossy, or that this is not known; null for one that does
@@ -402,17 +409,13 @@
         /* the plugin evaluates every minute and on gateway events: with an IPv6 gateway selected the page keeps itself current,
            one request at a time. A request can stay without a reply for minutes, and an old state must not stand that long.
            A page that nobody sees asks for nothing, and asks at once when it is shown again */
-        setInterval(function () {
+        function keepCurrent() {
             if (!watching || document.hidden) { return; }
             if (answered !== asked && Date.now() - askedAt > 30000) { showNoStatus(); }
             if (answered === asked) { refreshHolds(); }
-        }, 10000);
-        $(document).on('visibilitychange', function () {
-            if (!watching || document.hidden) { return; }
-            /* a request from before has its time from now */
-            askedAt = Date.now();
-            if (answered === asked) { refreshHolds(); }
-        });
+        }
+        setInterval(keepCurrent, 10000);
+        $(document).on('visibilitychange', keepCurrent);
     });
 </script>
 

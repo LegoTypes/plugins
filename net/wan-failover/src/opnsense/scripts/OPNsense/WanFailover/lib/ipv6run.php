@@ -1098,28 +1098,27 @@ function wf6_status_rules(array $wanted, string $interface, ?array $record, bool
 
 /**
  * Why it is not known whether a gateway is refused: its block rule's state, or null when it is known. Without packet filtering
- * nothing is refused, and neither with an empty table, whether pf has the rule or not. A table that a whole listing lacks tells
- * the same, unless pf is known to have its rule.
+ * nothing is refused, and neither with an empty table, whether pf has the rule or not. A table that the listing lacks tells
+ * nothing, as pfctl can leave one out without an error.
  *
  * @param list<array{kind: string, label: string, state: string}> $rules wf6_status_rules()
- * @param ?bool $inPf wf6_status_in_pf() of the block rule
  * @param ?bool $pfOn null when not known
  * @param ?array<string, array{addresses: int, out_block: int}> $tables wf6_tables()
  * @return 'verifying'|'unknown'|null
  */
-function wf6_status_unsure(array $rules, string $interface, ?bool $inPf, ?bool $pfOn, ?array $tables): ?string
+function wf6_status_unsure(array $rules, string $interface, ?bool $pfOn, ?array $tables): ?string
 {
     $state = array_column($rules, 'state', 'kind')['block'] ?? null;
-    $addresses = $tables[wf6_table('block', $interface)]['addresses'] ?? null;
-    $empty = $tables !== null && ($addresses === 0 || ($addresses === null && $inPf !== true));
+    $empty = ($tables[wf6_table('block', $interface)]['addresses'] ?? null) === 0;
     return $pfOn === false || $empty || !in_array($state, ['verifying', 'unknown'], true) ? null : $state;
 }
 
 /**
  * Whether pf still has rules of a gateway that is no longer selected: those on an interface that no selected gateway has.
  *
- * With a gateway selected pf's checksum is known, and the last look's word counts only with it. Without one pf is not asked, and
- * the file tells what the last run saw. With the plugin off it does not count then, as no run follows that would change it.
+ * A refusal there that the last run saw is enough, as it must not go unsaid. For the rules, the last look's word counts only with
+ * pf's checksum. Without a selected gateway pf is not asked, and the file alone tells. With the plugin off what only the file tells
+ * does not count, as no run follows that would change it.
  *
  * @param list<string> $interfaces the selected gateways'
  * @param array $state the shape returned by wf6_state_new()
@@ -1127,8 +1126,11 @@ function wf6_status_unsure(array $rules, string $interface, ?bool $inPf, ?bool $
  */
 function wf6_status_deselected(array $interfaces, array $state, bool $enabled, ?string $checksum): bool
 {
+    if ($enabled && array_diff_key($state['refusing'], array_fill_keys($interfaces, true)) !== []) {
+        return true;
+    }
     if ($interfaces === []) {
-        return $enabled && ($state['refusing'] !== [] || ($state['rules']['found'] ?? []) !== []);
+        return $enabled && ($state['rules']['found'] ?? []) !== [];
     }
     $others = array_diff($state['rules']['found'] ?? [], array_map('strval', array_keys(wf6_label_names($interfaces))));
     return array_filter($others, fn (string $label): bool => wf6_status_in_pf($state['rules'], $label, $checksum) === true) !== [];
@@ -1165,8 +1167,8 @@ function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string
     $rows = [];
     foreach ($named as $g) {
         $name = $g['name'];
-        $inPf = wf6_status_in_pf($state['rules'], wf6_label('block', $g['interface']), $checksum);
-        $block = $inPf === true ? $tables[wf6_table('block', $g['interface'])] ?? null : null;
+        $block = wf6_status_in_pf($state['rules'], wf6_label('block', $g['interface']), $checksum) === true
+            ? $tables[wf6_table('block', $g['interface'])] ?? null : null;
         $decided = $enabled ? $state['decided'][$name]['state'] ?? null : null;
         $judgement = $state['judgements'][$name] ?? null;
         $rules = wf6_status_rules($enabled && isset($ruled[$name]) ? wf6_kinds($ipv6['mode']) : [], $g['interface'], $state['rules'],
@@ -1184,7 +1186,7 @@ function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string
                 $decided === 'no_ipv4', $decided === 'same_link' => $decided,
                 default => 'in_service',
             },
-            'unsure' => wf6_status_unsure($rules, $g['interface'], $inPf, $pfOn, $tables),
+            'unsure' => wf6_status_unsure($rules, $g['interface'], $pfOn, $tables),
             'status' => $g['status'], 'loss' => $g['loss'],
             'judgement' => $judgement['value'] ?? null, 'unjudgeable' => wf_unjudgeable($g), 'no_rule' => wf6_no_rule($g),
             'since' => $judgement['since'] ?? null, 'refused' => $block['out_block'] ?? null, 'rules' => $rules,

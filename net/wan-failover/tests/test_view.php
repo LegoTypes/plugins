@@ -154,12 +154,16 @@ wf_register_suite('view', function (): int {
         && str_contains($script, 'closable: false,') && str_contains($script, 'if (dialog.isOpened()) {'));
     wf_check($t, 'it is asked about each gateway that the form refuses on and the saved settings do not, after a status asked for then',
         str_contains($script, "return on('enabled') && !on('dry') && on('ipv6_create') && on('ipv6_enabled') ? ipv6Selected().get() : [];")
-        && str_contains($script, 'return $.inArray(option.value, refusingSaved) === -1;')
+        && str_contains($script, 'return $.inArray(option.value, refusingSaved) === -1'
+            . ' || (deselects && $.inArray($(option).text(), ipv6Duplicates) !== -1);')
         && str_contains($script, 'if (newlyRefusing().length === 0) {')
         && str_contains($script, 'refreshHolds(function (data) {')
         && str_contains($script, "            refusingSaved = refusingIds();\n        });\n")
         && str_contains($script, '$.each(newlyRefusing(), function (i, option) {')
         && str_contains($script, 'function () { refusingSaved = refusing; dfObj.resolve(); }'));
+    wf_check($t, 'a gateway that another one on its interface kept out is new when the form deselects a gateway',
+        str_contains($script, 'var deselects = refusingSaved.some(function (id) { return $.inArray(id, ids) === -1; });')
+        && str_contains($script, 'ipv6Duplicates = $.map(data.ipv6 ? data.ipv6.duplicates : [], plain);'));
     wf_check($t, 'the title says that IPv6 will be refused only when one of them is lossy',
         str_contains($script, "lossy = lossy || about === 'lossy';") && str_contains($script, "title: asText(lossy ? tr(\"{{ lang._('IPv6 "
             . "will be refused now') }}\") : tr(\"{{ lang._('IPv6 may be refused now') }}\")),"));
@@ -173,11 +177,14 @@ wf_register_suite('view', function (): int {
             "if (row.state.indexOf('lossy') === 0) { return 'lossy'; }",
             'return !data.enabled || row.judgement === null ? unchecked : null;',
         ] && !str_contains($script, 'ipv6Rows'));
-    wf_check($t, 'the page asks for the status again by itself only with something about IPv6 to show',
-        substr_count($script, 'setInterval(') === 1 && str_contains($script, "setInterval(function () {\n            if (!watching || document.hidden) { return; }\n")
-        && str_contains($script, "\$(document).on('visibilitychange', function () {\n            if (!watching || document.hidden) { return; }\n"));
-    wf_check($t, 'a status too old to stand is told by a request without a reply, never by the time that the page was hidden',
-        str_contains($script, 'if (answered !== asked && Date.now() - askedAt > 30000) { showNoStatus(); }') && !str_contains($script, 'shownAt'));
+    preg_match('/function keepCurrent\(\) \{\n(.*?)\n        \}\n/s', $script, $current);
+    wf_check($t, 'the page asks for the status again by itself only with something about IPv6 to show and while it is seen, at once when it is '
+        . 'shown again, and a request without a reply for 30 s ends what it claims',
+        array_map('trim', explode("\n", $current[1] ?? '')) === ['if (!watching || document.hidden) { return; }',
+            'if (answered !== asked && Date.now() - askedAt > 30000) { showNoStatus(); }', 'if (answered === asked) { refreshHolds(); }']
+        && substr_count($script, 'setInterval(') === 1 && str_contains($script, 'setInterval(keepCurrent, 10000);')
+        && str_contains($script, "\$(document).on('visibilitychange', keepCurrent);")
+        && substr_count($script, 'askedAt = Date.now();') === 1);
     wf_check($t, 'what waits for a status goes on also when showing it fails',
         str_contains($script, "showStatus(data);\n                    }\n                } finally {\n                    if (done) { done("));
     wf_check($t, 'without a status no note stands either',
@@ -185,7 +192,7 @@ wf_register_suite('view', function (): int {
     $watcherNote = strpos($view, '(data.contract || {}).watcher');
     $ipv6Note = strpos($view, '(data.contract || {}).ipv6');
     wf_check($t, 'the page notes an IPv6 drift, after the others', $watcherNote !== false && $ipv6Note !== false && $watcherNote < $ipv6Note
-        && in_array('Core changed (no new IPv6 refusal; all end if it lasts 3 minutes):', $through[1], true));
+        && in_array('Core changed (no new IPv6 refusal; all end within 3 minutes if it lasts):', $through[1], true));
     wf_check($t, 'with fewer than two WANs the note speaks of IPv4 only while an IPv6 gateway is selected',
         in_array('Fewer than two WAN gateways selected: no IPv4 WAN can be held.', $through[1], true)
         && in_array('Fewer than two WAN gateways selected: nothing can be held.', $said, true)

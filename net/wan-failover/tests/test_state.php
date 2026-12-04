@@ -604,7 +604,7 @@ alerts=one; ; time=forged,two']);
 
     /* the failback gate's record (wf_rules_record_load(), wf_rules_record_save()), in a run directory of its own */
     $rd = wf_t_scratch('rules');
-    /* a state file as 1.9 wrote it, with a hold, a judgement whose loss has no fraction, and a failback */
+    /* a state file written before there was an IPv6 step, with a hold, a judgement whose loss has no fraction, and a failback */
     $v19 = '{"version":3,"boot_id":"b500","installed_at":100,"last_now":900,"judgements":{"WAN_A":{"value":"bad","since":800,'
         . '"last_settled_at":900,"last_settled_loss":30,"unknown_since":null,"recovering":true},"WAN_B":{"value":"clean","since":100,'
         . '"last_settled_at":900,"last_settled_loss":0.5,"unknown_since":null,"recovering":false}},"no_rehold":{"WAN_B":true},'
@@ -614,7 +614,7 @@ alerts=one; ; time=forged,two']);
         . '"said":[],"gateway_ips":{"WAN_A":"203.0.113.1"},"foreign_pruned":[]}';
     file_put_contents("{$rd}/v19.json", $v19);
     $loaded = wf_state_load("{$rd}/v19.json", 'b500');
-    wf_check($t, 'a state file that 1.9 wrote loads unchanged',
+    wf_check($t, 'a state file written before there was an IPv6 step loads unchanged',
         !$loaded['corrupt'] && $loaded['problem'] === null && $loaded['state'] == json_decode($v19, true)
         && array_keys($loaded['state']) == array_keys(wf_state_new('b500')));
     $rr = ['checksum' => '0x0a', 'pfctl' => str_repeat('a', 64), 'check' => str_repeat('c', 64), 'boot_id' => 'b'];

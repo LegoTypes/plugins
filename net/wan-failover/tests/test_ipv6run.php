@@ -313,7 +313,7 @@ function wf_t_6status(array &$t): void
                             $in = fn (string $kind): bool => $known && in_array($label($kind), $found, true);
                             $refuses = $on === true && $in('block') && $tbl === 'filled';
                             /* what the block table and pf's status leave open, were the rule in pf */
-                            $open = $on !== false && ($list === null || $tbl === 'filled' || ($tbl === 'not listed' && $in('block')));
+                            $open = $on !== false && ($list === null || $tbl === 'filled' || $tbl === 'not listed');
                             $wanted = $enabled ? wf6_kinds($mode) : [];
                             $has = array_column($row['rules'], 'state', 'kind');
                             if (($row['state'] === 'refused') !== $refuses
@@ -401,6 +401,9 @@ function wf_t_6status(array &$t): void
         && !$left($other, $state, true, null) && !$left($snap(WF6_BLOCK), $state, true, '0x1') && !$left($snap(WF6_OFF), $state, true, '0x1'));
     $nobody = ['gateways' => []] + $snap(WF6_BLOCK);
     $refusing = ['refusing' => ['wan' => true], 'rules' => null] + $state;
+    wf_check($t, 'status: a refusal on an interface that no selected gateway has any more is said without pf\'s checksum too, while the '
+        . 'plugin is on, and one on a selected interface is not',
+        $left($other, $refusing, true, null) && !$left($other, $refusing, false, null) && !$left($snap(WF6_BLOCK), $refusing, true, null));
     wf_check($t, 'status: with no gateway selected any more, the last run\'s word counts: its rules or its refusal, and only while the plugin '
         . 'is on, as no run follows otherwise',
         $left($nobody, $state, true, null) && $left($nobody, $refusing, true, null) && !$left($nobody, $state, false, null)
@@ -462,6 +465,11 @@ function wf_t_6status(array &$t): void
         $s = $read($snap(WF6_BLOCK), 'b2');
         wf_check($t, 'status read: with the state lost while IPv6 is refused, the page does not know and says so',
             $s['rows'][0]['state'] === 'in_service' && $s['rows'][0]['unsure'] === 'verifying' && !$s['deselected']);
+        $b->hidden = [wf6_table('block', 'wan')];
+        $s = $read($snap(WF6_BLOCK), 'b2');
+        $b->hidden = [];
+        wf_check($t, 'status read: a listing without the block table is not taken for an empty one',
+            $s['rows'][0]['unsure'] === 'verifying');
         wf_check($t, 'status read: with Create just turned off and a table listing that fails, the page does not know whether it is still refused',
             (function () use ($read, $snap, &$b): bool {
                 $b->answers = ['-vvsTables' => ['out' => '', 'err' => "pfctl: Device busy\n", 'rc' => 1]];
