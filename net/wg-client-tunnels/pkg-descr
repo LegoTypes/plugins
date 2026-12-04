@@ -119,8 +119,6 @@ Plugin Changelog
   rule does: it blocks a tunnel's handshakes on every other interface. A
   tunnel that already runs over another WAN stays there until it is
   restarted, as before
-* Going back to 3.15 makes every rule of the plugin block again and forgets
-  the Create and Enabled choices
 * tunnel.php has stop-managing and rules, and adopt takes a word for each
   of the two rules. A change ends with SAVED instead of APPLIED while a
   step after the save failed or the firewall has not loaded its rules
