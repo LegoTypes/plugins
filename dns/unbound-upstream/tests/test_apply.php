@@ -60,13 +60,17 @@ require_once __DIR__ . '/scratch.php';
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_apply_snapshot(): array

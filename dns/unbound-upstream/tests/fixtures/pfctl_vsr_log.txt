@@ -1,0 +1,20 @@
+pass out quick on wg1 inet proto tcp from (wg1) to 10.2.0.1 port = domain flags any keep state (if-bound) label "7143aa7e196d93b9fe126d9785e2e2fc"
+  [ Evaluations: 32        Packets: 0         Bytes: 0           States: 0     ]
+  [ Source Nodes: 0      Limit: 0      NAT/RDR: 0      Route: 0      ]
+  [ Inserted: uid 0 pid 0 State Creations: 0     ]
+pass out quick on wg1 inet proto udp from (wg1) to 10.2.0.1 port = domain keep state (if-bound) label "7143aa7e196d93b9fe126d9785e2e2fc"
+  [ Evaluations: 6         Packets: 12        Bytes: 2340        States: 2     ]
+  [ Source Nodes: 0      Limit: 0      NAT/RDR: 0      Route: 0      ]
+  [ Inserted: uid 0 pid 0 State Creations: 6     ]
+pass out quick on wg2 inet proto tcp from (wg2) to 10.2.0.1 port = domain flags any keep state (if-bound) label "3fd728e11a2b6a28580a286d011e0923"
+  [ Evaluations: 26        Packets: 0         Bytes: 0           States: 0     ]
+  [ Source Nodes: 0      Limit: 0      NAT/RDR: 0      Route: 0      ]
+  [ Inserted: uid 0 pid 0 State Creations: 0     ]
+pass out quick on wg2 inet proto udp from (wg2) to 10.2.0.1 port = domain keep state (if-bound) label "3fd728e11a2b6a28580a286d011e0923"
+  [ Evaluations: 0         Packets: 0         Bytes: 0           States: 0     ]
+  [ Source Nodes: 0      Limit: 0      NAT/RDR: 0      Route: 0      ]
+  [ Inserted: uid 0 pid 0 State Creations: 0     ]
+match out log inet from any to 10.2.0.1 label "79db00dd4c3eb0359640a71924ddd8fe"
+  [ Evaluations: 26        Packets: 6         Bytes: 270         States: 0     ]
+  [ Source Nodes: 0      Limit: 0      NAT/RDR: 0      Route: 0      ]
+  [ Inserted: uid 0 pid 0 State Creations: 0     ]

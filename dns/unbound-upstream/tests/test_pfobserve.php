@@ -79,6 +79,47 @@ function uu_pfobserve_vsr12(): string
     );
 }
 
+/** A listing in log: the members of uu_pfobserve_vsr12(), and the log-only rule as a test VM's pf prints it. */
+function uu_pfobserve_vsr_log(): string
+{
+    return uu_pfobserve_fixture('pfctl_vsr_log.txt');
+}
+
+/**
+ * The verdict of a listing as uu_pf_observe() makes it when no footprint is recorded.
+ *
+ * @param list<array{name: string, interface: string, if: string, resolver: string}> $members
+ * @param list<string> $addresses the setting's
+ * @param list<string> $previous the last record's lines
+ * @return array{loaded: bool, problems: list<string>, leftovers: list<string>}
+ */
+function uu_pfobserve_verdict(string $mode, bool $rendered, string $text, array $members, array $addresses,
+    array $previous = []): array
+{
+    $confs = uu_rule_confs($mode, $rendered ? $members : [], true, $rendered ? $addresses : [], []);
+    return uu_rules_verdict($mode, $rendered,
+        uu_rules_own_lines($text, uu_rules_labels($confs, $members, $addresses, $previous)), $members, $addresses);
+}
+
+/**
+ * The verdict in block without its leftovers, in 1.8's shape. It is the same whether the rules are rendered or not, or
+ * this throws.
+ *
+ * @param list<array{name: string, interface: string, if: string, resolver: string}> $members
+ * @param list<string> $addresses
+ * @return array{loaded: bool, problems: list<string>}
+ */
+function uu_pfobserve_block(string $text, array $members, array $addresses): array
+{
+    $shape = ['loaded' => true, 'problems' => true];
+    $on = array_intersect_key(uu_pfobserve_verdict(UU_RULES_BLOCK, true, $text, $members, $addresses), $shape);
+    $off = array_intersect_key(uu_pfobserve_verdict(UU_RULES_BLOCK, false, $text, $members, $addresses), $shape);
+    if ($on !== $off) {
+        throw new RuntimeException('block: the verdict depends on whether the rules are rendered');
+    }
+    return $on;
+}
+
 uu_register_suite('pfobserve', function (): int {
     $t = ['fail' => 0, 'total' => 0];
     $members = [
@@ -90,7 +131,14 @@ uu_register_suite('pfobserve', function (): int {
         => array_map(fn (array $m): array => ['resolver' => $resolver] + $m, $members);
     /* the plugin's own lines of a test VM listing (members on opt1/wg1 and opt2/wg2), with their counter lines */
     $vsr = uu_pfobserve_vsr12();
-    $verdict = fn (string $text): array => uu_rules_verdict($text, $members, [$resolver]);
+    $verdict = fn (string $text): array => uu_pfobserve_block($text, $members, [$resolver]);
+    /* in block, where a case names no mode */
+    $inputsOf = fn (array $members, string $default): string => uu_rules_inputs(UU_RULES_BLOCK, $members, $default);
+    $view = fn (?array $table, array $addresses, array $want): array
+        => uu_block_table_view($table, $addresses, $want, UU_RULES_BLOCK);
+    $check = fn (?array $record, string $inputs, callable $checksum, callable $listing, callable $verdictOf, int $wall,
+        bool $mayList): array
+        => uu_rules_check($record, $inputs, UU_RULES_BLOCK, $checksum, $listing, $verdictOf, $wall, $mayList);
     /* every edit below must change the capture, or the case it builds would test nothing */
     $missed = [];
     $without = function (string $needle) use ($vsr, &$missed): string {
@@ -115,6 +163,12 @@ uu_register_suite('pfobserve', function (): int {
     uu_check($t, 'checksum: parsed',
         uu_pf_checksum(uu_pfobserve_fixture('pfctl_si_v.txt')) === '0x86046332dac3627299e22fb166d0fef2');
     uu_check($t, 'checksum: absent is null', uu_pf_checksum("Status: Enabled\nHostid:   0x1\n") === null);
+
+    uu_check($t, 'enabled: pf\'s status line, on and off; null for a listing without one',
+        uu_try_case(fn (): bool => uu_pf_enabled(uu_pfobserve_fixture('pfctl_si_v.txt')) === true
+            && uu_pf_enabled("Status: Disabled for 0 days 00:00:12       Debug: Urgent\n\nChecksum: 0xaa\n") === false
+            && uu_pf_enabled('') === null && uu_pf_enabled("Checksum: 0xaa\n") === null
+            && uu_pf_enabled("Status: Enabledish\n") === null && uu_pf_enabled("  x Status: Enabled\n") === null));
 
     /* tables */
     $tables = uu_pfobserve_fixture('pfctl_vvsTables.txt');
@@ -148,7 +202,7 @@ uu_register_suite('pfobserve', function (): int {
         return $hit ? implode("\n", $lines) : null;
     };
     $verdictV6 = fn (?string $text): array => $text === null ? ['loaded' => true, 'problems' => ['no such line']]
-        : uu_rules_verdict($text, $members6, $setting6);
+        : uu_pfobserve_block($text, $members6, $setting6);
     uu_check($t, '(v1) a listing of the per-member IPv6 rules reads loaded',
         uu_try_case(fn (): bool => $vsrV6 !== '' && $verdictV6($vsrV6) === ['loaded' => true, 'problems' => []]));
     uu_check($t, '(v2) a pass rendered inet to an IPv6 resolver reads "pass: wrong family"',
@@ -169,13 +223,13 @@ uu_register_suite('pfobserve', function (): int {
             '2001:db8:b::53', '2001:db8:c::53'))
             === ['loaded' => false, 'problems' => ['backstop block: wrong target']]));
     uu_check($t, '(v2) one member\'s pass under the other\'s resolver is no pass of its own',
-        uu_try_case(fn (): bool => uu_rules_verdict($vsrV6, [['resolver' => '2001:db8:b::53'] + $members6[0],
+        uu_try_case(fn (): bool => uu_pfobserve_block($vsrV6, [['resolver' => '2001:db8:b::53'] + $members6[0],
             $members6[1]], $setting6) === ['loaded' => false, 'problems' => ['no pass rule for wg-a6 (opt1)']]));
     uu_check($t, 'a pass whose states are not if-bound reads "pass: missing if-bound", in either family; so does '
         . '1.3_2\'s own listing under this version\'s labels',
         uu_try_case(fn (): bool => $verdictV6($editV6(['on wg2 inet6 proto udp'], ' (if-bound)', ''))
             === ['loaded' => false, 'problems' => ['wg-b6 pass: missing if-bound']]
-            && uu_rules_verdict(str_replace(' (if-bound)', '', uu_pfobserve_vsr12()), $members, [$resolver])
+            && uu_pfobserve_block(str_replace(' (if-bound)', '', uu_pfobserve_vsr12()), $members, [$resolver])
             === ['loaded' => false, 'problems' => ['wg-a pass: missing if-bound', 'wg-b pass: missing if-bound']]));
     uu_check($t, 'a tcp pass with pf\'s default flags S/SA reads "pass: missing flags any"; a udp pass has no flags',
         uu_try_case(fn (): bool => $verdictV6($editV6(['on wg2 inet6 proto tcp'], 'flags any', 'flags S/SA'))
@@ -187,54 +241,55 @@ uu_register_suite('pfobserve', function (): int {
         . $address . ' label "' . uu_label_backstop() . "\"\n";
     uu_check($t, '(v2) a backstop to 192.0.2.10 is no backstop to 192.0.2.1, nor one to 2001:db8::2:10 to '
         . '2001:db8::2:1',
-        uu_try_case(fn (): bool => uu_rules_verdict($oneBackstop('inet', '192.0.2.10'), [], ['192.0.2.1', '192.0.2.10'])
+        uu_try_case(fn (): bool => uu_pfobserve_block($oneBackstop('inet', '192.0.2.10'), [],
+            ['192.0.2.1', '192.0.2.10'])
             === ['loaded' => false, 'problems' => ['backstop block for 192.0.2.1 missing']]
-            && uu_rules_verdict($oneBackstop('inet6', '2001:db8::2:10'), [], ['2001:db8::2:1', '2001:db8::2:10'])
+            && uu_pfobserve_block($oneBackstop('inet6', '2001:db8::2:10'), [], ['2001:db8::2:1', '2001:db8::2:10'])
             === ['loaded' => false, 'problems' => ['backstop block for 2001:db8::2:1 missing']]));
     uu_check($t, 'if-bound among other state options still reads loaded',
         uu_try_case(fn (): bool => $verdictV6($editV6(['on wg1 inet6 proto udp'], '(if-bound)',
             '(max 10, if-bound, adaptive.start 6, adaptive.end 12)')) === ['loaded' => true, 'problems' => []]));
     uu_check($t, '(v5) 1.3_2\'s capture with this version\'s labels reads loaded; under its own labels every pass is '
         . 'missing',
-        uu_try_case(fn (): bool => uu_rules_verdict(uu_pfobserve_vsr12(), $members, [$resolver])
+        uu_try_case(fn (): bool => uu_pfobserve_block(uu_pfobserve_vsr12(), $members, [$resolver])
             === ['loaded' => true, 'problems' => []]
-            && uu_rules_verdict(uu_pfobserve_fixture('pfctl_vsr_12.txt'), $members, [$resolver])['problems']
+            && uu_pfobserve_block(uu_pfobserve_fixture('pfctl_vsr_12.txt'), $members, [$resolver])['problems']
             === ['no pass rule for wg-a (opt1)', 'no pass rule for wg-b (opt2)']));
     uu_check($t, '(v7) a Default stored as 2001:DB8:A:0::53 reads the listing that prints 2001:db8:a::53 as loaded',
-        uu_try_case(fn (): bool => uu_rules_verdict($vsrV6, [['resolver' => '2001:DB8:A:0::53'] + $members6[0],
+        uu_try_case(fn (): bool => uu_pfobserve_block($vsrV6, [['resolver' => '2001:DB8:A:0::53'] + $members6[0],
             $members6[1]], ['2001:DB8:A:0::53', '2001:db8:b::53']) === ['loaded' => true, 'problems' => []]));
     uu_check($t, '(v3) inputs change when one member\'s resolver changes, or the Default, never with the members\' '
         . 'order',
-        uu_try_case(function () use ($members6): bool {
-            $in = uu_rules_inputs($members6, '');
+        uu_try_case(function () use ($members6, $inputsOf): bool {
+            $in = $inputsOf($members6, '');
             $changed = $members6;
             $changed[1]['resolver'] = '2001:db8:c::53';
-            return uu_rules_inputs(array_reverse($members6), '') === $in && uu_rules_inputs($changed, '') !== $in
-                && uu_rules_inputs($members6, '2001:db8:a::53') !== $in
-                && uu_rules_inputs([['resolver' => '2001:DB8:A::53'] + $members6[0], $members6[1]], '') === $in;
+            return $inputsOf(array_reverse($members6), '') === $in && $inputsOf($changed, '') !== $in
+                && $inputsOf($members6, '2001:db8:a::53') !== $in
+                && $inputsOf([['resolver' => '2001:DB8:A::53'] + $members6[0], $members6[1]], '') === $in;
         }));
     $table2 = ['addresses' => 2, 'references' => 1, 'out_block' => 4];
     uu_check($t, '(v4) table: {a, b} against the setting {b, a} is armed; {a} against {a, b} is filled',
-        uu_try_case(fn (): bool => uu_block_table_view($table2, ['2001:db8:a::53', '2001:db8:b::53'],
+        uu_try_case(fn (): bool => $view($table2, ['2001:db8:a::53', '2001:db8:b::53'],
             ['2001:db8:b::53', '2001:db8:a::53']) === ['armed' => true, 'fill' => false, 'blocked' => 4]
-            && uu_block_table_view($table2, ['2001:db8:a::53'], ['2001:db8:a::53', '2001:db8:b::53'])
+            && $view($table2, ['2001:db8:a::53'], ['2001:db8:a::53', '2001:db8:b::53'])
             === ['armed' => false, 'fill' => true, 'blocked' => 4]));
     uu_check($t, '(v4) table: an unreferenced table never fills, whatever it holds; a listing in another spelling is '
         . 'the same set',
-        uu_try_case(fn (): bool => uu_block_table_view(['references' => 0] + $table2, [], ['2001:db8:a::53'])['fill']
+        uu_try_case(fn (): bool => $view(['references' => 0] + $table2, [], ['2001:db8:a::53'])['fill']
             === false
-            && uu_block_table_view(['references' => 0] + $table2, ['192.0.2.1'], ['2001:db8:a::53'])['fill'] === false
-            && uu_block_table_view($table2, ['2001:DB8:A:0::53', '2001:db8:b::53'],
+            && $view(['references' => 0] + $table2, ['192.0.2.1'], ['2001:db8:a::53'])['fill'] === false
+            && $view($table2, ['2001:DB8:A:0::53', '2001:db8:b::53'],
                 ['2001:db8:b::53', '2001:db8:a::53'])['armed']));
     uu_check($t, '(v4) table: an orphan in its hold is no setting address: a table still holding it alone is filled, '
         . 'one holding the setting is armed beside it, and one holding both is filled to leave it',
-        uu_try_case(fn (): bool => uu_block_table_view($table2, ['192.0.2.1'], ['192.0.2.9'])
+        uu_try_case(fn (): bool => $view($table2, ['192.0.2.1'], ['192.0.2.9'])
             === ['armed' => false, 'fill' => true, 'blocked' => 4]
-            && uu_block_table_view($table2, ['192.0.2.9'], ['192.0.2.9'])['armed']
-            && uu_block_table_view($table2, ['192.0.2.1', '192.0.2.9'], ['192.0.2.9'])
+            && $view($table2, ['192.0.2.9'], ['192.0.2.9'])['armed']
+            && $view($table2, ['192.0.2.1', '192.0.2.9'], ['192.0.2.9'])
             === ['armed' => false, 'fill' => true, 'blocked' => 4]));
     uu_check($t, '(v4) table: an empty table with no setting address is never armed',
-        uu_try_case(fn (): bool => uu_block_table_view(['addresses' => 0] + $table2, [], [])
+        uu_try_case(fn (): bool => $view(['addresses' => 0] + $table2, [], [])
             === ['armed' => false, 'fill' => false, 'blocked' => 4]));
     /* the fill through a recording runner: each command line and each line logged */
     $fill = function (array $addresses, int $rc): array {
@@ -313,7 +368,7 @@ uu_register_suite('pfobserve', function (): int {
         ['inet6 ', '2001:db8::2:1', uu_label_pass('opt1', '2001:db8::2:1'), uu_label_pass('opt2', '2001:db8::2:1')],
         $vsr);
     $members6 = $resolving($members, '2001:db8::2:1');
-    $verdict6 = fn (string $text): array => uu_rules_verdict($text, $members6, ['2001:db8::2:1']);
+    $verdict6 = fn (string $text): array => uu_pfobserve_block($text, $members6, ['2001:db8::2:1']);
     uu_check($t, '(t5) verdict: an IPv6 resolver\'s full set is loaded',
         uu_try_case(fn (): bool => $vsr6 !== $vsr && $verdict6($vsr6) === ['loaded' => true, 'problems' => []]));
     uu_check($t, '(t5) verdict: to 2001:db8::2:10 is not the resolver 2001:db8::2:1, in a pass and in the backstop',
@@ -340,7 +395,7 @@ uu_register_suite('pfobserve', function (): int {
         }));
     uu_check($t, '(t5) verdict: a resolver in a non-canonical spelling reads the canonical listing, pass and backstop',
         uu_try_case(fn (): bool
-            => uu_rules_verdict($vsr6, $resolving($members, '2001:DB8:0::2:1'), ['2001:DB8:0::2:1'])
+            => uu_pfobserve_block($vsr6, $resolving($members, '2001:DB8:0::2:1'), ['2001:DB8:0::2:1'])
             === ['loaded' => true, 'problems' => []]));
     uu_check($t, '(t5) verdict: to 10.2.0.10 is still not the resolver 10.2.0.1 in the backstop',
         uu_try_case(fn (): bool => $verdict(str_replace('inet from any to 10.2.0.1 label', 'inet from any to 10.2.0.10 label',
@@ -349,7 +404,7 @@ uu_register_suite('pfobserve', function (): int {
         'label "' . uu_label_pass('opt1', '10.2.0.1') . '0"'));
     uu_check($t, 'verdict: a label that only starts with the member\'s is not its pass',
         !$v['loaded'] && $v['problems'] === ['no pass rule for wg-a (opt1)']);
-    $v = uu_rules_verdict($vsr, [['if' => ''] + $members[0], $members[1]], [$resolver]);
+    $v = uu_pfobserve_block($vsr, [['if' => ''] + $members[0], $members[1]], [$resolver]);
     uu_check($t, 'verdict: a member without a device is reported, not matched to any device',
         !$v['loaded'] && $v['problems'] === ['wg-a pass: no device']);
     /* the footprint's rules: the verdict reads neither, so the old address's rules
@@ -382,20 +437,170 @@ uu_register_suite('pfobserve', function (): int {
         $verdict('')['problems'] === ['no pass rule for wg-a (opt1)', 'no pass rule for wg-b (opt2)',
             'counting block missing', 'backstop block missing']);
 
+    /* the plugin's own lines: what is looked for, and what is found */
+    $logLine = 'match out log inet from any to 10.2.0.1 label "79db00dd4c3eb0359640a71924ddd8fe"';
+    $oldLog = 'match out log inet from any to 192.0.2.1 label "' . uu_label_log('192.0.2.1') . '"';
+    uu_check($t, 'labels: the three block labels, those of the confs, the passes and log-only rules of the settings '
+        . 'whatever the mode, and those of the last record\'s lines, each once',
+        uu_try_case(function () use ($members, $oldLog): bool {
+            $fixed = [uu_label_block(), uu_label_backstop(), uu_label_footprint()];
+            $settings = [uu_label_pass('opt1', '10.2.0.1'), uu_label_pass('opt2', '10.2.0.1'),
+                         uu_label_log('10.2.0.1')];
+            $sorted = function (array $labels): array {
+                sort($labels);
+                return $labels;
+            };
+            $footprint = uu_rule_confs(UU_RULES_LOG, [], false, [],
+                [['resolver' => '192.0.2.1', 'interface' => 'opt1']]);
+            $off = uu_rules_labels([], $members, ['10.2.0.1'], []);
+            $all = uu_rules_labels($footprint, $members, ['10.2.0.1'], [$oldLog, $oldLog, 'pass all', 'x label ""']);
+            return $sorted($off) === $sorted([...$fixed, ...$settings])
+                && $sorted($all) === $sorted([...$fixed, ...$settings, uu_label_log('192.0.2.1'),
+                    uu_label_footprint_pass('opt1', '192.0.2.1'), uu_label_footprint_log('192.0.2.1')])
+                && uu_rules_labels([], [], [], []) === $fixed;
+        }));
+    uu_check($t, 'labels: with the plugin off there is no setting address, and the members\' log-only rules are looked '
+        . 'for all the same',
+        uu_try_case(fn (): bool => in_array(uu_label_log('10.2.0.1'), uu_rules_labels([], $members, [], []), true)));
+    uu_check($t, 'own lines: the rule lines with a label looked for, whole and in pf\'s order, never a counter line',
+        uu_try_case(function () use ($logLine): bool {
+            $text = "block drop in log inet all label \"02f4bab031b57d1e30553ce08e0ec131\"\n" . uu_pfobserve_vsr_log()
+                . "  match label \"" . uu_label_log('10.2.0.1') . "\"\n"
+                . "pass out all label \"" . uu_label_log('10.2.0.1') . "0\"\n";
+            $lines = uu_rules_own_lines($text, [uu_label_log('10.2.0.1'), uu_label_pass('opt2', '10.2.0.1')]);
+            return count($lines) === 3 && str_starts_with($lines[0], 'pass out quick on wg2 inet proto tcp')
+                && str_starts_with($lines[1], 'pass out quick on wg2 inet proto udp') && $lines[2] === $logLine
+                && uu_rules_own_lines($text, []) === [];
+        }));
+
+    /*
+     * log: the listing with the log-only rule as pf 26.7.10 printed it on a test VM. The IPv6 form has not been seen:
+     * it is written by analogy, in place of the IPv6 capture's blocks.
+     */
+    $vsrLog = uu_pfobserve_vsr_log();
+    $log = fn (string $text, array $previous = []): array
+        => uu_pfobserve_verdict(UU_RULES_LOG, true, $text, $members, [$resolver], $previous);
+    $none = ['loaded' => true, 'problems' => [], 'leftovers' => []];
+    $noteOf = fn (string ...$problems): array => ['loaded' => false, 'problems' => $problems, 'leftovers' => []];
+    uu_check($t, 'log: the passes and the log-only rule are loaded, and nothing is left over',
+        uu_try_case(fn (): bool => str_contains($vsrLog, $logLine . "\n  [ Evaluations:") && $log($vsrLog) === $none));
+    $vsrLog6 = (string)preg_replace('/^block drop out log quick inet6 from any to <.*(\n  .*)*\n/m', '', $vsrV6);
+    $vsrLog6 = (string)preg_replace_callback('/^block drop out log quick inet6 from any to (\S+) label "\w+"/m',
+        fn (array $m): string => 'match out log inet6 from any to ' . $m[1] . ' label "' . uu_label_log($m[1]) . '"',
+        $vsrLog6);
+    $log6 = fn (string $text): array => uu_pfobserve_verdict(UU_RULES_LOG, true, $text,
+        [['name' => 'wg-a6', 'interface' => 'opt1', 'if' => 'wg1', 'resolver' => '2001:db8:a::53'],
+         ['name' => 'wg-b6', 'interface' => 'opt2', 'if' => 'wg2', 'resolver' => '2001:db8:b::53']], $setting6);
+    uu_check($t, 'log, IPv6 (by analogy): one log-only rule per address is loaded; without one it is named missing',
+        uu_try_case(fn (): bool => substr_count($vsrLog6, "\nmatch out log inet6 from any to 2001:db8:") === 2
+            && !str_contains($vsrLog6, 'block') && $log6($vsrLog6) === $none
+            && $log6(str_replace(uu_label_log('2001:db8:b::53'), md5('x'), $vsrLog6))
+                === $noteOf('log rule for 2001:db8:b::53 missing')));
+    $logFaults = [
+        'log rule for 10.2.0.1 missing' => [$logLine,
+            'match out log inet from any to 10.2.0.1 label "' . md5('x') . '"'],
+        'log rule for 10.2.0.1: missing log' => ['match out log inet', 'match out inet'],
+        'log rule for 10.2.0.1: it is quick' => ['match out log inet', 'match out log quick inet'],
+        'log rule for 10.2.0.1: wrong family' => ['match out log inet from', 'match out log inet6 from'],
+        'log rule for 10.2.0.1: missing out' => ['match out log inet', 'match in log inet'],
+        'no pass rule for wg-b (opt2)' => [uu_label_pass('opt2', '10.2.0.1'), md5('x')],
+        'wg-a: no udp pass' => ['proto udp from (wg1)', 'from (wg1)'],
+        'wg-a pass: missing flags any' => ['on wg1 inet proto tcp from (wg1) to 10.2.0.1 port = domain flags any',
+            'on wg1 inet proto tcp from (wg1) to 10.2.0.1 port = domain flags S/SA'],
+        'wg-b pass: not on wg2' => ['on wg2 inet proto udp', 'on wg9 inet proto udp'],
+    ];
+    foreach ($logFaults as $problem => [$from, $to]) {
+        uu_check($t, "log: a part that is missing or wrong reads \"$problem\"",
+            uu_try_case(function () use ($vsrLog, $log, $problem, $from, $to): bool {
+                $text = str_replace($from, $to, $vsrLog);
+                $v = $log($text);
+                return $text !== $vsrLog && !$v['loaded'] && $v['problems'] === [$problem];
+            }));
+    }
+    uu_check($t, 'log: a rule under the log-only rule\'s label that goes elsewhere, or blocks, is never the log-only '
+        . 'rule',
+        uu_try_case(function () use ($vsrLog, $log): bool {
+            $other = $log(str_replace('match out log inet from any to 10.2.0.1 ',
+                'match out log inet from any to 10.2.0.10 ', $vsrLog));
+            $block = $log(str_replace('match out log inet', 'block drop out log inet', $vsrLog));
+            return $other === ['loaded' => false, 'problems' => ['log rule for 10.2.0.1: wrong address'],
+                    'leftovers' => ['still in pf: a log-only rule to 10.2.0.10']]
+                && !$block['loaded'] && $block['problems'] === ['log rule for 10.2.0.1: missing match'];
+        }));
+    $blocks = implode("\n", preg_grep('/^block/', explode("\n", $vsr)) ?: []) . "\n";
+    $fpBlockLine = 'block drop out log quick inet from any to 192.0.2.1 label "' . uu_label_footprint() . "\"\n";
+    $blocksLeft = ['still in pf: a block to <' . UU_BLOCK_TABLE . '>', 'still in pf: a block to 10.2.0.1'];
+    uu_check($t, 'log: the blocks of before are leftovers, so the set is not loaded, and no problem',
+        uu_try_case(fn (): bool => $log($vsrLog . $blocks . $fpBlockLine) === ['loaded' => false, 'problems' => [],
+            'leftovers' => [...$blocksLeft, 'still in pf: a block to 192.0.2.1']]
+            && $log($vsr) === ['loaded' => false, 'problems' => ['log rule for 10.2.0.1 missing'],
+                'leftovers' => $blocksLeft]));
+    uu_check($t, 'log: the resolver was changed: the old address\'s log-only rule is named through the last record\'s '
+        . 'lines, and not without them',
+        uu_try_case(function () use ($vsrLog, $oldLog, $log): bool {
+            $text = $vsrLog . $oldLog . "\n";
+            return $log($text, [$oldLog]) === ['loaded' => false, 'problems' => [],
+                    'leftovers' => ['still in pf: a log-only rule to 192.0.2.1']]
+                && $log($text)['leftovers'] === [];
+        }));
+    uu_check($t, 'log with nothing rendered: no problem, and the rules of before are leftovers, the pass of two '
+        . 'protocols named once',
+        uu_try_case(fn (): bool => uu_pfobserve_verdict(UU_RULES_LOG, false, '', $members, []) === $none
+            && uu_pfobserve_verdict(UU_RULES_LOG, false, $vsrLog, $members, []) === ['loaded' => false,
+                'problems' => [], 'leftovers' => ['still in pf: a pass to 10.2.0.1',
+                    'still in pf: a log-only rule to 10.2.0.1']]));
+
+    /* off: any rule of the plugin's is a leftover */
+    $offOf = fn (string $text, array $previous = []): array
+        => uu_pfobserve_verdict(UU_RULES_OFF, true, $text, $members, [$resolver], $previous);
+    uu_check($t, 'off: no rule of the plugin\'s is loaded, other rules or none',
+        uu_try_case(fn (): bool => $offOf('') === $none
+            && $offOf("block drop in log inet all label \"02f4bab031b57d1e30553ce08e0ec131\"\n") === $none
+            && uu_pfobserve_verdict(UU_RULES_OFF, false, '', [], []) === $none));
+    foreach ([uu_label_block(), uu_label_backstop(), uu_label_footprint()] as $n => $label) {
+        uu_check($t, 'off: a block under the ' . ['counting', 'backstop', 'footprint'][$n] . ' label is a leftover, '
+            . 'with no record of before and no member',
+            uu_try_case(fn (): bool => uu_pfobserve_verdict(UU_RULES_OFF, false,
+                "block drop out log quick inet from any to 192.0.2.1 label \"{$label}\"\n", [], [])
+                === ['loaded' => false, 'problems' => [], 'leftovers' => ['still in pf: a block to 192.0.2.1']]));
+    }
+    uu_check($t, 'off: the passes and the log-only rule of before are leftovers, an old address\'s through the last '
+        . 'record\'s lines',
+        uu_try_case(fn (): bool => $offOf($vsrLog . $oldLog . "\n", [$oldLog]) === ['loaded' => false, 'problems' => [],
+            'leftovers' => ['still in pf: a pass to 10.2.0.1', 'still in pf: a log-only rule to 10.2.0.1',
+                'still in pf: a log-only rule to 192.0.2.1']]));
+    uu_check($t, 'block: a log-only rule is a leftover, and the set is loaded with it; the old address\'s backstop is '
+        . '1.8\'s problem, and not named again',
+        uu_try_case(function () use ($vsr, $logLine, $members, $resolver): bool {
+            $of = fn (string $text): array => uu_pfobserve_verdict(UU_RULES_BLOCK, true, $text, $members, [$resolver]);
+            return $of($vsr) === ['loaded' => true, 'problems' => [], 'leftovers' => []]
+                && $of($vsr . $logLine . "\n") === ['loaded' => true, 'problems' => [],
+                    'leftovers' => ['still in pf: a log-only rule to 10.2.0.1']]
+                && $of($vsr . 'block drop out log quick inet from any to 192.0.2.1 label "' . uu_label_backstop()
+                . "\"\n")
+                    === ['loaded' => false, 'problems' => ['backstop block: wrong target'],
+                         'leftovers' => []];
+        }));
+
     /* inputs */
-    $in = uu_rules_inputs($members, $resolver);
+    uu_check($t, 'inputs: change with the mode',
+        uu_try_case(fn (): bool => count(array_unique([$inputsOf($members, $resolver),
+            uu_rules_inputs(UU_RULES_LOG, $members, $resolver), uu_rules_inputs(UU_RULES_OFF, $members, $resolver)]))
+                === 3));
+    $in = $inputsOf($members, $resolver);
     $moved = $members;
     $moved[1]['if'] = 'wg7';
     uu_check($t, 'inputs: order-independent over the members',
-        uu_rules_inputs(array_reverse($members), $resolver) === $in);
+        $inputsOf(array_reverse($members), $resolver) === $in);
     uu_check($t, 'inputs: change with the resolver, or a member\'s device or interface, or the members',
-        uu_rules_inputs($resolving($members, '10.2.0.9'), '10.2.0.9') !== $in
-        && uu_rules_inputs($moved, $resolver) !== $in
-        && uu_rules_inputs([['interface' => 'opt9'] + $members[0], $members[1]], $resolver) !== $in
-        && uu_rules_inputs([$members[0]], $resolver) !== $in);
+        $inputsOf($resolving($members, '10.2.0.9'), '10.2.0.9') !== $in
+        && $inputsOf($moved, $resolver) !== $in
+        && $inputsOf([['interface' => 'opt9'] + $members[0], $members[1]], $resolver) !== $in
+        && $inputsOf([$members[0]], $resolver) !== $in);
 
     /* check */
-    $good = ['loaded' => true, 'problems' => []];
+    $good = ['loaded' => true, 'problems' => [], 'leftovers' => [], 'lines' => ['listed']];
+    $faulty = fn (string $problem): array => ['loaded' => false, 'problems' => [$problem]] + $good;
     $boom = function (): string {
         throw new RuntimeException('listed');
     };
@@ -404,46 +609,52 @@ uu_register_suite('pfobserve', function (): int {
             return array_shift($values);
         };
     };
-    $record = ['checksum' => '0xaa', 'inputs' => $in, 'at' => 500, 'loaded' => true, 'problems' => []];
-    $r = uu_rules_check($record, $in, $reads(['0xaa']), $boom, fn (string $s): array => $good, 900, true);
+    $record = ['checksum' => '0xaa', 'inputs' => $in, 'at' => 500, 'loaded' => true, 'problems' => [],
+               'leftovers' => [], 'lines' => ['recorded']];
+    $r = $check($record, $in, $reads(['0xaa']), $boom, fn (string $s): array => $good, 900, true);
     uu_check($t, 'check: a live recorded checksum with the same inputs is used without listing',
-        $r === ['state' => 'loaded', 'problems' => [], 'verified_at' => 500, 'record' => null]);
-    $bad = ['checksum' => '0xaa', 'inputs' => $in, 'at' => 500, 'loaded' => false,
-            'problems' => ['backstop block missing']];
-    $r = uu_rules_check($bad, $in, $reads(['0xaa']), $boom, fn (string $s): array => $good, 900, false);
+        $r === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => ['recorded'],
+            'verified_at' => 500, 'record' => null]);
+    $bad = ['loaded' => false, 'problems' => ['backstop block missing']] + $record;
+    $r = $check($bad, $in, $reads(['0xaa']), $boom, fn (string $s): array => $good, 900, false);
     uu_check($t, 'check: a status call shows a recorded fault (missing, its problems) without listing',
-        $r === ['state' => 'missing', 'problems' => ['backstop block missing'], 'verified_at' => 500, 'record' => null]);
+        $r === ['state' => 'missing', 'problems' => ['backstop block missing'], 'leftovers' => [],
+            'lines' => ['recorded'], 'verified_at' => 500, 'record' => null]);
     $lists = 0;
-    $r = uu_rules_check($bad, $in, $reads(['0xaa', '0xaa']), function () use (&$lists): string {
+    $r = $check($bad, $in, $reads(['0xaa', '0xaa']), function () use (&$lists): string {
         $lists++;
         return 'whole';
-    }, fn (string $s): array => $s === 'whole' ? $good : ['loaded' => false, 'problems' => ['x']], 900, true);
+    }, fn (string $s): array => $s === 'whole' ? $good : $faulty('x'), 900, true);
     uu_check($t, 'check: an evaluation never reuses a recorded fault: it lists again and records the new verdict',
-        $lists === 1 && $r === ['state' => 'loaded', 'problems' => [], 'verified_at' => 900,
-            'record' => ['checksum' => '0xaa', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => []]]);
-    $other = uu_rules_inputs($resolving($members, '10.2.0.9'), '10.2.0.9');
+        $lists === 1 && $r === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => ['listed'],
+            'verified_at' => 900,
+            'record' => ['checksum' => '0xaa', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => [],
+                'leftovers' => [], 'lines' => ['listed']]]);
+    $other = $inputsOf($resolving($members, '10.2.0.9'), '10.2.0.9');
     $lists = 0;
-    $r = uu_rules_check($record, $other, $reads(['0xaa', '0xaa']), function () use (&$lists): string {
+    $r = $check($record, $other, $reads(['0xaa', '0xaa']), function () use (&$lists): string {
         $lists++;
         return 'listing';
-    }, fn (string $s): array => ['loaded' => false, 'problems' => ['wg-a pass: wrong address']], 900, true);
+    }, fn (string $s): array => $faulty('wg-a pass: wrong address'), 900, true);
     uu_check($t, 'check: a recorded checksum with other inputs lists',
         $lists === 1 && $r['state'] === 'missing' && $r['problems'] === ['wg-a pass: wrong address']
         && $r['record'] === ['checksum' => '0xaa', 'inputs' => $other, 'at' => 900, 'loaded' => false,
-                             'problems' => ['wg-a pass: wrong address']]);
-    $r = uu_rules_check($record, $other, $reads(['0xaa']), $boom, fn (string $s): array => $good, 900, false);
+                             'problems' => ['wg-a pass: wrong address'], 'leftovers' => [], 'lines' => ['listed']]);
+    $r = $check($record, $other, $reads(['0xaa']), $boom, fn (string $s): array => $good, 900, false);
     uu_check($t, 'check: other inputs with no listing allowed read verifying',
-        $r === ['state' => 'verifying', 'problems' => [], 'verified_at' => null, 'record' => null]);
+        $r === ['state' => 'verifying', 'problems' => [], 'leftovers' => [], 'lines' => null,
+            'verified_at' => null, 'record' => null]);
     $lists = 0;
-    $r = uu_rules_check($record, $in, $reads(['0xbb', '0xbb']), function () use (&$lists): string {
+    $r = $check($record, $in, $reads(['0xbb', '0xbb']), function () use (&$lists): string {
         $lists++;
         return 'listing';
-    }, fn (string $s): array => $s === 'listing' ? $good : ['loaded' => false, 'problems' => ['x']], 900, true);
+    }, fn (string $s): array => $s === 'listing' ? $good : $faulty('x'), 900, true);
     uu_check($t, 'check: a changed checksum lists once and records',
         $lists === 1 && $r['state'] === 'loaded' && $r['verified_at'] === 900
-        && $r['record'] === ['checksum' => '0xbb', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => []]);
-    $r = uu_rules_check(null, $in, $reads(['0xbb', '0xbb']), fn (): string => 'l',
-        fn (string $s): array => ['loaded' => false, 'problems' => ['counting block missing']], 900, true);
+        && $r['record'] === ['checksum' => '0xbb', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => [],
+                'leftovers' => [], 'lines' => ['listed']]);
+    $r = $check(null, $in, $reads(['0xbb', '0xbb']), fn (): string => 'l',
+        fn (string $s): array => $faulty('counting block missing'), 900, true);
     uu_check($t, 'check: a faulty listing records the fault',
         $r['state'] === 'missing' && $r['problems'] === ['counting block missing']
         && is_array($r['record']) && $r['record']['loaded'] === false);
@@ -454,38 +665,40 @@ uu_register_suite('pfobserve', function (): int {
             return array_shift($texts) ?? '';
         };
     };
-    $judge = fn (string $s): array => $s === 'whole' ? $good
-        : ['loaded' => false, 'problems' => ['backstop block missing']];
+    $judge = fn (string $s): array => $s === 'whole' ? $good : $faulty('backstop block missing');
     $lists = 0;
-    $r = uu_rules_check($record, $in, $reads(['0xbb', '0xcc', '0xcc', '0xcc']), $listings(['cut', 'whole'], $lists),
+    $r = $check($record, $in, $reads(['0xbb', '0xcc', '0xcc', '0xcc']), $listings(['cut', 'whole'], $lists),
         $judge, 900, true);
     uu_check($t, 'check: a reload during the listing lists again and records the second',
-        $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'verified_at' => 900,
-            'record' => ['checksum' => '0xcc', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => []]]);
+        $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => ['listed'],
+            'verified_at' => 900,
+            'record' => ['checksum' => '0xcc', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => [],
+                'leftovers' => [], 'lines' => ['listed']]]);
     $lists = 0;
-    $r = uu_rules_check($record, $in, $reads(['0xbb', '0xcc', '0xdd', '0xee']), $listings(['cut', 'cut'], $lists),
+    $r = $check($record, $in, $reads(['0xbb', '0xcc', '0xdd', '0xee']), $listings(['cut', 'cut'], $lists),
         $judge, 900, true);
     uu_check($t, 'check: two straddled listings keep the last verdict and no record',
-        $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'verified_at' => 500, 'record' => null]);
+        $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => ['recorded'],
+            'verified_at' => 500, 'record' => null]);
     $lists = 0;
-    $r = uu_rules_check(null, $in, $reads(['0xbb', '0xcc', '0xdd', '0xee']), $listings(['whole', 'whole'], $lists),
+    $r = $check(null, $in, $reads(['0xbb', '0xcc', '0xdd', '0xee']), $listings(['whole', 'whole'], $lists),
         $judge, 900, true);
     uu_check($t, 'check: two straddled listings with nothing recorded read not loaded, and no record',
         $lists === 2 && $r === ['state' => 'missing', 'problems' => ['the ruleset changed during every listing'],
-            'verified_at' => null, 'record' => null]);
+            'leftovers' => [], 'lines' => null, 'verified_at' => null, 'record' => null]);
     $lists = 0;
-    $r = uu_rules_check($record, $other, $reads(['0xbb', '0xcc', '0xdd', '0xee']),
+    $r = $check($record, $other, $reads(['0xbb', '0xcc', '0xdd', '0xee']),
         $listings(['whole', 'whole'], $lists), $judge, 900, true);
     uu_check($t, 'check: two straddled listings never keep a verdict made for other inputs',
         $lists === 2 && $r === ['state' => 'missing', 'problems' => ['the ruleset changed during every listing'],
-            'verified_at' => null, 'record' => null]);
+            'leftovers' => [], 'lines' => null, 'verified_at' => null, 'record' => null]);
     $lists = 0;
-    $r = uu_rules_check(null, $in, $reads(['0xbb', null, null]), $listings(['whole'], $lists),
+    $r = $check(null, $in, $reads(['0xbb', null, null]), $listings(['whole'], $lists),
         fn (string $s): array => $good, 900, true);
     uu_check($t, 'check: an unreadable checksum after the listing is a disagreement: no record, no listing while '
         . 'the checksum stays unreadable, and the problem names the unreadable status',
         $lists === 1 && $r === ['state' => 'missing', 'problems' => ['pf status unreadable'],
-            'verified_at' => null, 'record' => null]);
+            'leftovers' => [], 'lines' => null, 'verified_at' => null, 'record' => null]);
     /*
      * a listing pfctl cut short (a `pfctl:` line on its stderr, exit 0) is unusable, null here: retried like a
      * straddle, whatever the checksums say; a TypeError from a build that judges it anyway is a FAIL, not a crash
@@ -503,41 +716,105 @@ uu_register_suite('pfobserve', function (): int {
             return array_shift($texts);
         };
     };
-    $judgeCut = fn (?string $s): array => $s === 'whole' ? $good
-        : ['loaded' => false, 'problems' => ['backstop block missing']];
+    $judgeCut = fn (?string $s): array => $s === 'whole' ? $good : $faulty('backstop block missing');
     uu_check($t, 'check: a listing cut short is retried and the second, whole listing is recorded',
-        $try(function () use ($record, $in, $reads, $cut, $judgeCut): bool {
+        $try(function () use ($check, $record, $in, $reads, $cut, $judgeCut): bool {
             $lists = 0;
-            $r = uu_rules_check($record, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, 'whole'], $lists),
+            $r = $check($record, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, 'whole'], $lists),
                 $judgeCut, 900, true);
-            return $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'verified_at' => 900,
-                'record' => ['checksum' => '0xbb', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => []]];
+            return $lists === 2 && $r === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
+                'lines' => ['listed'],
+            'verified_at' => 900,
+                'record' => ['checksum' => '0xbb', 'inputs' => $in, 'at' => 900, 'loaded' => true, 'problems' => [],
+                'leftovers' => [], 'lines' => ['listed']]];
         }));
     uu_check($t, 'check: two listings cut short end as two straddles: a record of these inputs is kept, none reads '
         . 'not loaded, and nothing is recorded',
-        $try(function () use ($record, $in, $reads, $cut, $judgeCut): bool {
+        $try(function () use ($check, $record, $in, $reads, $cut, $judgeCut): bool {
             $lists = 0;
-            $kept = uu_rules_check($record, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, null], $lists),
+            $kept = $check($record, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, null], $lists),
                 $judgeCut, 900, true);
             $lists2 = 0;
-            $none = uu_rules_check(null, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, null], $lists2),
+            $none = $check(null, $in, $reads(['0xbb', '0xbb', '0xbb', '0xbb']), $cut([null, null], $lists2),
                 $judgeCut, 900, true);
             return $lists === 2 && $lists2 === 2
-                && $kept === ['state' => 'loaded', 'problems' => [], 'verified_at' => 500, 'record' => null]
+                && $kept === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => ['recorded'],
+            'verified_at' => 500, 'record' => null]
                 && $none === ['state' => 'missing', 'problems' => ['the ruleset changed during every listing'],
-                    'verified_at' => null, 'record' => null];
+                    'leftovers' => [], 'lines' => null, 'verified_at' => null, 'record' => null];
         }));
     uu_check($t, 'listing: a pfctl: line on stderr makes it unusable; pf\'s ALTQ notices alone do not',
         $try(fn (): bool => uu_pf_listing_usable("No ALTQ support in kernel\nALTQ related functions disabled\n")
             && uu_pf_listing_usable('')
             && !uu_pf_listing_usable("No ALTQ support in kernel\npfctl: DIOCGETRULE: Device busy\n")
             && !uu_pf_listing_usable('pfctl: DIOCGETRULE: Device busy')));
-    $r = uu_rules_check($record, $in, $reads(['0xbb']), $boom, fn (string $s): array => $good, 900, false);
+    $r = $check($record, $in, $reads(['0xbb']), $boom, fn (string $s): array => $good, 900, false);
     uu_check($t, 'check: no listing allowed reads verifying',
-        $r === ['state' => 'verifying', 'problems' => [], 'verified_at' => null, 'record' => null]);
-    $r = uu_rules_check($record, $in, $reads([null]), $boom, fn (string $s): array => $good, 900, true);
+        $r === ['state' => 'verifying', 'problems' => [], 'leftovers' => [], 'lines' => null,
+            'verified_at' => null, 'record' => null]);
+    $r = $check($record, $in, $reads([null]), $boom, fn (string $s): array => $good, 900, true);
     uu_check($t, 'check: an unreadable checksum is missing with problem "pf status unreadable"',
-        $r === ['state' => 'missing', 'problems' => ['pf status unreadable'], 'verified_at' => null, 'record' => null]);
+        $r === ['state' => 'missing', 'problems' => ['pf status unreadable'], 'leftovers' => [], 'lines' => null,
+            'verified_at' => null, 'record' => null]);
+    /* the modes: what is listed again, and what is not */
+    $noted = ['loaded' => false, 'problems' => [], 'leftovers' => ['still in pf: a block to 10.2.0.1'],
+              'lines' => ['noted']] + $record;
+    foreach ([UU_RULES_LOG, UU_RULES_OFF] as $mode) {
+        uu_check($t, "check: in $mode an evaluation uses a record with notes without listing again",
+            uu_try_case(fn (): bool => uu_rules_check($noted, $in, $mode, $reads(['0xaa']), $boom,
+                fn (string $s): array => $good, 900, true) === ['state' => 'missing', 'problems' => [],
+                    'leftovers' => ['still in pf: a block to 10.2.0.1'], 'lines' => ['noted'], 'verified_at' => 500,
+                    'record' => null]));
+    }
+    uu_check($t, 'check: in block a record with a fault is listed again at each evaluation',
+        uu_try_case(function () use ($noted, $in, $reads, $faulty): bool {
+            $lists = 0;
+            $record = $noted;
+            for ($n = 1; $n <= 3; $n++) {
+                $r = uu_rules_check($record, $in, UU_RULES_BLOCK, $reads(['0xaa', '0xaa']),
+                    function () use (&$lists): string {
+                    $lists++;
+                    return 'listing';
+                }, fn (string $s): array => $faulty('backstop block missing'), 900 + $n, true);
+                $record = $r['record'];
+            }
+            return $lists === 3 && $r['verified_at'] === 903;
+        }));
+    uu_check($t, 'check: a change of the mode lists once more on an unchanged checksum, in each direction, then no '
+        . 'more',
+        uu_try_case(function () use ($members, $resolver, $reads, $good, $record): bool {
+            foreach ([[UU_RULES_BLOCK, UU_RULES_LOG], [UU_RULES_LOG, UU_RULES_OFF], [UU_RULES_OFF, UU_RULES_BLOCK],
+                      [UU_RULES_LOG, UU_RULES_BLOCK]] as [$from, $to]) {
+                $lists = 0;
+                $listing = function () use (&$lists): string {
+                    $lists++;
+                    return 'listing';
+                };
+                $verdictOf = fn (string $s): array => $good;
+                $now = uu_rules_inputs($to, $members, $resolver);
+                $status = uu_rules_check(['inputs' => uu_rules_inputs($from, $members, $resolver)] + $record, $now, $to,
+                    $reads(['0xaa']), $listing, $verdictOf, 900, false);
+                $first = uu_rules_check(['inputs' => uu_rules_inputs($from, $members, $resolver)] + $record, $now, $to,
+                    $reads(['0xaa', '0xaa']), $listing, $verdictOf, 900, true);
+                $second = uu_rules_check($first['record'], $now, $to, $reads(['0xaa']), $listing, $verdictOf, 960,
+                    true);
+                if ($status['state'] !== 'verifying' || $lists !== 1 || $second['verified_at'] !== 900) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'check: two straddled or cut listings keep a record\'s leftovers and lines with its verdict',
+        uu_try_case(function () use ($noted, $in, $reads, $cut, $good): bool {
+            $want = ['state' => 'missing', 'problems' => [], 'leftovers' => ['still in pf: a block to 10.2.0.1'],
+                     'lines' => ['noted'], 'verified_at' => 500, 'record' => null];
+            $lists = 0;
+            $straddled = uu_rules_check($noted, $in, UU_RULES_LOG, $reads(['0xbb', '0xcc', '0xdd', '0xee']),
+                $cut(['whole', 'whole'], $lists), fn (string $s): array => $good, 900, true);
+            $short = uu_rules_check($noted, $in, UU_RULES_LOG, $reads(['0xbb', '0xbb', '0xbb', '0xbb']),
+                $cut([null, null], $lists), fn (string $s): array => $good, 900, true);
+            return $lists === 4 && $straddled === $want && $short === $want;
+        }));
 
     /* record file */
     $dir = sys_get_temp_dir() . '/uu_pfobserve_' . getmypid();
@@ -557,6 +834,31 @@ uu_register_suite('pfobserve', function (): int {
     uu_check($t, 'record: non-string inputs are null', uu_rules_record_load($path) === null);
     file_put_contents($path, json_encode(['problems' => [3]] + $record));
     uu_check($t, 'record: a non-string problem is null', uu_rules_record_load($path) === null);
+    $shapes = [
+        'of 1.8\'s five keys' => array_diff_key($record, ['leftovers' => true, 'lines' => true]),
+        'without lines' => array_diff_key($record, ['lines' => true]),
+        'with another key in place of leftovers' => array_diff_key($record, ['leftovers' => true]) + ['left' => []],
+        'with a line that is no string' => ['lines' => ['pass', 3]] + $record,
+        'with lines that are no list' => ['lines' => ['a' => 'pass']] + $record,
+        'with lines that are text' => ['lines' => 'pass'] + $record,
+        'with null lines' => ['lines' => null] + $record,
+        'with a leftover that is no string' => ['leftovers' => [null]] + $record,
+        'with leftovers that are no list' => ['leftovers' => ['a' => 'x']] + $record,
+        'with problems that are no list' => ['problems' => ['a' => 'x']] + $record,
+        'with a time that is no whole number' => ['at' => 5.5] + $record,
+        'with a loaded that is no yes or no' => ['loaded' => 1] + $record,
+    ];
+    foreach ($shapes as $what => $doc) {
+        file_put_contents($path, json_encode($doc));
+        uu_check($t, "record: one $what is null", uu_try_case(fn (): bool => uu_rules_record_load($path) === null));
+    }
+    uu_check($t, 'record: leftovers, problems and lines come back as they were saved',
+        uu_try_case(function () use ($path, $noted): bool {
+            $full = ['problems' => ['log rule for 10.2.0.1 missing'], 'lines' => ['pass out label "a"', 'block "b"']]
+                + $noted;
+            uu_rules_record_save($path, $full);
+            return uu_rules_record_load($path) == $full;
+        }));
     unlink($path);
     rmdir($dir . '/sub');
     rmdir($dir);
@@ -581,23 +883,32 @@ uu_register_suite('pfobserve', function (): int {
     /* block table view */
     $armedTable = ['addresses' => 1, 'references' => 1, 'out_block' => 37];
     uu_check($t, 'table: empty is not armed and is filled',
-        uu_try_case(fn (): bool => uu_block_table_view(['addresses' => 0, 'references' => 1, 'out_block' => 0], [],
+        uu_try_case(fn (): bool => $view(['addresses' => 0, 'references' => 1, 'out_block' => 0], [],
             [$resolver]) === ['armed' => false, 'fill' => true, 'blocked' => 0]));
     uu_check($t, 'table: armed with the resolver',
-        uu_try_case(fn (): bool => uu_block_table_view($armedTable, [$resolver], [$resolver])
+        uu_try_case(fn (): bool => $view($armedTable, [$resolver], [$resolver])
             === ['armed' => true, 'fill' => false, 'blocked' => 37]));
     uu_check($t, 'table: holding another address is not armed and is filled',
-        uu_try_case(fn (): bool => uu_block_table_view($armedTable, ['10.9.9.9'], [$resolver])
+        uu_try_case(fn (): bool => $view($armedTable, ['10.9.9.9'], [$resolver])
             === ['armed' => false, 'fill' => true, 'blocked' => 37]));
     uu_check($t, 'table: no fill for an unreferenced table',
-        uu_try_case(fn (): bool => uu_block_table_view(['addresses' => 0, 'references' => 0, 'out_block' => 0], [],
+        uu_try_case(fn (): bool => $view(['addresses' => 0, 'references' => 0, 'out_block' => 0], [],
             [$resolver]) === ['armed' => false, 'fill' => false, 'blocked' => 0]));
     uu_check($t, 'table: absent is not armed, no fill',
-        uu_try_case(fn (): bool => uu_block_table_view(null, [], [$resolver])
+        uu_try_case(fn (): bool => $view(null, [], [$resolver])
             === ['armed' => false, 'fill' => false, 'blocked' => null]));
     uu_check($t, 'table: no fill without a resolver',
-        uu_try_case(fn (): bool => uu_block_table_view(['addresses' => 0, 'references' => 1, 'out_block' => 0], [],
+        uu_try_case(fn (): bool => $view(['addresses' => 0, 'references' => 1, 'out_block' => 0], [],
             [])['fill'] === false));
+    foreach ([UU_RULES_LOG, UU_RULES_OFF] as $mode) {
+        uu_check($t, "table: in $mode it is never armed or filled and has no count, though pf still keeps it",
+            uu_try_case(fn (): bool => uu_block_table_view($armedTable, [$resolver], [$resolver], $mode)
+                === ['armed' => false, 'fill' => false, 'blocked' => null]
+                && uu_block_table_view($armedTable, [], [$resolver], $mode)
+                === ['armed' => false, 'fill' => false, 'blocked' => null]
+                && uu_block_table_view(null, [], [], $mode) ===
+                ['armed' => false, 'fill' => false, 'blocked' => null]));
+    }
 
     return uu_tally_report('pfobserve', $t);
 });

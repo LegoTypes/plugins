@@ -40,6 +40,7 @@ require_once __DIR__ . '/address.php';
 require_once __DIR__ . '/zone.php';
 require_once __DIR__ . '/log.php';
 require_once __DIR__ . '/pfobserve.php';
+require_once __DIR__ . '/rulesview.php';
 require_once __DIR__ . '/state.php';
 require_once __DIR__ . '/rulesmode.php';
 require_once __DIR__ . '/planner.php';
@@ -317,41 +318,137 @@ function uu_ruled_members(array $members): array
 
 /**
  * What pf says about the plugin's rules and its counting table, through pfctl. The rules come from the record while
- * its checksum is live and it was made for these inputs (uu_rules_inputs(): the members' interfaces, devices and
- * resolvers, and the Default), except that an evaluation (listRules) never reuses a recorded fault: it lists again
- * while the fault stands, and a status call shows it. Otherwise an evaluation lists the ruleset (again when
- * a reload straddled the first listing or pfctl cut it short) and returns a record to save, and a status call
- * answers verifying. The table's addresses are read only while the table exists.
+ * its checksum is live and it was made for these inputs (uu_rules_inputs(): the mode, the members' interfaces, devices
+ * and resolvers, and the Default), except that in block an evaluation (listRules) never reuses a recorded fault: it
+ * lists again while the fault stands, and a status call shows it. Otherwise an evaluation lists the ruleset (again when
+ * a reload straddled the first listing or pfctl cut it short) and returns a record to save, and a status call answers
+ * verifying. The table's addresses are read only while the table exists.
  *
+ * The verdict depends on two things the inputs do not have: whether the setting's rules are rendered, and the recorded
+ * footprints. In log and off a record is used whatever it found, so its lines are judged again here, which costs no
+ * listing. In block the record's verdict stands as it is.
+ *
+ * @param string $mode a UU_RULES_* mode
+ * @param bool $rendered whether the setting's rules are: the plugin is on and its group found
  * @param list<array{name: string, interface: string, if: string, resolver: string}> $members uu_ruled_members()
  * @param list<string> $settingAddresses uu_setting_addresses(), the addresses the backstops and the table go to
+ * @param list<array{resolver: string, interface: string}> $footprints uu_footprints_from_state()'s
  * @param string $default the Default resolver, canonical, or ''
- * @param ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>} $record the saved
- *     verification
+ * @param ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>,
+ *     leftovers: list<string>, lines: list<string>} $record the saved verification
  * @param callable(list<string>): array{out: string, err: string} $pfctl runs /sbin/pfctl with these arguments and
  *     returns its stdout and stderr apart (uu_pfctl_run()); stderr only decides whether a listing is whole
- * @return array{rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ * @return array{rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
-function uu_pf_observe(array $members, array $settingAddresses, string $default, ?array $record, int $wall,
-    bool $listRules, callable $pfctl): array
+function uu_pf_observe(string $mode, bool $rendered, array $members, array $settingAddresses, array $footprints,
+    string $default, ?array $record, int $wall, bool $listRules, callable $pfctl): array
 {
+    $confs = uu_rule_confs($mode, $rendered ? $members : [], true, $settingAddresses, $footprints);
+    $judge = function (array $lines) use ($mode, $rendered, $members, $settingAddresses, $footprints): array {
+        $others = uu_rules_match(uu_rule_confs($mode, [], false, [], $footprints), $lines)['rest'];
+        return uu_rules_verdict($mode, $rendered, $others, $members, $settingAddresses);
+    };
+    $labels = uu_rules_labels($confs, $members, $settingAddresses, $record['lines'] ?? []);
+    $enabled = null;
     $rules = uu_rules_check(
         $record,
-        uu_rules_inputs($members, $default),
-        fn (): ?string => uu_pf_checksum($pfctl(['-si', '-v'])['out']),
+        uu_rules_inputs($mode, $members, $default),
+        $mode,
+        function () use ($pfctl, &$enabled): ?string {
+            $status = $pfctl(['-si', '-v'])['out'];
+            $enabled = uu_pf_enabled($status);
+            return uu_pf_checksum($status);
+        },
         function () use ($pfctl): ?string {
             $run = $pfctl(['-vsr']);
             return uu_pf_listing_usable($run['err']) ? $run['out'] : null;
         },
-        fn (string $listing): array => uu_rules_verdict($listing, $members, $settingAddresses),
+        function (string $listing) use ($judge, $labels): array {
+            $lines = uu_rules_own_lines($listing, $labels);
+            return $judge($lines) + ['lines' => $lines];
+        },
         $wall,
         $listRules
     );
+    if ($mode !== UU_RULES_BLOCK && $rules['lines'] !== null) {
+        $verdict = $judge($rules['lines']);
+        $rules['state'] = $verdict['loaded'] ? 'loaded' : 'missing';
+        $rules['problems'] = $verdict['problems'];
+        $rules['leftovers'] = $verdict['leftovers'];
+    }
     $table = uu_pf_table($pfctl(['-vvsTables'])['out'], UU_BLOCK_TABLE);
     $addresses = $table === null ? [] : uu_pf_show_addresses($pfctl(['-t', UU_BLOCK_TABLE, '-T', 'show'])['out']);
-    return ['rules' => $rules, 'block_table' => ['table' => $table, 'addresses' => $addresses]];
+    return ['rules' => $rules + ['pf_enabled' => $enabled, 'confs' => $confs],
+            'block_table' => ['table' => $table, 'addresses' => $addresses]];
+}
+
+/**
+ * The rules as the snapshot keeps them: what the hook would register for these settings and this state (confs), pf's
+ * verdict on it, a row per rule and the summary (rulesview.php), and beside them the counting table and what the
+ * contract is told. The contract's grace is uu_rules_grace()'s, from the mode the state records; live is a plugin that
+ * is on and not in dry run.
+ *
+ * @param array{enabled: bool, dry_run: bool, default: string, rules_mode: string, saved_at: ?int} $settings
+ * @param array<string, array{name: string, interface: string, if: string, resolver: string, next_hop: string,
+ *     disabled: bool, force_down: bool, monitor_disable: bool, monitor: string, time_period: int, interval: int,
+ *     loss_interval: int, losshigh: int}> $members
+ * @param array<array-key, array<string, mixed>> $records gatewaysIndexedByName(true)'s shape
+ * @param array{version: int, mode: string, member: ?string,
+ *     timers: array<string, array{usable_since: ?int, counted: int, last_at: ?int, resolver_failed_until: ?int,
+ *     probe_failures: int,
+ *         last_down: ?array{at: int, reason: string}, resolver: string}>, control_failures: int,
+ *     control_silent_since: ?int,
+ *     last_switch: ?array{at: int, from: string, to: string, reason: string},
+ *     checks: array{direct: ?array{ok: bool, at: int, member: string}, unbound: ?array{ok: bool, at: int,
+ *     member: string}}, tls_applied: ?bool, blocked: ?int,
+ *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
+ *         forwarded: bool, released_at: ?int}>,
+ *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st
+ * @param ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>,
+ *     leftovers: list<string>, lines: list<string>} $record the saved verification
+ * @param callable(list<string>): array{out: string, err: string} $pfctl
+ * @return array{rules: array{state: string, problems: list<string>, leftovers: list<string>,
+ *         lines: ?list<string>, verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int,
+ *         loaded: bool, problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string, interface: string,
+ *         to: string, family: string, state: string}>, summary: string},
+ *     contract: array{state: string, problems: list<string>, leftovers: list<string>, mode: string, grace: bool,
+ *         live: bool},
+ *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
+ */
+function uu_rules_snapshot(array $settings, bool $groupFound, array $members, array $records, array $st, ?array $record,
+    int $wall, bool $listRules, callable $pfctl): array
+{
+    $mode = $settings['rules_mode'];
+    $setting = uu_setting_addresses(['settings' => $settings, 'contract_input' => ['group_found' => $groupFound],
+        'members' => $members]);
+    $footprints = uu_footprints_from_state($st, $records, $setting, $mode)['footprints'];
+    $ruled = uu_ruled_members($members);
+    $pf = uu_pf_observe($mode, $settings['enabled'] && $groupFound, $ruled, $setting, $footprints, $settings['default'],
+        $record, $wall, $listRules, $pfctl);
+    $rules = $pf['rules'];
+    $devices = array_column($ruled, 'if', 'interface');
+    foreach ($footprints as $footprint) {
+        $route = uu_state_route_record($st, $footprint['resolver']);
+        if ($footprint['interface'] !== '' && $route !== null) {
+            $devices += [$footprint['interface'] => $route['if']];
+        }
+    }
+    $checkState = $rules['state'] === 'missing' && $rules['lines'] === null ? 'unknown' : $rules['state'];
+    $rows = uu_rules_rows($rules['confs'], $rules['lines'], $checkState, $devices);
+    $summary = uu_rules_summary($mode, $settings['enabled'], $groupFound, $rules['pf_enabled'], $checkState, $rows);
+    return [
+        'rules' => $rules + ['rows' => $rows, 'summary' => $summary],
+        'contract' => ['state' => $rules['state'], 'problems' => $rules['problems'], 'leftovers' => $rules['leftovers'],
+            'mode' => $mode, 'grace' => uu_rules_grace($st['rules_mode'], $mode, $settings['saved_at'], $wall),
+            'live' => $settings['enabled'] && !$settings['dry_run']],
+        'block_table' => $pf['block_table'],
+    ];
 }
 
 /**
@@ -428,13 +525,17 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -464,13 +565,17 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -922,13 +1027,17 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -957,13 +1066,17 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -1004,10 +1117,12 @@ function uu_wait_control(array $s, string $mode, ?callable $liveRoot = null, ?ca
  * so the top-level order is this version's; one made before 1.5 has no view and no upgrade, which read as no view
  * command run and no upgrade, last; one made before 1.6 has no contract_input.core_paths, which reads as no path
  * changed, since that version did not check; one made before 1.9 has no settings.rules_mode and no settings.saved_at,
- * which read as block, since that version's rules always blocked, and as not known. A recording made before 1.4 (a
- * route and no routes) is refused: it has one resolver's route and none of the per-member fields, and a recording is a
- * diagnostic of one box at one time, so it is recorded again rather than converted. Anything else is as recorded;
- * replay checks the top-level shape.
+ * which read as block, since that version's rules always blocked, and as not known; nor has its contract_input.rules a
+ * mode, a grace or leftovers, which read as block and none, or its rules pf's lines, the confs and the rows, which read
+ * as no verdict per rule, so the summary claims nothing. A recording made before 1.4 (a route and no routes) is
+ * refused: it has one resolver's route and none of the per-member fields, and a recording is a diagnostic of one box at
+ * one time, so it is recorded again rather than converted. Anything else is as recorded; replay checks the top-level
+ * shape.
  *
  * @param array<string, mixed> $snapshot
  * @param string $path the recording's file, which the refusal names
@@ -1039,6 +1154,15 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
     if (is_array($snapshot['settings'] ?? null)) {
         $snapshot['settings'] += ['rules_mode' => UU_RULES_BLOCK, 'saved_at' => null];
     }
+    if (is_array($snapshot['rules'] ?? null)) {
+        $snapshot['rules'] += ['leftovers' => [], 'lines' => null, 'pf_enabled' => null, 'confs' => [], 'rows' => [],
+            'summary' => 'unknown'];
+    }
+    if (is_array($snapshot['contract_input']['rules'] ?? null)) {
+        $snapshot['contract_input']['rules'] += ['leftovers' => [], 'mode' => UU_RULES_BLOCK, 'grace' => false,
+            'live' => ($snapshot['settings']['enabled'] ?? false) === true
+                && ($snapshot['settings']['dry_run'] ?? true) === false];
+    }
     return $snapshot;
 }
 
@@ -1054,8 +1178,20 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  * @param bool $listRules whether the ruleset may be listed when no verification of the live checksum is saved, or
  *     the saved one is a fault (it is verified again), or a listing was cut short: an evaluation's snapshot, never
  *     a status call's
- * @param list<string> $stateAddresses the saved state's map keys (uu_state_footprint()): routes covers them beside
- *     the planner's addresses (uu_plan_addresses()), so an address the plugin may still be routed to is read too
+ * @param array{version: int, mode: string, member: ?string,
+ *     timers: array<string, array{usable_since: ?int, counted: int, last_at: ?int, resolver_failed_until: ?int,
+ *     probe_failures: int,
+ *         last_down: ?array{at: int, reason: string}, resolver: string}>, control_failures: int,
+ *     control_silent_since: ?int,
+ *     last_switch: ?array{at: int, from: string, to: string, reason: string},
+ *     checks: array{direct: ?array{ok: bool, at: int, member: string}, unbound: ?array{ok: bool, at: int,
+ *     member: string}}, tls_applied: ?bool, blocked: ?int,
+ *     addresses: array<string, array{route: ?array{kind: string, next_hop: string, if: string},
+ *         forwarded: bool, released_at: ?int}>,
+ *     view: array{refuse: string, scope: string, nets: list<string>, problem: ?string,
+ *         restarted: ?string, unwritable: int}, rules_mode: ?string} $st the saved state: routes covers its addresses
+ *     (uu_state_footprint()) beside the planner's (uu_plan_addresses()), so an address the plugin may still be routed
+ *     to is read too, and the rules cover its footprints
  * @param bool $zones whether the view reads also list the daemon's zones and records (an evaluation's snapshot, never
  *     a status call's)
  * @param bool $upgrade whether this run is a package upgrade's deinstall (pkg's PKG_UPGRADE is set)
@@ -1080,13 +1216,17 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -1094,7 +1234,7 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  *         loaded: string, view_zones: array<string, string>, view_data: list<string>, file: ?string,
  *         copy: ?string, file_present: bool}}
  */
-function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRules, array $stateAddresses,
+function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRules, array $st,
     bool $zones = false, bool $upgrade = false): array
 {
     /* pfctl's stderr file goes in the run directory, and a status after a boot runs before any evaluation made it */
@@ -1177,8 +1317,8 @@ function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRul
     $status = return_gateways_status();
     $watcher = dpinger_watcher();
     $statusFields = true;
-    foreach ($status as $st) {
-        if (!isset($st['status'], $st['loss'])) {
+    foreach ($status as $reading) {
+        if (!isset($reading['status'], $reading['loss'])) {
             $statusFields = false;
         }
     }
@@ -1195,20 +1335,20 @@ function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRul
     $probes = [];
     $dpinger = [];
     foreach (array_keys($members) as $name) {
-        $st = $status[$name] ?? null;
-        if ($st === null) {
+        $reading = $status[$name] ?? null;
+        if ($reading === null) {
             continue;
         }
         $sock = file_exists(sprintf(UU_DPINGER_SOCK, $name));
         $age = isset($pids[$name]) && $sock ? ($ages[$pids[$name]] ?? null) : null;
         $probes[$name] = [
-            'status' => (string)$st['status'],
-            'loss' => (string)$st['loss'],
+            'status' => (string)$reading['status'],
+            'loss' => (string)$reading['loss'],
             'sock_age' => $age,
             'cached' => isset($watcher[$name]) ? (string)$watcher[$name] : null,
         ];
-        $dpinger[(string)$name] = ['loss' => (string)$st['loss'], 'pid' => is_readable(sprintf(UU_DPINGER_PID, $name)),
-            'sock' => $sock];
+        $dpinger[(string)$name] = ['loss' => (string)$reading['loss'],
+            'pid' => is_readable(sprintf(UU_DPINGER_PID, $name)), 'sock' => $sock];
     }
 
     /* Unbound */
@@ -1227,7 +1367,7 @@ function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRul
     foreach ($addresses as $address) {
         $routed[$address] = true;
     }
-    foreach ($stateAddresses as $address) {
+    foreach (uu_state_footprint($st) as $address) {
         $canonical = uu_ip_canonical($address);
         if ($canonical !== null) {
             $routed[$canonical] = true;
@@ -1278,11 +1418,9 @@ function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRul
         $hooks = function_exists('unbound_configure') && array_key_exists('unbound_start', unbound_configure());
     }
 
-    /* pf: the rules' verdict for the live checksum and the counting table */
-    $setting = uu_setting_addresses(['settings' => $settings, 'contract_input' => ['group_found' => $group !== null],
-        'members' => $members]);
-    $pf = uu_pf_observe(uu_ruled_members($members), $setting, $settings['default'], uu_rules_record_load(UU_RULES_PATH),
-        $wall, $listRules, 'uu_pfctl_run');
+    /* pf: the rules' verdict for the live checksum, the rows and the counting table */
+    $pf = uu_rules_snapshot($settings, $group !== null, $members, $all, $st, uu_rules_record_load(UU_RULES_PATH), $wall,
+        $listRules, 'uu_pfctl_run');
 
     return [
         'now' => $now,
@@ -1317,7 +1455,7 @@ function uu_snapshot(array $settings, array $named, ?string $stop, bool $listRul
             'member_resolvers' => $effective['resolvers'],
             'resolver_notes' => $effective['notes'],
             'no_next_hop' => $noNextHop,
-            'rules' => ['state' => $pf['rules']['state'], 'problems' => $pf['rules']['problems']],
+            'rules' => $pf['contract'],
             'zone' => $zone,
             'fib_sync_ms' => $fibSyncMs,
             'cacheflush' => $unboundMdl->general->cacheflush->isEqual('1'),
