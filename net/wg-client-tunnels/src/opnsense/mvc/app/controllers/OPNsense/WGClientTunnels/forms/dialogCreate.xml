@@ -76,7 +76,7 @@
         <id>create.pins_create</id>
         <label>Create: WAN pins</label>
         <type>checkbox</type>
-        <help>The plugin writes the rule that keeps this tunnel's handshakes on its own WAN, while WAN pins is on in Settings. Off, it writes none for this tunnel, and you can write your own.</help>
+        <help>The plugin writes the rule that blocks this tunnel's handshakes on every interface but its own WAN's, while WAN pins is on in Settings. Off, it writes none for this tunnel, and you can write your own.</help>
     </field>
     <field>
         <id>create.pins_enabled</id>

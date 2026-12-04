@@ -119,7 +119,7 @@ namespace {
         'type' => 'block', 'direction' => 'out', 'quick' => true, 'log' => true, 'interface' => 'opt2',
         'interfacenot' => true, 'ipprotocol' => 'inet', 'protocol' => 'udp', 'to' => '192.0.2.10',
         'label' => md5('wgct-pin-wan-opt2-inet'),
-        'descr' => 'WireGuard Upstream Tunnels: tunnels bound to this WAN never leave by another interface',
+        'descr' => 'WireGuard Upstream Tunnels: blocks handshakes of the tunnels bound to this WAN on every other interface',
     ];
     $innerRule = [
         'type' => 'block', 'direction' => 'out', 'quick' => true, 'log' => true, 'interface' => 'opt3',

@@ -640,10 +640,11 @@
 
         /* Firewall rules: a managed tunnel's boxes, with what pf holds of its rules */
         function openRules(t) {
+            var rulesUrl = '/api/wgclienttunnels/tunnels/rules/' + t.uuid;
             var setUrl = '/api/wgclienttunnels/tunnels/set_rules/' + t.uuid;
             var title = function () { return asText(tr("{{ lang._('Firewall rules') }}") + ': ' + plain(t.name)); };
             var request = ++openRequest;
-            ajaxGet('/api/wgclienttunnels/tunnels/rules/' + t.uuid, {}, function (shown, shownStatus) {
+            ajaxGet(rulesUrl, {}, function (shown, shownStatus) {
                 if (request !== openRequest) {
                     return;
                 }
@@ -681,8 +682,22 @@
                         settle();
                     }
                 };
+                /* the rows as they are now, after a save whose reply has none. No table stands meanwhile, nor when they
+                 * cannot be read: the save's own errors are still there */
+                var readAgain = function () {
+                    buttonBusy(saveButton, true);
+                    ajaxGet(rulesUrl, {}, function (now, nowStatus) {
+                        if (!dialog.isOpened()) {
+                            return;
+                        }
+                        buttonBusy(saveButton, false);
+                        if (errorList(now, nowStatus).length === 0) {
+                            render(now.rules || []);
+                        }
+                    });
+                };
                 /* The save's reply: whether it was saved comes first, as an error after it is no failed save. Where that is
-                 * not known, nor is what is stored and loaded, so no table is left that says so */
+                 * not known, nor is what is stored and loaded, so the old table goes and the rows are read again */
                 var tell = function (r, status) {
                     var errors = errorList(r, status);
                     var saved = !!r && r.saved === true;
@@ -698,6 +713,9 @@
                     said.append(saveErrors(r, status), noticeList(r && r.notices));
                     if (saved || errors.length === 0 || saveUnknown(r, status)) {
                         render(rows);
+                        if (errors.length > 0 && rows.length === 0) {
+                            readAgain();
+                        }
                     }
                 };
                 var save = function (dialog) {

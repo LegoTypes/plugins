@@ -120,10 +120,10 @@ function wgct_core_contract_findings(array $result): array {
     return array_map(fn (string $line): array => wgct_finding('core-contract', $line), $result['drift']);
 }
 
-/* rule type => [finding code, what its rule does while it only logs] */
+/* rule type => [finding code, what is set]: what pf holds is for the rule rows to say (wgct_rule_rows()) */
 const WGCT_LOG_ONLY_FINDINGS = [
-    'wan_pins' => ['pins-log-only', "the plugin's WAN pin rule logs and does not block"],
-    'inner_source' => ['nat-only-log-only', "the plugin's rule for only NATed traffic logs and does not block"],
+    'wan_pins' => ['pins-log-only', "the plugin's WAN pin rule is set to log only, not to block"],
+    'inner_source' => ['nat-only-log-only', "the plugin's rule for only NATed traffic is set to log only, not to block"],
 ];
 
 /**
@@ -442,18 +442,18 @@ function wgct_view_selftest(): int {
     $one = $found($core, $allOn, $logPins);
     wgct_check($t, 'view: WAN pins at log only => pins-log-only, which blocks nothing and says where to change it',
         $one === [['code' => 'pins-log-only', 'blocking' => false,
-            'detail' => "the plugin's WAN pin rule logs and does not block; Enabled is off for this tunnel",
+            'detail' => "the plugin's WAN pin rule is set to log only, not to block; Enabled is off for this tunnel",
             'fix' => "Firewall rules on the tunnel's row, or Enabled: WAN pins in Settings"]]
         && !wgct_blocked(['findings' => $one])
         && array_column($found($core, $allOn, $logBoth), 'fix', 'code')['nat-only-log-only']
             === "Firewall rules on the tunnel's row, or Enabled: only NATed traffic in Settings");
     wgct_check($t, 'view: the detail names the Enabled box that holds the rule, or both',
         $details($found($core, $settingsLog, [])) === [
-            'pins-log-only' => "the plugin's WAN pin rule logs and does not block; Enabled is off in Settings",
-            'nat-only-log-only' => "the plugin's rule for only NATed traffic logs and does not block; Enabled is off in Settings"]
+            'pins-log-only' => "the plugin's WAN pin rule is set to log only, not to block; Enabled is off in Settings",
+            'nat-only-log-only' => "the plugin's rule for only NATed traffic is set to log only, not to block; Enabled is off in Settings"]
         && $details($found($core, $settingsLog, $logBoth)) === [
-            'pins-log-only' => "the plugin's WAN pin rule logs and does not block; Enabled is off for this tunnel and in Settings",
-            'nat-only-log-only' => "the plugin's rule for only NATed traffic logs and does not block; Enabled is off for this tunnel and in Settings"]);
+            'pins-log-only' => "the plugin's WAN pin rule is set to log only, not to block; Enabled is off for this tunnel and in Settings",
+            'nat-only-log-only' => "the plugin's rule for only NATed traffic is set to log only, not to block; Enabled is off for this tunnel and in Settings"]);
     $off = ['i-a' => wgct_rule_with(wgct_rule_with($logBoth['i-a'], 'wan_pins', 'off'), 'inner_source', 'off')];
     $unbound = $core;
     $unbound['routes']['r-a']['enabled'] = false;
