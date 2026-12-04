@@ -47,9 +47,11 @@ declare(strict_types=1);
  *   resolvers, or the Default when the group has no member) and every address the state's map holds, each with
  *   interface the device it leaves by (compared with Member.if) and ours whether the plugin made it; Zone is
  *   zone.php's; ContractInput is uu_contract()'s input (contract.php). rules is uu_rules_check()'s answer
- *   (pfobserve.php; its state and problems are also ContractInput.rules, and record is the verification an evaluation
- *   saves), block_table the counting table's facts as pf printed them (table null: no such table); the caller turns it
- *   into uu_block_table_view() with the setting's addresses (uu_setting_addresses()).
+ *   (pfobserve.php; record is the verification an evaluation saves) with pf_enabled, whether pf is on, confs, the rules
+ *   the hook would register, and rows and summary, what the status shows of them (rulesview.php); ContractInput.rules
+ *   has its state, problems and leftovers with the rules' mode, the grace and whether the plugin is live
+ *   (uu_rules_snapshot()); block_table the counting table's facts as pf printed them (table null: no such table); the
+ *   caller turns it into uu_block_table_view() with the setting's addresses (uu_setting_addresses()).
  * Plan     = array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
  *                  escalate_restart: bool, state: State, reasons: list<string>, drain: list<string>}
  *   action: 'stop' (disabled, a stop cause, or Unbound not running), 'skip' (control channel silent), 'tunnel'
@@ -486,13 +488,17 @@ function uu_plan_view(array $s): array
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -789,13 +795,17 @@ function uu_plan_steps(array $s, array $st): array
  *         status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *         unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *         resolver_notes: list<string>, no_next_hop: list<string>,
- *         rules: array{state: string, problems: list<string>},
+ *         rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *             grace: bool, live: bool},
  *         zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *         fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *         core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
  *         group_family: string, mixed_family: bool, family_mismatch: list<string>},
- *     rules: array{state: string, problems: list<string>, verified_at: ?int,
- *         record: ?array{checksum: string, inputs: string, at: int, loaded: bool, problems: list<string>}},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, lines: ?list<string>,
+ *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
+ *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
+ *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
+ *         interface: string, to: string, family: string, state: string}>, summary: string},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,

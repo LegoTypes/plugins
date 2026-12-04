@@ -113,7 +113,10 @@ uu_register_suite('snapshot_vm', function (): int {
                  'default' => '10.2.0.1', 'rows' => [], 'failback_delay' => 120,
                  'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => [], 'rules_mode' => 'block',
                  'saved_at' => null];
-    $s = uu_snapshot($settings, [], null, false, []);
+    /* a state that records an address the settings do not name */
+    $recorded = uu_state_new();
+    $recorded['addresses']['198.51.100.77'] = ['route' => null, 'forwarded' => false, 'released_at' => null];
+    $s = uu_snapshot($settings, [], null, false, uu_state_new());
     uu_check($t, 'settings pass through, trigger is the group\'s', $s['settings'] === $settings && $s['trigger'] === 'downloss');
     uu_check($t, 'now is monotonic seconds', abs($s['now'] - intdiv(hrtime(true), 1000000000)) <= 2);
     uu_check($t, 'tiers best first', $s['tiers'] === [['wg-test-429'], ['wg-test-529']]);
@@ -133,8 +136,8 @@ uu_register_suite('snapshot_vm', function (): int {
         && is_int($s['probes']['wg-test-429']['sock_age']) && $s['probes']['wg-test-429']['sock_age'] >= 0
         && is_int($s['probes']['wg-test-529']['sock_age']) && $s['probes']['wg-test-529']['sock_age'] >= 0);
     uu_check($t, 'named and stop are what the caller passed', $s['named'] === [] && $s['stop'] === null
-        && uu_snapshot($settings, ['wg-test-529'], UU_STOP_REQUEST, false, [])['named'] === ['wg-test-529']
-        && uu_snapshot($settings, [], UU_STOP_REMOVE, false, [])['stop'] === UU_STOP_REMOVE);
+        && uu_snapshot($settings, ['wg-test-529'], UU_STOP_REQUEST, false, uu_state_new())['named'] === ['wg-test-529']
+        && uu_snapshot($settings, [], UU_STOP_REMOVE, false, uu_state_new())['stop'] === UU_STOP_REMOVE);
     uu_check($t, 'unbound is running and its control channel answers with the live root',
         $s['unbound']['enabled'] && $s['unbound']['pid_alive'] && $s['unbound']['control_ok']
         && $s['unbound']['live_root'] !== null && count($s['unbound']['live_root']) >= 1);
@@ -175,7 +178,7 @@ uu_register_suite('snapshot_vm', function (): int {
              'failback_delay' => 120, 'fallback' => true, 'fail_closed' => [],
              'fail_closed_networks' => [], 'rules_mode' => 'block', 'saved_at' => null];
     if (isset((new \OPNsense\Routing\GatewayGroups())->getGroupsConfig()['uu_far6_grp'])) {
-        $v6 = uu_snapshot($far6, [], null, false, []);
+        $v6 = uu_snapshot($far6, [], null, false, uu_state_new());
         uu_check($t, '(c6) an IPv6 group with an IPv4 Default: group_family inet6, the Default listed as a mismatch, '
             . 'no mix, and the contract refuses by that address alone',
             uu_try_case(fn (): bool => $v6['contract_input']['group_family'] === 'inet6'
@@ -183,7 +186,7 @@ uu_register_suite('snapshot_vm', function (): int {
                 && $v6['contract_input']['mixed_family'] === false
                 && uu_contract($v6['contract_input'])['failures']
                     === ['resolver 10.2.0.1 is IPv4 but the group is IPv6']));
-        $v6ok = uu_snapshot(['default' => '2001:db8:a::53'] + $far6, [], null, false, []);
+        $v6ok = uu_snapshot(['default' => '2001:db8:a::53'] + $far6, [], null, false, uu_state_new());
         uu_check($t, '(c6) the same group with an IPv6 Default: nothing to refuse by address',
             uu_try_case(fn (): bool => $v6ok['contract_input']['family_mismatch'] === []
                 && $v6ok['contract_input']['group_family'] === 'inet6'));
@@ -202,7 +205,7 @@ uu_register_suite('snapshot_vm', function (): int {
             }
             if ($node !== null) {
                 $node->item2 = $item2 . ',wg-test-429';
-                $mixed = uu_snapshot($far6, [], null, false, []);
+                $mixed = uu_snapshot($far6, [], null, false, uu_state_new());
             }
         } finally {
             if ($node !== null) {
@@ -231,19 +234,27 @@ uu_register_suite('snapshot_vm', function (): int {
         str_contains($run['out'], 'Checksum:') && !str_contains($run['err'], 'Checksum:') && $temps() === $before);
     $live = uu_pf_checksum($run['out']);
     $r = $s['rules'];
-    $inputs = uu_rules_inputs(uu_ruled_members($s['members']), $settings['default']);
+    $inputs = uu_rules_inputs($settings['rules_mode'], uu_ruled_members($s['members']), $settings['default']);
     uu_check($t, 'status snapshot: no listing, so verifying or the saved record\'s verdict, and no record to save',
         $r['record'] === null && ($saved !== null && $saved['checksum'] === $live
             && $saved['inputs'] === $inputs
             ? $r['state'] === ($saved['loaded'] ? 'loaded' : 'missing') && $r['verified_at'] === $saved['at']
-            : $r === ['state' => 'verifying', 'problems' => [], 'verified_at' => null, 'record' => null]));
-    uu_check($t, 'contract input: the rules\' state and problems',
-        $c['rules'] === ['state' => $r['state'], 'problems' => $r['problems']]);
+            : $r['state'] === 'verifying' && $r['problems'] === [] && $r['leftovers'] === [] && $r['lines'] === null
+                && $r['verified_at'] === null && $r['summary'] === 'verifying'));
+    uu_check($t, 'status snapshot: pf is on, and the rows are those of the rules these settings give, the passes of '
+        . 'both members, the counting block and the backstop',
+        $r['pf_enabled'] === true && array_slice(array_column($r['rows'], 'kind'), 0, 4)
+            === ['pass', 'pass', 'count', 'backstop'] && array_column($r['confs'], 'label')
+            === array_slice(array_column($r['rows'], 'label'), 0, count($r['confs'])));
+    uu_check($t, 'contract input: the rules\' state, problems and leftovers, their mode, no grace, and not live in '
+        . 'dry run',
+        $c['rules'] === ['state' => $r['state'], 'problems' => $r['problems'], 'leftovers' => $r['leftovers'],
+            'mode' => 'block', 'grace' => false, 'live' => false]);
     uu_check($t, 'block table: no addresses without the table',
         $s['block_table']['table'] !== null || $s['block_table']['addresses'] === []);
     /* an evaluation snapshot under the test settings, which the VM does not render rules for: a record made for
      * other inputs (the VM's own settings) is not reused, so these rules read missing, naming wg-test-429 */
-    $e = uu_snapshot($settings, [], null, true, []);
+    $e = uu_snapshot($settings, [], null, true, uu_state_new());
     $er = $e['rules'];
     uu_check($t, 'evaluation snapshot: the test settings\' rules are missing, naming wg-test-429, and recorded under '
         . 'the live checksum and these inputs unless a record of exactly those is saved',
@@ -254,11 +265,11 @@ uu_register_suite('snapshot_vm', function (): int {
             : $er['record'] !== null && $er['record']['checksum'] === $live && $er['record']['inputs'] === $inputs
                 && $er['verified_at'] === $er['record']['at']));
 
-    $gone = uu_snapshot(['group' => 'no_such_group'] + $settings, [], null, false, []);
+    $gone = uu_snapshot(['group' => 'no_such_group'] + $settings, [], null, false, uu_state_new());
     uu_check($t, 'a group that does not exist: no tiers, no members, group_found false',
         $gone['tiers'] === [] && $gone['members'] === [] && $gone['probes'] === []
         && $gone['contract_input']['group_found'] === false && $gone['contract_input']['members'] === 0);
-    $none = uu_snapshot(['group' => ''] + $settings, [], null, false, []);
+    $none = uu_snapshot(['group' => ''] + $settings, [], null, false, uu_state_new());
     uu_check($t, 'no group set: group_found false', $none['contract_input']['group_found'] === false);
     uu_check($t, '(g5) a group that does not exist: the Default\'s route is still read, as the planner\'s one address',
         array_keys($gone['routes']) === ['10.2.0.1'] && !array_key_exists('route', $gone)
@@ -272,7 +283,7 @@ uu_register_suite('snapshot_vm', function (): int {
     try {
         shell_exec('/sbin/route -q delete -host 198.51.100.77 > /dev/null 2>&1');
         shell_exec('/sbin/route -q add -host 198.51.100.77 127.0.0.1 > /dev/null 2>&1');
-        $g12 = uu_snapshot($settings, [], null, false, ['198.51.100.77']);
+        $g12 = uu_snapshot($settings, [], null, false, $recorded);
     } catch (\Throwable $e) {
         printf("  threw %s: %s\n", get_class($e), $e->getMessage());
     } finally {
@@ -319,7 +330,7 @@ uu_register_suite('snapshot_vm', function (): int {
     $p18 = null;
     $p18ok = uu_try_case(function () use ($settings, $uuid529, &$p18): bool {
         $rowed = ['rows' => [$uuid529 => '192.0.2.9']] + $settings;
-        $p18 = uu_snapshot($rowed, [], null, false, ['198.51.100.77']);
+        $p18 = uu_snapshot($rowed, [], null, false, $recorded);
         return true;
     });
     uu_check($t, '(p18) snapshot: each member carries its ipprotocol and effective resolver (a row by its gateway\'s '
@@ -341,7 +352,7 @@ uu_register_suite('snapshot_vm', function (): int {
     $p18bOk = uu_try_case(function () use ($settings, &$p18b): bool {
         $p18b = uu_snapshot(['default' => '', 'resolver' => '',
                              'rows' => ['0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d60' => '192.0.2.9']] + $settings,
-            [], null, false, []);
+            [], null, false, uu_state_new());
         return true;
     });
     uu_check($t, '(p18) snapshot: with no Default, a member with no row has no resolver, and a row whose uuid names '
@@ -370,7 +381,7 @@ uu_register_suite('snapshot_vm', function (): int {
             $deadline = hrtime(true) + 15000000000;
             do {
                 usleep(300000);
-                $viewSnap = uu_snapshot(['fail_closed' => ['lan']] + $settings, [], null, false, [], true);
+                $viewSnap = uu_snapshot(['fail_closed' => ['lan']] + $settings, [], null, false, uu_state_new(), true);
             } while ($viewSnap['view']['loaded'] !== 'zones' && hrtime(true) < $deadline);
         } finally {
             @unlink($viewConf);

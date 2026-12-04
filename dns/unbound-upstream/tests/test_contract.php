@@ -46,7 +46,8 @@ require_once __DIR__ . '/scratch.php';
  *     status_fields: bool, monitors: array<string, list<string>>, statics: array<string, list<string>>,
  *     unmonitored_members: list<string>, foreign: list<string>, member_resolvers: array<string, string>,
  *     resolver_notes: list<string>, no_next_hop: list<string>,
- *     rules: array{state: string, problems: list<string>},
+ *     rules: array{state: string, problems: list<string>, leftovers: list<string>, mode: string,
+ *         grace: bool, live: bool},
  *     zone: array{shape: string, addrs: list<string>, tls: bool, problems: list<string>},
  *     fib_sync_ms: ?int, cacheflush: bool, group_found: bool, members: int, core_commands: list<string>,
  *     core_paths: list<string>, unbound_conf: ?array{do_ip4: bool, do_ip6: bool, outgoing_interface: bool},
@@ -66,7 +67,8 @@ function uu_test_contract_input(): array
         'member_resolvers' => ['wg-a' => '10.2.0.1', 'wg-b' => '10.2.0.1'],
         'resolver_notes' => [],
         'no_next_hop' => [],
-        'rules' => ['state' => 'loaded', 'problems' => []],
+        'rules' => ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'mode' => 'block', 'grace' => false,
+                    'live' => true],
         'zone' => ['shape' => 'one', 'addrs' => ['192.0.2.53@853#dns.example'], 'tls' => true, 'problems' => []],
         'fib_sync_ms' => 100,
         'cacheflush' => false,
@@ -141,20 +143,21 @@ uu_register_suite('contract', function (): int {
     }
 
     $in = uu_test_contract_input();
-    $in['rules'] = ['state' => 'missing', 'problems' => ['no pass rule for wg-b (opt2)', 'backstop block missing']];
+    $in['rules'] = ['state' => 'missing', 'problems' => ['no pass rule for wg-b (opt2)', 'backstop block missing']]
+        + $in['rules'];
     $c = uu_contract($in);
     uu_check($t, 'rules missing: one failure per problem, each named',
         !$c['ok'] && $c['failures'] === ['firewall rules: no pass rule for wg-b (opt2)',
             'firewall rules: backstop block missing'] && $c['notes'] === []);
 
     $in = uu_test_contract_input();
-    $in['rules'] = ['state' => 'missing', 'problems' => []];
+    $in['rules'] = ['state' => 'missing', 'problems' => []] + $in['rules'];
     $c = uu_contract($in);
     uu_check($t, 'rules missing without a named problem: still a failure',
         !$c['ok'] && $c['failures'] === ['firewall rules: not loaded']);
 
     $in = uu_test_contract_input();
-    $in['rules'] = ['state' => 'verifying', 'problems' => []];
+    $in['rules'] = ['state' => 'verifying', 'problems' => []] + $in['rules'];
     $c = uu_contract($in);
     uu_check($t, 'rules verifying: a note only, never a failure',
         $c['ok'] && $c['failures'] === []

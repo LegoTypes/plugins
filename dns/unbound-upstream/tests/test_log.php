@@ -108,16 +108,18 @@ uu_register_suite('log', function (): int {
         && $doc['counter_armed'] === true && $doc['blocked'] === 37);
     $missing = $s;
     $problem = 'no pass rule for wg-b (opt2)';
-    $missing['rules'] = ['state' => 'missing', 'problems' => [$problem], 'verified_at' => 1792399500, 'record' => null];
-    $missing['contract_input']['rules'] = ['state' => 'missing', 'problems' => [$problem]];
+    $missing['rules'] = ['state' => 'missing', 'problems' => [$problem], 'verified_at' => 1792399500]
+        + $missing['rules'];
+    $missing['contract_input']['rules'] = ['state' => 'missing', 'problems' => [$problem]]
+        + $missing['contract_input']['rules'];
     $d = uu_status_doc($missing, uu_plan($missing, $st), $armed);
     uu_check($t, 'status: rules missing are not loaded, their problems carried and named in the contract',
         $d['rules_loaded'] === false
         && $d['rules'] === ['state' => 'missing', 'problems' => [$problem], 'verified_at' => 1792399500]
         && $d['contract']['failures'] === ['firewall rules: ' . $problem]);
     $verifying = $s;
-    $verifying['rules'] = ['state' => 'verifying', 'problems' => [], 'verified_at' => null, 'record' => null];
-    $verifying['contract_input']['rules'] = ['state' => 'verifying', 'problems' => []];
+    $verifying['rules'] = ['state' => 'verifying', 'lines' => null, 'verified_at' => null] + $verifying['rules'];
+    $verifying['contract_input']['rules'] = ['state' => 'verifying'] + $verifying['contract_input']['rules'];
     $d = uu_status_doc($verifying, uu_plan($verifying, $st), $armed);
     uu_check($t, 'status: verifying is not loaded, has no time, and the contract carries the note only',
         $d['rules_loaded'] === false && $d['rules'] === ['state' => 'verifying', 'problems' => [], 'verified_at' => null]
@@ -199,7 +201,7 @@ uu_register_suite('log', function (): int {
             $recorded['addresses'] = ['10.2.0.1' => ['route' => ['kind' => 'reject', 'next_hop' => '', 'if' => 'lo0'],
                 'forwarded' => false, 'released_at' => null]];
             $table = uu_block_table_view(['addresses' => 1, 'references' => 1, 'out_block' => 3], ['10.2.0.1'],
-                uu_setting_addresses($bare));
+                uu_setting_addresses($bare), UU_RULES_BLOCK);
             $doc = uu_status_doc($bare, uu_plan($bare, $recorded), $table);
             return $footprint($doc) === null && $doc['counter_armed'] === true;
         }));
@@ -449,9 +451,10 @@ uu_register_suite('log', function (): int {
             $dry['settings']['dry_run'] = true;
             $dry['unbound'] = ['enabled' => false, 'pid_alive' => false, 'control_ok' => false, 'live_root' => null];
             $problems = ['no pass rule for wg-a (opt1)', 'no pass rule for wg-b (opt2)'];
-            $dry['rules'] = ['state' => 'missing', 'problems' => $problems, 'verified_at' => 1792399500,
-                             'record' => null];
-            $dry['contract_input']['rules'] = ['state' => 'missing', 'problems' => $problems];
+            $dry['rules'] = ['state' => 'missing', 'problems' => $problems, 'verified_at' => 1792399500]
+                + $dry['rules'];
+            $dry['contract_input']['rules'] = ['state' => 'missing', 'problems' => $problems]
+                + $dry['contract_input']['rules'];
             $dry['contract_input']['cacheflush'] = true;
             $dry['route_flags'] = ['10.2.0.1' => uu_status_route_flags(uu_snapshot_fixture('route_get_default.txt'))];
             $st = uu_test_plan_state(null);

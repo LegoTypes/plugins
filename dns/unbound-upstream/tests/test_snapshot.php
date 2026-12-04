@@ -229,7 +229,8 @@ uu_register_suite('snapshot', function (): int {
             $calls[] = implode(' ', $args);
             return ['out' => $outputs[implode(' ', $args)] ?? '', 'err' => "No ALTQ support in kernel\n"];
         };
-        $o = uu_pf_observe($ruled, ['10.2.0.1'], '10.2.0.1', $record, 1792400000, $listRules, $pfctl);
+        $o = uu_pf_observe(UU_RULES_BLOCK, true, $ruled, ['10.2.0.1'], [], '10.2.0.1', $record, 1792400000, $listRules,
+            $pfctl);
         return [$o, $calls];
     };
     /* the runner returns stdout and stderr apart: stderr decides a listing's use and never reaches a parser */
@@ -246,7 +247,8 @@ uu_register_suite('snapshot', function (): int {
                 default => ['out' => "   10.2.0.1\n", 'err' => ''],
             };
         };
-        return [uu_pf_observe($ruled, ['10.2.0.1'], '10.2.0.1', $record, 1792400000, true, $pfctl), $calls];
+        return [uu_pf_observe(UU_RULES_BLOCK, true, $ruled, ['10.2.0.1'], [], '10.2.0.1', $record, 1792400000, true,
+            $pfctl), $calls];
     };
     $whole = uu_pfobserve_vsr12();
     $half = implode("\n", array_slice(explode("\n", $whole), 0, 8)) . "\n";
@@ -315,25 +317,30 @@ uu_register_suite('snapshot', function (): int {
             $run = uu_pfctl_run([], $stub($dir), '/nonexistent/uu');
             return $run === ['out' => '', 'err' => 'pfctl: no temporary file for its stderr'] && $temps() === $before;
         }));
+    /* the plugin's own lines in that listing, and what the result carries besides the check's */
+    $own = array_values(preg_grep('/^\S/', explode("\n", uu_pfobserve_vsr12())) ?: []);
+    $carried = ['pf_enabled' => true, 'confs' => uu_rule_confs(UU_RULES_BLOCK, $ruled, true, ['10.2.0.1'], [])];
     [$o, $calls] = $observe(null, false, $outputs);
     uu_check($t, 'observe, status (no listing) without a record: verifying; the checksum and the table are read, '
         . 'the ruleset is never listed',
-        $o['rules'] === ['state' => 'verifying', 'problems' => [], 'verified_at' => null, 'record' => null]
+        $o['rules'] === ['state' => 'verifying', 'problems' => [], 'leftovers' => [], 'lines' => null,
+            'verified_at' => null, 'record' => null] + $carried
         && $calls === ['-si -v', '-vvsTables', '-t ' . UU_BLOCK_TABLE . ' -T show']);
     uu_check($t, 'observe: the counting table\'s facts and addresses',
         $o['block_table'] === ['table' => ['addresses' => 1, 'references' => 1, 'out_block' => 6],
                                'addresses' => ['10.2.0.1']]);
-    $in = uu_rules_inputs($ruled, '10.2.0.1');
-    $record = ['checksum' => $sum, 'inputs' => $in, 'at' => 1792399000, 'loaded' => true, 'problems' => []];
+    $in = uu_rules_inputs(UU_RULES_BLOCK, $ruled, '10.2.0.1');
+    $record = ['checksum' => $sum, 'inputs' => $in, 'at' => 1792399000, 'loaded' => true, 'problems' => [],
+               'leftovers' => [], 'lines' => $own];
     [$o, $calls] = $observe($record, false, $outputs);
     uu_check($t, 'observe, status with a record of the live checksum: its verdict and time, no listing',
-        $o['rules'] === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792399000, 'record' => null]
+        $o['rules'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => $own,
+            'verified_at' => 1792399000, 'record' => null] + $carried
         && !in_array('-vsr', $calls, true));
     [$o, $calls] = $observe(null, true, $outputs);
     uu_check($t, 'observe, evaluation without a record: lists once between two checksum reads and returns the record',
-        $o['rules'] === ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792400000,
-                         'record' => ['checksum' => $sum, 'inputs' => $in, 'at' => 1792400000, 'loaded' => true,
-                                      'problems' => []]]
+        $o['rules'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [], 'lines' => $own,
+            'verified_at' => 1792400000, 'record' => array_replace($record, ['at' => 1792400000])] + $carried
         && array_slice($calls, 0, 3) === ['-si -v', '-vsr', '-si -v']
         && count(array_keys($calls, '-vsr', true)) === 1);
     [$o, $calls] = $observe(['checksum' => '0x1'] + $record, true, $outputs);
@@ -342,7 +349,8 @@ uu_register_suite('snapshot', function (): int {
     [$o, $calls] = $observe($record, true, $outputs);
     uu_check($t, 'observe, evaluation with a record of the live checksum: no listing and nothing to save',
         !in_array('-vsr', $calls, true) && $o['rules']['state'] === 'loaded' && $o['rules']['record'] === null);
-    $otherInputs = ['inputs' => uu_rules_inputs(array_map(fn (array $m): array => ['resolver' => '10.2.0.9'] + $m,
+    $otherInputs = ['inputs' => uu_rules_inputs(UU_RULES_BLOCK, array_map(
+        fn (array $m): array => ['resolver' => '10.2.0.9'] + $m,
         $ruled), '10.2.0.9')] + $record;
     [$o, $calls] = $observe($otherInputs, true, $outputs);
     uu_check($t, 'observe: the live checksum recorded for other inputs (another resolver) lists and records these',
@@ -356,8 +364,172 @@ uu_register_suite('snapshot', function (): int {
         && !in_array('-t ' . UU_BLOCK_TABLE . ' -T show', $calls, true));
     [$o, $calls] = $observe(null, true, ['-si -v' => ''] + $outputs);
     uu_check($t, 'observe: pf status unreadable is missing, named, and nothing is listed',
-        $o['rules'] === ['state' => 'missing', 'problems' => ['pf status unreadable'], 'verified_at' => null,
-                         'record' => null] && !in_array('-vsr', $calls, true));
+        $o['rules'] === ['state' => 'missing', 'problems' => ['pf status unreadable'], 'leftovers' => [],
+            'lines' => null, 'verified_at' => null, 'record' => null, 'pf_enabled' => null] + $carried
+        && !in_array('-vsr', $calls, true));
+
+    /* the rules as the snapshot keeps them, from the settings, the group, the records, the state and what pf answers */
+    $rulesOf = function (array $settings, array $over = []) use ($ruledA, $ruledB, $outputs): array {
+        $calls = [];
+        $listing = $over['listing'] ?? uu_pfobserve_vsr12();
+        $outputs = ['-vsr' => $listing, '-si -v' => $over['si'] ?? $outputs['-si -v']] + $outputs;
+        $r = uu_rules_snapshot($settings + ['enabled' => true, 'dry_run' => false, 'default' => '10.2.0.1',
+                'rules_mode' => UU_RULES_BLOCK, 'saved_at' => null], $over['found'] ?? true,
+            ['wg-a' => $ruledA, 'wg-b' => $ruledB],
+            ['wg-a' => ['interface' => 'opt1', 'if' => 'wg1', 'gateway' => '10.2.0.5'],
+             'wg-old' => ['interface' => 'opt9', 'if' => 'wg9', 'gateway' => '192.0.2.2']],
+            $over['state'] ?? uu_state_new(), $over['record'] ?? null, 1792400000, $over['list'] ?? true,
+            function (array $args) use (&$calls, $outputs): array {
+                $calls[] = implode(' ', $args);
+                return ['out' => $outputs[implode(' ', $args)] ?? '', 'err' => ''];
+            });
+        return $r + ['lists' => count(array_keys($calls, '-vsr', true))];
+    };
+    $log = ['rules_mode' => UU_RULES_LOG];
+    $blocks = implode("\n", preg_grep('/^block/', explode("\n", uu_pfobserve_vsr12())) ?: []) . "\n";
+    uu_check($t, 'rules: in block with everything in pf, the rows, the summary, the confs and the contract\'s input',
+        uu_try_case(function () use ($rulesOf, $ruled): bool {
+            $r = $rulesOf([]);
+            return array_column($r['rules']['rows'], 'state') === ['pass', 'pass', 'blocking', 'blocking']
+                && $r['rules']['summary'] === 'blocking' && $r['rules']['pf_enabled'] === true
+                && $r['rules']['confs'] === uu_rule_confs(UU_RULES_BLOCK, $ruled, true, ['10.2.0.1'], [])
+                && array_keys($r['rules']) === ['state', 'problems', 'leftovers', 'lines', 'verified_at', 'record',
+                    'pf_enabled', 'confs', 'rows', 'summary']
+                && $r['contract'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
+                    'mode' => UU_RULES_BLOCK, 'grace' => false, 'live' => true]
+                && $r['block_table']['addresses'] === ['10.2.0.1'];
+        }));
+    uu_check($t, 'rules: a status call never lists, in any mode, with a record, without one, or with one that has '
+        . 'notes',
+        uu_try_case(function () use ($rulesOf): bool {
+            foreach ([UU_RULES_BLOCK, UU_RULES_LOG, UU_RULES_OFF] as $mode) {
+                $bare = $rulesOf(['rules_mode' => $mode], ['list' => false]);
+                $record = $rulesOf(['rules_mode' => $mode])['rules']['record'];
+                $known = $rulesOf(['rules_mode' => $mode], ['list' => false, 'record' => $record]);
+                if ($bare['lists'] !== 0 || $bare['rules']['summary'] !== 'verifying'
+                    || $bare['rules']['lines'] !== null
+                    || $known['lists'] !== 0 || $known['rules']['lines'] === null
+                    || $known['rules']['summary'] === 'verifying') {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'rules: in log with the blocks of before in pf: the leftovers, one listing for any number of '
+        . 'evaluations',
+        uu_try_case(function () use ($rulesOf, $log, $blocks): bool {
+            $listing = uu_pfobserve_vsr_log() . $blocks;
+            $first = $rulesOf($log, ['listing' => $listing]);
+            $next = $rulesOf($log, ['listing' => $listing, 'record' => $first['rules']['record']]);
+            $left = ['still in pf: a block to <' . UU_BLOCK_TABLE . '>', 'still in pf: a block to 10.2.0.1'];
+            return $first['lists'] === 1 && $next['lists'] === 0 && $first['rules']['leftovers'] === $left
+                && $next['contract'] === ['state' => 'missing', 'problems' => [], 'leftovers' => $left,
+                    'mode' => UU_RULES_LOG, 'grace' => false, 'live' => true]
+                && $first['rules']['summary'] === 'leftover' && $next['rules']['summary'] === 'leftover';
+        }));
+    uu_check($t, 'rules: the mode was saved and the filter has not reloaded: an evaluation lists once on the unchanged '
+        . 'checksum, and log and off say that the blocks are still there',
+        uu_try_case(function () use ($rulesOf): bool {
+            $record = $rulesOf([])['rules']['record'];
+            foreach ([UU_RULES_LOG, UU_RULES_OFF] as $mode) {
+                $r = $rulesOf(['rules_mode' => $mode], ['record' => $record]);
+                $again = $rulesOf(['rules_mode' => $mode], ['record' => $r['rules']['record']]);
+                if ($r['lists'] !== 1 || $r['rules']['summary'] !== 'leftover' || $again['lists'] !== 0) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    uu_check($t, 'rules: in log after a changed resolver, the old address\'s log-only rule is found through the '
+        . 'record of before, and is no block',
+        uu_try_case(function () use ($rulesOf, $log): bool {
+            $old = 'match out log inet from any to 192.0.2.1 label "' . uu_label_log('192.0.2.1') . '"';
+            $record = ['checksum' => '0x1', 'inputs' => 'x', 'at' => 1, 'loaded' => true, 'problems' => [],
+                       'leftovers' => [], 'lines' => [$old]];
+            $r = $rulesOf($log, ['listing' => uu_pfobserve_vsr_log() . $old . "\n", 'record' => $record]);
+            return $r['rules']['leftovers'] === ['still in pf: a log-only rule to 192.0.2.1']
+                && $r['rules']['summary'] === 'stale' && in_array($old, $r['rules']['record']['lines'], true);
+        }));
+    uu_check($t, 'rules: the plugin was turned off and the filter has not reloaded: a status says that its blocks are '
+        . 'still there; without a verdict it says only that the plugin is off',
+        uu_try_case(function () use ($rulesOf): bool {
+            $record = $rulesOf([])['rules']['record'];
+            $off = $rulesOf(['enabled' => false], ['list' => false, 'record' => $record]);
+            $gone = $rulesOf([], ['found' => false, 'list' => false, 'record' => $record]);
+            $bare = $rulesOf(['enabled' => false], ['list' => false]);
+            return $off['rules']['confs'] === [] && $off['rules']['summary'] === 'leftover'
+                && $off['contract']['live'] === false && $gone['rules']['summary'] === 'leftover'
+                && $bare['rules']['summary'] === 'disabled';
+        }));
+    uu_check($t, 'rules: in log, a record made while nothing was rendered is judged again by its lines: the missing '
+        . 'rules are named, without a listing',
+        uu_try_case(function () use ($rulesOf, $log): bool {
+            $off = $rulesOf(['enabled' => false] + $log, ['listing' => '']);
+            $on = $rulesOf($log, ['listing' => '', 'record' => $off['rules']['record']]);
+            return $off['rules']['state'] === 'loaded' && $off['rules']['problems'] === [] && $on['lists'] === 0
+                && $on['rules']['state'] === 'missing' && $on['rules']['record'] === null
+                && $on['rules']['problems'] === ['no pass rule for wg-a (opt1)', 'no pass rule for wg-b (opt2)',
+                    'log rule for 10.2.0.1 missing'] && $on['rules']['summary'] === 'pending';
+        }));
+    $fpState = uu_state_new();
+    $fpState['addresses']['192.0.2.1'] = ['route' => ['kind' => 'member', 'next_hop' => '192.0.2.2', 'if' => 'wg9'],
+        'forwarded' => false, 'released_at' => null];
+    $fpLines = function (string $last): string {
+        $lines = [];
+        foreach (['tcp', 'udp'] as $proto) {
+            $lines[] = "pass out quick on wg9 inet proto {$proto} from (wg9) to 192.0.2.1 port = domain flags any keep "
+                . 'state (if-bound) label "' . uu_label_footprint_pass('opt9', '192.0.2.1') . '"';
+        }
+        return implode("\n", [...$lines, $last]) . "\n";
+    };
+    uu_check($t, 'rules: a footprint\'s rules are rows on its route\'s interface and no leftover while the state '
+        . 'records it, in block and in log; once it does not, they are',
+        uu_try_case(function () use ($rulesOf, $log, $fpState, $fpLines): bool {
+            $blockLine = 'block drop out log quick inet from any to 192.0.2.1 label "' . uu_label_footprint() . '"';
+            $logLine = 'match out log inet from any to 192.0.2.1 label "' . uu_label_footprint_log('192.0.2.1') . '"';
+            $listing = uu_pfobserve_vsr_log() . $fpLines($logLine);
+            $block = $rulesOf([], ['state' => $fpState, 'listing' => uu_pfobserve_vsr12() . $fpLines($blockLine)]);
+            $logged = $rulesOf($log, ['state' => $fpState, 'listing' => $listing]);
+            $cleared = $rulesOf($log, ['listing' => $listing, 'record' => $logged['rules']['record']]);
+            $fpRows = fn (array $r): array => array_values(array_filter($r['rules']['rows'],
+                fn (array $row): bool => str_starts_with($row['kind'], 'footprint')));
+            return array_column($fpRows($block), 'state', 'kind') === ['footprint_pass' => 'pass',
+                    'footprint_block' => 'blocking'] && $fpRows($block)[0]['interface'] === 'opt9'
+                && $block['rules']['leftovers'] === [] && $block['rules']['summary'] === 'blocking'
+                && array_column($fpRows($logged), 'state', 'kind') === ['footprint_pass' => 'pass',
+                    'footprint_log' => 'log'] && $logged['rules']['state'] === 'loaded'
+                && $logged['rules']['summary'] === 'log' && $cleared['lists'] === 0
+                && $cleared['rules']['leftovers'] === ['still in pf: a pass to 192.0.2.1',
+                    'still in pf: a log-only rule to 192.0.2.1'] && $cleared['rules']['summary'] === 'stale';
+        }));
+    uu_check($t, 'rules: only a footprint is rendered while the plugin is off',
+        uu_try_case(function () use ($rulesOf, $fpState): bool {
+            $line = 'block drop out log quick inet from any to 192.0.2.1 label "' . uu_label_footprint() . '"';
+            $r = $rulesOf(['enabled' => false], ['state' => $fpState, 'listing' => $line . "\n"]);
+            return array_column($r['rules']['rows'], 'state', 'kind') === ['footprint_pass' => 'pending',
+                    'footprint_block' => 'blocking'] && $r['rules']['summary'] === 'footprint';
+        }));
+    uu_check($t, 'rules: pf switched off is read from its status; pf not readable is no verdict and no claim',
+        uu_try_case(function () use ($rulesOf, $si): bool {
+            $off = $rulesOf([], ['si' => str_replace('Status: Enabled', 'Status: Disabled', $si)]);
+            $none = $rulesOf([], ['si' => '']);
+            return $off['rules']['pf_enabled'] === false && $off['rules']['summary'] === 'pf_off'
+                && $off['rules']['state'] === 'loaded' && $none['rules']['pf_enabled'] === null
+                && $none['rules']['lines'] === null && $none['rules']['summary'] === 'unknown'
+                && array_column($none['rules']['rows'], 'state') === array_fill(0, 4, 'unknown');
+        }));
+    uu_check($t, 'rules: the contract is told of the grace from the state\'s mode and the time of the save, and '
+        . 'whether the plugin is live',
+        uu_try_case(function () use ($rulesOf): bool {
+            $was = fn (?string $mode): array => ['state' => ['rules_mode' => $mode] + uu_state_new()];
+            $saved = ['saved_at' => 1792400000 - 10];
+            return $rulesOf($saved, $was(UU_RULES_LOG))['contract']['grace'] === true
+                && $rulesOf($saved, $was(UU_RULES_BLOCK))['contract']['grace'] === false
+                && $rulesOf($saved, $was(null))['contract']['grace'] === false
+                && $rulesOf(['saved_at' => 1792400000 - 60], $was(UU_RULES_LOG))['contract']['grace'] === false
+                && $rulesOf($saved + ['rules_mode' => UU_RULES_LOG], $was(UU_RULES_OFF))['contract']['grace'] === false
+                && $rulesOf(['dry_run' => true])['contract']['live'] === false;
+        }));
 
     $good = ['resolver' => '192.0.2.1', 'rows' => [], 'failback_delay' => '120',
              'group_uuid' => '0b6a7f9e-5c1d-4e0a-9d2b-3f8a1c4e5d60', 'fallback' => '1', 'fail_closed' => '',
@@ -541,6 +713,27 @@ uu_register_suite('snapshot', function (): int {
             $read = fn (array $settings): array => uu_snapshot_recorded(['settings' => $settings, 'routes' => []],
                 '/root/rec.json')['settings'];
             return $read($old) === $old + ['rules_mode' => 'block', 'saved_at' => null] && $read($now) === $now;
+        }));
+
+    uu_check($t, 'recorded: the rules of a recording made before 1.9 read as block, with no grace, no leftovers, no '
+        . 'lines and no confs, so nothing is claimed; later ones are as recorded',
+        uu_try_case(function (): bool {
+            $check = ['state' => 'loaded', 'problems' => [], 'verified_at' => 1792399000, 'record' => null];
+            $of = fn (array $rules, array $input, bool $dry): array => uu_snapshot_recorded(['routes' => [],
+                'settings' => ['enabled' => true, 'dry_run' => $dry], 'rules' => $rules,
+                'contract_input' => ['rules' => $input]], '/root/rec.json');
+            $old = $of($check, ['state' => 'loaded', 'problems' => []], false);
+            $dry = $of($check, ['state' => 'loaded', 'problems' => []], true);
+            $rules = ['leftovers' => ['x'], 'lines' => ['y'], 'pf_enabled' => true, 'confs' => [['label' => 'z']],
+                      'rows' => [], 'summary' => 'log'] + $check;
+            $input = ['leftovers' => ['x'], 'mode' => 'log', 'grace' => true, 'live' => false] + $check;
+            $now = $of($rules, $input, false);
+            return $old['rules'] === $check + ['leftovers' => [], 'lines' => null, 'pf_enabled' => null, 'confs' => [],
+                    'rows' => [], 'summary' => 'unknown']
+                && $old['contract_input']['rules'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
+                    'mode' => 'block', 'grace' => false, 'live' => true]
+                && $dry['contract_input']['rules']['live'] === false
+                && $now['rules'] === $rules && $now['contract_input']['rules'] === $input;
         }));
 
     /* the fail-closed view the snapshot reads */

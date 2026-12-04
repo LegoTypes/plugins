@@ -1584,7 +1584,7 @@ VOLT;
                     'default' => '2001:db8:a::53', 'rows' => [], 'failback_delay' => 120,
                     'fallback' => true, 'fail_closed' => [], 'fail_closed_networks' => [],
                     'rules_mode' => 'block', 'saved_at' => null],
-                    [], null, false, []);
+                    [], null, false, uu_state_new());
                 return ($s['contract_input']['unbound_conf'] ?? null) === ['do_ip4' => true, 'do_ip6' => false,
                         'outgoing_interface' => false]
                     && in_array("Unbound's generated configuration says do-ip6: no (IPv6 is not allowed in System: "

@@ -223,7 +223,8 @@ function uu_evaluate(?string $stop, array $named, bool $upgrade = false): int
  * ends with changes the checksum anyway.
  *
  * @param array{enabled: bool, dry_run: bool, group: string, default: string,
- *     rows: array<string, string>, failback_delay: int} $settings
+ *     rows: array<string, string>, failback_delay: int, fallback: bool,
+ *     fail_closed: list<string>, fail_closed_networks: list<string>, rules_mode: string, saved_at: ?int} $settings
  * @param list<string> $named
  * @param ?string $stop a UU_STOP_* cause, or null for an evaluation
  * @param bool $upgrade remove on a package upgrade: the snapshot carries it, and the stop keeps the view
@@ -233,7 +234,7 @@ function uu_evaluate_once(array $settings, array $named, ?string $stop, bool $up
     $st = uu_state_load(UU_STATE_PATH);
     $before = uu_state_footprint($st);
     $viewBefore = uu_state_view_footprint($st, uu_view_file_present());
-    $s = uu_snapshot($settings, $named, $stop, $stop === null, $before, true, $upgrade);
+    $s = uu_snapshot($settings, $named, $stop, $stop === null, $st, true, $upgrade);
     if ($s['rules']['record'] !== null) {
         try {
             uu_rules_record_save(UU_RULES_PATH, $s['rules']['record']);
@@ -246,7 +247,8 @@ function uu_evaluate_once(array $settings, array $named, ?string $stop, bool $up
     $previousProblem = $st['view']['problem'];
     try {
         $want = uu_setting_addresses($s);
-        $table = uu_block_table_view($s['block_table']['table'], $s['block_table']['addresses'], $want);
+        $table = uu_block_table_view($s['block_table']['table'], $s['block_table']['addresses'], $want,
+            $settings['rules_mode']);
         $s = uu_route_adopt($s, $st['addresses']);
         $s = uu_wait_control($s, $st['mode']);
         $p = uu_plan($s, $st);
@@ -362,10 +364,10 @@ function uu_status_main(): int
     $settings = uu_settings();
     $st = uu_state_load(UU_STATE_PATH);
     /* never lists the ruleset: the checksum and the counting table only */
-    $s = uu_route_adopt(uu_snapshot($settings, [], null, false, uu_state_footprint($st)), $st['addresses']);
+    $s = uu_route_adopt(uu_snapshot($settings, [], null, false, $st), $st['addresses']);
     $p = uu_plan($s, $st);
     $table = uu_block_table_view($s['block_table']['table'], $s['block_table']['addresses'],
-        uu_setting_addresses($s));
+        uu_setting_addresses($s), $settings['rules_mode']);
     $doc = uu_status_doc($s, $p, $table);
     echo json_encode($doc, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), "\n";
     return 0;
@@ -397,7 +399,7 @@ function uu_record_main(string $path): int
      * listing cut short), so a replay plans on the same verdict; the verification is not saved (record changes
      * nothing) */
     $st = uu_state_load(UU_STATE_PATH);
-    $doc = ['snapshot' => uu_snapshot(uu_settings(), [], null, true, uu_state_footprint($st), true, false), 'state' => $st];
+    $doc = ['snapshot' => uu_snapshot(uu_settings(), [], null, true, $st, true, false), 'state' => $st];
     if (file_put_contents($path, json_encode($doc, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
         . "\n") === false) {
         throw new RuntimeException("cannot write $path");
