@@ -153,7 +153,8 @@ function uu_rules_rows(array $confs, ?array $lines, string $checkState, array $d
  *
  *   pf_off     packet filtering is off, so no rule does anything, whatever pf lists
  *   unknown    pf could not be read
- *   leftover   blocks are in pf, although the mode, or a plugin that is off or has no group, asks for none
+ *   leftover   blocks are in pf that the mode, or a plugin that is off or has no group, does not ask for, whatever
+ *              rules a footprint has beside them
  *   disabled   no rule, as the plugin is off; before verifying, as a plugin that is off never lists again
  *   no_group   no rule, as there is no gateway group, or it was not found
  *   verifying  the ruleset changed since the last verdict
@@ -182,7 +183,8 @@ function uu_rules_summary(string $mode, bool $enabled, bool $groupFound, ?bool $
     $isBlock = fn (array $row): bool => in_array($row['kind'], UU_RULES_BLOCK_KINDS, true);
     $leftovers = array_filter($rows, fn (array $row): bool => $row['state'] === 'leftover');
     $rendered = array_filter($rows, fn (array $row): bool => $row['state'] !== 'leftover');
-    if (array_filter($leftovers, $isBlock) !== [] && ($mode !== UU_RULES_BLOCK || $rendered === [])) {
+    $setting = array_filter($rendered, fn (array $row): bool => !str_starts_with($row['kind'], 'footprint_'));
+    if (array_filter($leftovers, $isBlock) !== [] && ($mode !== UU_RULES_BLOCK || $setting === [])) {
         return 'leftover';
     }
     if ($rendered === [] && !$enabled) {
@@ -194,7 +196,6 @@ function uu_rules_summary(string $mode, bool $enabled, bool $groupFound, ?bool $
     if ($checkState === 'verifying') {
         return 'verifying';
     }
-    $setting = array_filter($rendered, fn (array $row): bool => !str_starts_with($row['kind'], 'footprint_'));
     if ($rendered !== [] && $setting === []) {
         $inPf = array_filter($rendered, fn (array $row): bool => $row['state'] !== 'pending');
         return $inPf !== [] ? 'footprint' : 'pending';
