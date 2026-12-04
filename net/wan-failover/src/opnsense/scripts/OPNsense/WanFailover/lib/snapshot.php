@@ -148,14 +148,83 @@ function wf_model_list(\OPNsense\Base\FieldTypes\BaseField $field): array
 }
 
 /**
+ * The reads of one gateway's monitor and link, live, for wf_gateway_read().
+ *
+ * @return array{socket: callable(string): bool, pid: callable(string): int, age: callable(int): ?int,
+ *               ifconfig: callable(string): string}
+ */
+function wf_live_reads(): array
+{
+    return [
+        'socket' => fn (string $path): bool => file_exists($path),
+        'pid' => fn (string $path): int => is_readable($path) ? (int)trim((string)file_get_contents($path)) : 0,
+        'age' => fn (int $pid): ?int => wf_parse_ps_etimes((string)shell_exec('/bin/ps -o pid= -o etimes= -p '
+            . escapeshellarg((string)$pid) . ' 2>/dev/null'))[$pid] ?? null,
+        'ifconfig' => fn (string $if): string => (string)shell_exec('/sbin/ifconfig ' . escapeshellarg($if) . ' 2>/dev/null'),
+    ];
+}
+
+/**
+ * One gateway as the judge and the contract read it. A window's age is its dpinger's process age: monotonic, so a clock
+ * step cannot make it look settled. The socket, the pid file and the age are read together, so a dpinger restart can fall
+ * between them only for this gateway.
+ *
+ * @param array<string, mixed> $g the gateway's record, as core's gatewaysIndexedByName(true) has it
+ * @param ?array<string, string> $statusRow its dpinger_status() row
+ * @param array{socket: callable(string): bool, pid: callable(string): int, age: callable(int): ?int,
+ *              ifconfig: callable(string): string} $read the reads (wf_live_reads()): whether the socket is there, the pid in
+ *     a pid file or 0, a process's age in seconds, an interface's ifconfig
+ * @return array{row: array{uuid: string, gateway_ip: string, if: string, interface: string, route_target: string, rank: int,
+ *                          disabled: bool, monitor_disable: bool, force_down: bool, status: string, present: bool, tilde: bool,
+ *                          carrier: bool, has_ipv4: bool, loss: ?float, sock_age: ?int, losslow: float, losshigh: float,
+ *                          time_period: int, interval: int, loss_interval: int},
+ *               socket: bool, pid: bool, age: bool, link: array{carrier: bool, has_ipv4: bool}}
+ *     row: rank is 0, for the caller to set; interface is core's key of the interface, if its device; socket, pid, age:
+ *     whether each was found
+ */
+function wf_gateway_read(string $name, array $g, ?array $statusRow, array $read): array
+{
+    $device = (string)($g['if'] ?? '');
+    $lossStr = (string)($statusRow['loss'] ?? '~');
+    $sockFound = ($read['socket'])(sprintf(WF_DPINGER_SOCK, $name));
+    $pid = ($read['pid'])(sprintf(WF_DPINGER_PID, $name));
+    $age = $pid > 0 ? ($read['age'])($pid) : null;
+    $link = wf_parse_ifconfig(($read['ifconfig'])($device));
+    $row = [
+        'uuid' => (string)($g['uuid'] ?? ''),
+        'gateway_ip' => (string)($g['gateway'] ?? ''),
+        'if' => $device,
+        'interface' => (string)($g['interface'] ?? ''),
+        'route_target' => wf_route_target((string)($g['gateway'] ?? ''), $device),
+        'rank' => 0,
+        'disabled' => !empty($g['disabled']),
+        'monitor_disable' => !empty($g['monitor_disable']),
+        'force_down' => !empty($g['force_down']),
+        'status' => (string)($statusRow['status'] ?? 'none'),
+        'present' => $statusRow !== null,
+        'tilde' => $statusRow !== null && $lossStr === '~',
+        'carrier' => $link['carrier'],
+        'has_ipv4' => $link['has_ipv4'],
+        'loss' => $lossStr === '~' ? null : (float)$lossStr,
+        'sock_age' => $sockFound ? $age : null,
+        'losslow' => (float)($g['current_losslow'] ?? 10),
+        'losshigh' => (float)($g['current_losshigh'] ?? 20),
+        'time_period' => (int)($g['current_time_period'] ?? 60),
+        'interval' => (int)($g['current_interval'] ?? 1),
+        'loss_interval' => (int)($g['current_loss_interval'] ?? 4),
+    ];
+    return ['row' => $row, 'socket' => $sockFound, 'pid' => $pid > 0, 'age' => $age !== null, 'link' => $link];
+}
+
+/**
  * @return array{now: int, boot_id: string, release: ?string, failback_now: bool, enabled: bool, dry: bool, failback: bool,
  *               failback_delay: int, tailscale_restart: bool,
  *               default_gw: ?string,
- *               wans: array<string, array{uuid: string, gateway_ip: string, if: string, route_target: string, rank: int,
- *                                         disabled: bool, monitor_disable: bool, force_down: bool, status: string,
- *                                         present: bool, tilde: bool, carrier: bool, has_ipv4: bool, loss: ?float,
- *                                         sock_age: ?int, losslow: float, losshigh: float, time_period: int,
- *                                         interval: int, loss_interval: int}>,
+ *               wans: array<string, array{uuid: string, gateway_ip: string, if: string, interface: string,
+ *                                         route_target: string, rank: int, disabled: bool, monitor_disable: bool,
+ *                                         force_down: bool, status: string, present: bool, tilde: bool, carrier: bool,
+ *                                         has_ipv4: bool, loss: ?float, sock_age: ?int, losslow: float, losshigh: float,
+ *                                         time_period: int, interval: int, loss_interval: int}>,
  *               unresolved: list<string>,
  *               holds: array<string, array{boot: string, since: int}>, holds_stale: list<string>, holds_dupes: list<string>,
  *               legacy_held: list<string>, force_down: array<string, bool>,
@@ -206,7 +275,8 @@ function wf_snapshot(): array
      * missing for a moment while routing is reconfigured, which is not a format drift */
     $loopbackOut = (string)shell_exec('/sbin/route -n get -inet 127.0.0.1 2>/dev/null');
     $wans = [];
-    $judging = [];
+    $monitors = [];
+    $reads = wf_live_reads();
     foreach ($wansRes['names'] as $name) {
         $g = $all[$name];
         if (($g['ipprotocol'] ?? '') !== 'inet') {
@@ -214,43 +284,13 @@ function wf_snapshot(): array
             continue;
         }
         $st = $status[$name] ?? null;
-        $lossStr = (string)($st['loss'] ?? '~');
-        /* a window's age is its dpinger's process age: monotonic, so a clock step cannot make it look settled. The
-         * socket, the pid file and the age are read together, so a dpinger restart can fall between them only for
-         * this WAN */
-        $sockFound = file_exists(sprintf(WF_DPINGER_SOCK, $name));
-        $pidFile = sprintf(WF_DPINGER_PID, $name);
-        $pid = is_readable($pidFile) ? (int)trim((string)file_get_contents($pidFile)) : 0;
-        $age = $pid > 0 ? (wf_parse_ps_etimes((string)shell_exec('/bin/ps -o pid= -o etimes= -p '
-            . escapeshellarg((string)$pid) . ' 2>/dev/null'))[$pid] ?? null) : null;
-        $link = wf_parse_ifconfig((string)shell_exec('/sbin/ifconfig ' . escapeshellarg((string)($g['if'] ?? '')) . ' 2>/dev/null'));
+        $r = wf_gateway_read($name, $g, $st, $reads);
+        $wans[$name] = $r['row'];
         /* core runs a dpinger only for a gateway the engine can judge */
-        $flags = ['disabled' => !empty($g['disabled']), 'monitor_disable' => !empty($g['monitor_disable'])];
-        $judging = array_merge($judging, wf_contract_judging($instances[$name] ?? null, $st, $loopbackOut, $sockFound,
-            wf_dpinger_expected(wf_unjudgeable($flags) === null, $link), $pid > 0, $age !== null));
-        $wans[$name] = [
-            'uuid' => (string)($g['uuid'] ?? ''),
-            'gateway_ip' => (string)($g['gateway'] ?? ''),
-            'if' => (string)($g['if'] ?? ''),
-            'route_target' => wf_route_target((string)($g['gateway'] ?? ''), (string)($g['if'] ?? '')),
-            'rank' => 0,
-            'disabled' => $flags['disabled'],
-            'monitor_disable' => $flags['monitor_disable'],
-            'force_down' => !empty($g['force_down']),
-            'status' => (string)($st['status'] ?? 'none'),
-            'present' => $st !== null,
-            'tilde' => $st !== null && $lossStr === '~',
-            'carrier' => $link['carrier'],
-            'has_ipv4' => $link['has_ipv4'],
-            'loss' => $lossStr === '~' ? null : (float)$lossStr,
-            'sock_age' => $sockFound ? $age : null,
-            'losslow' => (float)($g['current_losslow'] ?? 10),
-            'losshigh' => (float)($g['current_losshigh'] ?? 20),
-            'time_period' => (int)($g['current_time_period'] ?? 60),
-            'interval' => (int)($g['current_interval'] ?? 1),
-            'loss_interval' => (int)($g['current_loss_interval'] ?? 4),
-        ];
+        $monitors[$name] = ['instance' => $instances[$name] ?? null, 'status' => $st, 'read' => $r,
+                            'monitored' => wf_unjudgeable($r['row']) === null];
     }
+    $drift = wf_contract_monitors($monitors, [], $loopbackOut);
     foreach (wf_core_rank(array_map('strval', array_keys($all)), array_keys($wans)) as $name => $rank) {
         $wans[$name]['rank'] = $rank;
     }
@@ -283,7 +323,7 @@ function wf_snapshot(): array
         'wans' => $wans, 'unresolved' => $wansRes['unresolved'],
         'holds' => $holds['holds'], 'holds_stale' => $holds['stale'], 'holds_dupes' => $holds['dupes'],
         'legacy_held' => $legacy, 'force_down' => $forceDown,
-        'contract' => ['judging' => array_values(array_unique($judging)), 'command' => $command, 'failback' => $failback,
+        'contract' => ['judging' => $drift['judging'], 'command' => $command, 'failback' => $failback,
                        'tailscale' => $tailscale, 'removal' => wf_contract_removal($interfaceActions, $read($a . 'actions_cron.conf')),
                        'names' => $names,
                        'watcher' => wf_contract_watcher($read(WF_CORE_WATCHER_SCRIPT), $read(WF_CORE_DPINGER_INC),

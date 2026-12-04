@@ -29,11 +29,41 @@ declare(strict_types=1);
  */
 
 /*
- * The snapshot's pure parsers (the live collectors need a box and are checked on the VM).
+ * The snapshot's pure parsers, and its read of one gateway with played reads (the live collectors need a box and are
+ * checked on the VM).
  */
 
 require_once __DIR__ . '/selftest.php';
 require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/WanFailover/lib/parsers.php';
+
+/**
+ * Loads snapshot.php without OPNsense: empty files stand in for the core files it loads, as the functions tested here call
+ * nothing of core's.
+ */
+function wf_t_load_snapshot(): void
+{
+    if (function_exists('wf_gateway_read')) {
+        return;
+    }
+    $dir = sys_get_temp_dir() . '/wf_snapshot_' . bin2hex(random_bytes(6));
+    $core = ['config.inc', 'util.inc', 'interfaces.inc', 'plugins.inc.d/dpinger.inc'];
+    mkdir($dir . '/plugins.inc.d', 0700, true);
+    $was = (string)get_include_path();
+    try {
+        foreach ($core as $file) {
+            file_put_contents("{$dir}/{$file}", "<?php\n");
+        }
+        set_include_path($dir . PATH_SEPARATOR . $was);
+        require_once __DIR__ . '/../src/opnsense/scripts/OPNsense/WanFailover/lib/snapshot.php';
+    } finally {
+        set_include_path($was);
+        foreach ($core as $file) {
+            @unlink("{$dir}/{$file}");
+        }
+        rmdir($dir . '/plugins.inc.d');
+        rmdir($dir);
+    }
+}
 
 wf_register_suite('snapshot', function (): int {
     $t = ['fail' => 0, 'total' => 0];
@@ -71,5 +101,63 @@ wf_register_suite('snapshot', function (): int {
         && wf_parse_ps_etimes('') === []);
     wf_check($t, 'core rank: position of each managed WAN in core\'s gateway order', wf_core_rank(['Null4', 'WAN_B', 'X', 'WAN_A'], ['WAN_A', 'WAN_B'])
         === ['WAN_A' => 1, 'WAN_B' => 0]);
+
+    /* one gateway's read, against the row the snapshot had for it before both families shared the function, written out */
+    wf_t_load_snapshot();
+    $gateway = ['uuid' => 'u1', 'gateway' => '203.0.113.1', 'if' => 'vtnet1', 'interface' => 'wan', 'disabled' => '0',
+                'monitor_disable' => '0', 'force_down' => '0', 'current_losslow' => '5', 'current_losshigh' => '15',
+                'current_time_period' => '30', 'current_interval' => '2', 'current_loss_interval' => '3'];
+    $asked = new ArrayObject();
+    $reads = fn (bool $socket, int $pid, ?int $age, string $ifconfig): array => [
+        'socket' => function (string $path) use ($asked, $socket): bool {
+            $asked[] = $path;
+            return $socket;
+        },
+        'pid' => function (string $path) use ($asked, $pid): int {
+            $asked[] = $path;
+            return $pid;
+        },
+        'age' => function (int $of) use ($asked, $age): ?int {
+            $asked[] = $of;
+            return $age;
+        },
+        'ifconfig' => function (string $if) use ($asked, $ifconfig): string {
+            $asked[] = $if;
+            return $ifconfig;
+        },
+    ];
+    $row = ['uuid' => 'u1', 'gateway_ip' => '203.0.113.1', 'if' => 'vtnet1', 'route_target' => '203.0.113.1@vtnet1', 'rank' => 0,
+            'disabled' => false, 'monitor_disable' => false, 'force_down' => false, 'status' => 'none', 'present' => true,
+            'tilde' => false, 'carrier' => true, 'has_ipv4' => true, 'loss' => 0.0, 'sock_age' => 3600, 'losslow' => 5.0,
+            'losshigh' => 15.0, 'time_period' => 30, 'interval' => 2, 'loss_interval' => 3];
+    $linked = ['carrier' => true, 'has_ipv4' => true];
+    /* the old row in its order, then the key that is new */
+    $same = fn (array $got, array $want): bool => array_diff_key($got, ['interface' => 1]) === $want && $got['interface'] === 'wan'
+        && count($got) === count($want) + 1;
+    $r = wf_gateway_read('WAN_A', $gateway, ['status' => 'none', 'loss' => '0.0 %'], $reads(true, 77, 3600, $up));
+    wf_check($t, 'gateway read: a clean WAN has the row of before and its interface key, from its own socket, pid file, pid and '
+        . 'device in that order',
+        $same($r['row'], $row) && $r['socket'] && $r['pid'] && $r['age'] && $r['link'] === $linked
+        && $asked->getArrayCopy() === ['/var/run/dpinger_WAN_A.sock', '/var/run/dpinger_WAN_A.pid', 77, 'vtnet1']);
+    $r = wf_gateway_read('WAN_A', $gateway, ['status' => 'none', 'loss' => '0.0 %'], $reads(false, 77, 3600, $up));
+    wf_check($t, 'gateway read: one without a socket has no window age',
+        $same($r['row'], array_replace($row, ['sock_age' => null]))
+        && !$r['socket'] && $r['pid'] && $r['age']);
+    $r = wf_gateway_read('WAN_A', $gateway, ['status' => 'none', 'loss' => '0.0 %'], $reads(true, 77, null, $up));
+    wf_check($t, 'gateway read: one whose pid has no age has no window age either',
+        $same($r['row'], array_replace($row, ['sock_age' => null])) && $r['socket'] && $r['pid'] && !$r['age']);
+    $r = wf_gateway_read('WAN_A', $gateway, ['status' => 'down', 'loss' => '~'], $reads(true, 77, 12, $up));
+    wf_check($t, 'gateway read: loss ~ is no figure',
+        $same($r['row'], array_replace($row, ['status' => 'down', 'tilde' => true, 'loss' => null, 'sock_age' => 12])));
+    $asked->exchangeArray([]);
+    $r = wf_gateway_read('WAN_A', ['disabled' => '1', 'monitor_disable' => '1', 'force_down' => '1', 'interface' => 'wan'], null,
+        $reads(true, 0, 5, $nc));
+    wf_check($t, 'gateway read: without a status row, a pid or settings it has core\'s defaults, and no pid is asked for its age',
+        $same($r['row'], ['uuid' => '', 'gateway_ip' => '', 'if' => '', 'route_target' => '@', 'rank' => 0, 'disabled' => true,
+            'monitor_disable' => true, 'force_down' => true, 'status' => 'none', 'present' => false, 'tilde' => false,
+            'carrier' => false, 'has_ipv4' => false, 'loss' => null, 'sock_age' => null, 'losslow' => 10.0, 'losshigh' => 20.0,
+            'time_period' => 60, 'interval' => 1, 'loss_interval' => 4])
+        && !$r['pid'] && !$r['age'] && $r['link'] === ['carrier' => false, 'has_ipv4' => false]
+        && count($asked) === 3);
     return wf_tally_report('snapshot', $t);
 });

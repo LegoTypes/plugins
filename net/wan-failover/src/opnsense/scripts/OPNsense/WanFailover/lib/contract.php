@@ -232,6 +232,21 @@ function wf_contract_judging(?array $instanceRow, ?array $statusRow, ?string $ro
     if (!$dpingerExpected) {
         return $p;
     }
+    return array_merge($p, wf_contract_dpinger($instanceRow, $statusRow, $socketFound, $pidFound, $ageFound, 'WAN'));
+}
+
+/**
+ * What the judge reads of one gateway whose dpinger core runs (wf_contract_judging() has the list).
+ *
+ * @param array<string, string|int|float>|null $instanceRow
+ * @param array<string, string>|null $statusRow
+ * @param string $what what the lines call the gateway: WAN or IPv6 gateway
+ * @return list<string>
+ */
+function wf_contract_dpinger(?array $instanceRow, ?array $statusRow, bool $socketFound, bool $pidFound, bool $ageFound,
+                             string $what): array
+{
+    $p = [];
     $missing = $instanceRow === null ? WF_INSTANCE_KEYS : array_values(array_diff(WF_INSTANCE_KEYS, array_keys($instanceRow)));
     if ($missing !== []) {
         $p[] = 'dpinger_instances() rows lack ' . implode(', ', $missing);
@@ -240,13 +255,48 @@ function wf_contract_judging(?array $instanceRow, ?array $statusRow, ?string $ro
         $p[] = 'dpinger_status() rows lack status or loss';
     }
     if (!$socketFound) {
-        $p[] = 'no dpinger socket at ' . sprintf(WF_DPINGER_SOCK, '<name>') . ' for a monitored WAN';
+        $p[] = 'no dpinger socket at ' . sprintf(WF_DPINGER_SOCK, '<name>') . " for a monitored {$what}";
     } elseif (!$pidFound) {
-        $p[] = 'no dpinger pid at ' . sprintf(WF_DPINGER_PID, '<name>') . ' for a monitored WAN';
+        $p[] = 'no dpinger pid at ' . sprintf(WF_DPINGER_PID, '<name>') . " for a monitored {$what}";
     } elseif (!$ageFound) {
-        $p[] = "ps -o etimes= gives no age for a monitored WAN's dpinger";
+        $p[] = "ps -o etimes= gives no age for a monitored {$what}'s dpinger";
     }
     return $p;
+}
+
+/**
+ * The monitor checks of both families, each in its own class, so that nothing read for an IPv6 gateway can touch an IPv4
+ * hold. Each line is named once per class.
+ *
+ * For an IPv6 gateway a monitor is expected only when its socket or its pid file is there. Core runs none while the
+ * interface has no IPv6 address, as after a lost prefix, and that is no drift: the gateway then reads unknown.
+ *
+ * @param array<array-key, array{instance: array<string, string|int|float>|null, status: array<string, string>|null,
+ *                               read: array{socket: bool, pid: bool, age: bool, link: array{carrier: bool, has_ipv4: bool}},
+ *                               monitored: bool}> $ipv4 by gateway name: its dpinger_instances() and dpinger_status() rows,
+ *     wf_gateway_read()'s answer, and whether the engine can judge it at all (wf_unjudgeable())
+ * @param array<array-key, array{instance: array<string, string|int|float>|null, status: array<string, string>|null,
+ *                               read: array{socket: bool, pid: bool, age: bool, link: array{carrier: bool, has_ipv4: bool}},
+ *                               monitored: bool}> $ipv6
+ * @return array{judging: list<string>, ipv6: list<string>}
+ */
+function wf_contract_monitors(array $ipv4, array $ipv6, string $loopbackOut): array
+{
+    $judging = [];
+    foreach ($ipv4 as $m) {
+        $r = $m['read'];
+        $judging = array_merge($judging, wf_contract_judging($m['instance'], $m['status'], $loopbackOut, $r['socket'],
+            wf_dpinger_expected($m['monitored'], $r['link']), $r['pid'], $r['age']));
+    }
+    $drift6 = [];
+    foreach ($ipv6 as $m) {
+        $r = $m['read'];
+        if ($m['monitored'] && $r['link']['carrier'] && ($r['socket'] || $r['pid'])) {
+            $drift6 = array_merge($drift6, wf_contract_dpinger($m['instance'], $m['status'], $r['socket'], $r['pid'], $r['age'],
+                'IPv6 gateway'));
+        }
+    }
+    return ['judging' => array_values(array_unique($judging)), 'ipv6' => array_values(array_unique($drift6))];
 }
 
 /**

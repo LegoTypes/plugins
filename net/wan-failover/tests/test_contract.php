@@ -489,6 +489,48 @@ wf_register_suite('contract', function (): int {
         }
     }
     wf_check($t, "failback contract: wf_contract_failback() is the listing's drift and then the groups' drift", $same);
+    /* both families' monitors, each in its own class */
+    $instance = array_fill_keys(['current_losslow', 'current_losshigh', 'current_time_period', 'current_interval',
+        'current_loss_interval'], '1');
+    $statusRow = ['status' => 'none', 'loss' => '0.0 %'];
+    $monitor = fn (bool $socket, bool $pid, bool $age, array $over = [], bool $carrier = true, bool $ipv4 = true): array
+        => array_replace(['instance' => $instance, 'status' => $statusRow, 'monitored' => true, 'read' => ['row' => [],
+            'socket' => $socket, 'pid' => $pid, 'age' => $age, 'link' => ['carrier' => $carrier, 'has_ipv4' => $ipv4]]], $over);
+    $runs = $monitor(true, true, true);
+    $noSocket = $monitor(false, true, true);
+    $loopback = "   route to: 127.0.0.1\ndestination: 127.0.0.1\n    gateway: 127.0.0.1\n  interface: lo0\n";
+    $clean6 = ['judging' => [], 'ipv6' => []];
+    $socketLine = fn (string $what): string => "no dpinger socket at /var/run/dpinger_<name>.sock for a monitored {$what}";
+    wf_check($t, 'monitors: both families running, or none selected, are no drift',
+        wf_contract_monitors(['WAN_A' => $runs], ['WAN_A_IPV6' => $runs], $loopback) === $clean6
+        && wf_contract_monitors([], [], $loopback) === $clean6);
+    wf_check($t, 'monitors: an IPv6 gateway without a socket and without a pid file is no drift, as core runs no monitor for it',
+        wf_contract_monitors(['WAN_A' => $runs], ['WAN_A_IPV6' => $monitor(false, false, false)], $loopback) === $clean6);
+    wf_check($t, 'monitors: an IPv6 gateway with a pid file and no socket is a drift in ipv6 only',
+        wf_contract_monitors(['WAN_A' => $runs], ['WAN_A_IPV6' => $noSocket], $loopback)
+        === ['judging' => [], 'ipv6' => [$socketLine('IPv6 gateway')]]);
+    wf_check($t, 'monitors: the same for an IPv4 WAN is in judging only, and so is one without a pid file',
+        wf_contract_monitors(['WAN_A' => $noSocket], ['WAN_A_IPV6' => $runs], $loopback)
+        === ['judging' => [$socketLine('WAN')], 'ipv6' => []]
+        && wf_contract_monitors(['WAN_A' => $monitor(false, false, false)], [], $loopback)
+        === ['judging' => [$socketLine('WAN')], 'ipv6' => []]);
+    wf_check($t, 'monitors: two WANs with the same drift name it once',
+        wf_contract_monitors(['WAN_A' => $noSocket, 'WAN_B' => $noSocket], ['A6' => $noSocket, 'B6' => $noSocket], $loopback)
+        === ['judging' => [$socketLine('WAN')], 'ipv6' => [$socketLine('IPv6 gateway')]]);
+    wf_check($t, 'monitors: an IPv6 gateway\'s rows, pid and age are checked as an IPv4 WAN\'s are, also without an IPv4 address',
+        wf_contract_monitors([], ['A6' => $monitor(true, false, false, [], true, false)], $loopback)['ipv6']
+            === ['no dpinger pid at /var/run/dpinger_<name>.pid for a monitored IPv6 gateway']
+        && wf_contract_monitors([], ['A6' => $monitor(true, true, false)], $loopback)['ipv6']
+            === ["ps -o etimes= gives no age for a monitored IPv6 gateway's dpinger"]
+        && wf_contract_monitors([], ['A6' => $monitor(true, true, true, ['instance' => null, 'status' => ['status' => 'none']])],
+            $loopback)['ipv6'] === ['dpinger_instances() rows lack ' . implode(', ', array_keys($instance)),
+            'dpinger_status() rows lack status or loss']);
+    wf_check($t, 'monitors: an IPv6 gateway that is not monitored, or has no link, is no drift, whatever is left of its monitor',
+        wf_contract_monitors([], ['A6' => $monitor(false, true, false, ['monitored' => false])], $loopback) === $clean6
+        && wf_contract_monitors([], ['A6' => $monitor(false, true, false, [], false)], $loopback) === $clean6);
+    wf_check($t, 'monitors: a route listing that does not parse is an IPv4 drift only',
+        wf_contract_monitors(['WAN_A' => $runs], ['WAN_A_IPV6' => $runs], '')
+        === ['judging' => ['route -n get output no longer parses'], 'ipv6' => []]);
     wf_check($t, "pf checksum: pfctl -si -v's Checksum line is read, lowercased; none is null",
         wf_pf_checksum("Status: Enabled for 3 days 01:02:03           Debug: Urgent\n\nHostid:   0x12345678\n"
             . "Checksum: 0x0123456789ABCDEF0123456789abcdef\n\nState Table\n") === '0x0123456789abcdef0123456789abcdef'
