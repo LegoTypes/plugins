@@ -190,9 +190,7 @@ function wgct_gateway_status_maps(mixed $raw): array {
 function wgct_tunnel_rows(array $view, array $gw): array {
     $core = $view['core'];
     $held = array_flip($view['held']);
-    $natName = fn (string $src): string => ($core['interfaces'][$src]['descr'] ?? '') !== ''
-        ? $core['interfaces'][$src]['descr']
-        : $src;
+    $natName = fn (string $src): string => wgct_interface_name($core['interfaces'], $src);
     $rows = [];
     foreach ($view['tunnels'] as $t) {
         foreach (['gw4', 'gw6'] as $key) {
@@ -445,8 +443,10 @@ function wgct_view_selftest(): int {
     wgct_check($t, 'view: WAN pins at log only => pins-log-only, which blocks nothing and says where to change it',
         $one === [['code' => 'pins-log-only', 'blocking' => false,
             'detail' => "the plugin's WAN pin rule logs and does not block; Enabled is off for this tunnel",
-            'fix' => "Firewall rules on the tunnel's row, or Enabled under the option in Settings"]]
-        && !wgct_blocked(['findings' => $one]));
+            'fix' => "Firewall rules on the tunnel's row, or Enabled: WAN pins in Settings"]]
+        && !wgct_blocked(['findings' => $one])
+        && array_column($found($core, $allOn, $logBoth), 'fix', 'code')['nat-only-log-only']
+            === "Firewall rules on the tunnel's row, or Enabled: only NATed traffic in Settings");
     wgct_check($t, 'view: the detail names the Enabled box that holds the rule, or both',
         $details($found($core, $settingsLog, [])) === [
             'pins-log-only' => "the plugin's WAN pin rule logs and does not block; Enabled is off in Settings",

@@ -92,8 +92,8 @@ const WGCT_FINDINGS = [
     'sentinel-missing' => [false, 'Settings > Check default-route exclusion (tunnel.php ensure-sentinel) creates the NO_DEFAULT4 and NO_DEFAULT6 gateways that keep the tunnels out of the default route'],
     'render-failed' => [false, WGCT_LOG_PAGE . ': the plugin could not build its firewall rules at the last reload; they are missing until the next reload succeeds'],
     'render-fallback' => [false, WGCT_LOG_PAGE . ': the plugin could not build its firewall rules at the last reload, so pf keeps the pins it last put in place; the next reload that succeeds replaces them'],
-    'pins-log-only' => [false, "Firewall rules on the tunnel's row, or Enabled under the option in Settings"],
-    'nat-only-log-only' => [false, "Firewall rules on the tunnel's row, or Enabled under the option in Settings"],
+    'pins-log-only' => [false, "Firewall rules on the tunnel's row, or Enabled: WAN pins in Settings"],
+    'nat-only-log-only' => [false, "Firewall rules on the tunnel's row, or Enabled: only NATed traffic in Settings"],
     'apply-pending' => [false, 'Apply in the tunnel list (tunnel.php apply UUID) runs the apply the saved change still needs: Create or Edit saved this tunnel but its apply did not complete'],
     'core-value-invalid' => [false, 'The named settings hold a value core would not accept (a restored or hand-edited configuration): correct or delete the entry under System > Gateways, Interfaces > Assignments, Firewall > Aliases or VPN > WireGuard > Instances; the plugin ignores the value until then'],
     'core-contract' => [false, WGCT_LOG_PAGE . ': a core update changed an internal the plugin copies, so the part of the plugin that copies it may not match core; install a plugin update that matches this core'],
@@ -828,6 +828,18 @@ function wgct_groups_of(array $groups, string $opt): array {
 }
 
 /**
+ * An interface as the user knows it: its description, or its key without one. What is no interface, as a group, an alias or a
+ * network in a rule, stays as it is. Pure.
+ *
+ * @param array<string, array> $interfaces wgct_core_snapshot()['interfaces']
+ * @param string               $key
+ */
+function wgct_interface_name(array $interfaces, string $key): string {
+    $descr = (string)($interfaces[$key]['descr'] ?? '');
+    return $descr !== '' ? $descr : $key;
+}
+
+/**
  * The outbound NAT on a tunnel's interface, by IP version. The first matching rule decides, as in pf: a rule that says "do
  * not NAT" takes the traffic of its sources from every rule after it, all traffic when its source is any. It counts on the
  * interface and on a group that contains it; a rule that translates counts on the interface alone. The rules core loads and
@@ -840,13 +852,15 @@ function wgct_groups_of(array $groups, string $opt): array {
  *              wgct_nat_rows(), in the order core loads them
  * @param string       $opt    the interface key
  * @param list<string> $groups the groups that contain it (wgct_groups_of())
+ * @param array<string, array> $interfaces wgct_core_snapshot()['interfaces'], for the rules' names
  * @return array{loaded: array{inet: list<string>, inet6: list<string>}, unloaded: array{inet: bool, inet6: bool}, behind: array{inet: list<array{rule: string, loaded: bool, legacy: bool}>, inet6: list<array{rule: string, loaded: bool, legacy: bool}>}}
  *         loaded: the sources of the rules that translate; unloaded: whether there are rules that would, and the mode does not
  *         load; behind: the "do not NAT" rules that come before a rule that would translate, or that take everything, so that
  *         a rule after them does nothing: each as "on <interface> from <sources>", a legacy one with a note that it is one,
  *         whether core loads it, and whether it is a legacy one, which the Source NAT page does not list
  */
-function wgct_nat_on(array $rows, string $opt, array $groups): array {
+function wgct_nat_on(array $rows, string $opt, array $groups, array $interfaces): array {
+    $names = fn (array $keys): string => implode(',', array_map(fn (string $key): string => wgct_interface_name($interfaces, $key), $keys));
     $on = ['loaded' => ['inet' => [], 'inet6' => []], 'unloaded' => ['inet' => false, 'inet6' => false], 'behind' => ['inet' => [], 'inet6' => []]];
     $rows = array_filter($rows, fn (array $r): bool
         => array_intersect(wgct_split_csv($r['interface']), $r['nonat'] ? [$opt, ...$groups] : [$opt]) !== []);
@@ -860,7 +874,7 @@ function wgct_nat_on(array $rows, string $opt, array $groups): array {
             $by = &$taken[(int)$r['loaded']];
             if ($r['nonat']) {
                 $legacy = $r['origin'] === 'legacy';
-                $rule = "on {$r['interface']} from " . implode(',', $r['from']) . ($legacy ? ' (legacy Outbound rule)' : '');
+                $rule = 'on ' . $names(wgct_split_csv($r['interface'])) . ' from ' . $names($r['from']) . ($legacy ? ' (legacy Outbound rule)' : '');
                 $by += $r['narrow'] ? [] : array_fill_keys($r['from'], ['rule' => $rule, 'loaded' => $r['loaded'], 'legacy' => $legacy]);
             } elseif (isset($by['any']) || array_diff($r['from'], array_map('strval', array_keys($by))) === []) {
                 foreach ($r['from'] as $source) {
@@ -1355,7 +1369,7 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
      * rule on a disabled one is rendered commented out: its pins could never
      * reach pf and freshness would request reloads for them forever */
     if (!$if['enable']) {
-        $t['findings'][] = wgct_finding('interface-disabled', "{$opt} ({$t['device']}) is disabled");
+        $t['findings'][] = wgct_finding('interface-disabled', wgct_interface_name($core['interfaces'], $opt) . " ({$t['device']}) is disabled");
     }
     /* the inner-source block of a bound tunnel, whatever the findings; an unbound one stays unpinned */
     $t['pins']['inner'] = $t['pins']['wan'] !== [] && $if['enable'];
@@ -1418,7 +1432,8 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
     }
 
     /* outbound NAT on the interface; what the mode does not load is said once, for both families */
-    $nat = wgct_nat_on($core['snat'], $opt, wgct_groups_of($core['interface_groups'], $opt));
+    $nat = wgct_nat_on($core['snat'], $opt, wgct_groups_of($core['interface_groups'], $opt), $core['interfaces']);
+    $on = 'outbound NAT on ' . wgct_interface_name($core['interfaces'], $opt);
     $t['nat'] = $nat['loaded'];
     $t['nat_unloaded'] = $nat['loaded'] === ['inet' => [], 'inet6' => []] && in_array(true, $nat['unloaded'], true);
     $unloaded = false;
@@ -1431,11 +1446,11 @@ function wgct_derive_one(array $core, $uuid, array $ctx) {
         if ($nat['unloaded'][$family]) {
             $unloaded = true;
         } elseif ($behind === []) {
-            $t['findings'][] = wgct_finding('nat-missing', "no {$label} outbound NAT on {$opt}",
+            $t['findings'][] = wgct_finding('nat-missing', "no {$label} {$on}",
                 in_array($core['nat_mode'], WGCT_NAT_RULE_MODES, true) ? null : 'Firewall > NAT > Source NAT: set the mode to Hybrid, then add rules on'
                     . ' the tunnel interface (Create adds them from a template tunnel or the NAT sources)');
         } elseif (in_array(true, array_column($behind, 'loaded'), true)) {
-            $t['findings'][] = wgct_finding('nat-missing', "no {$label} outbound NAT on {$opt}: " . wgct_nat_behind_text($behind, $core['nat_mode']),
+            $t['findings'][] = wgct_finding('nat-missing', "no {$label} {$on}: " . wgct_nat_behind_text($behind, $core['nat_mode']),
                 wgct_nat_behind_fix($behind));
         } else {
             array_push($held, ...$behind);
@@ -3497,6 +3512,24 @@ JSON;
             . '<ifgroupentry><ifname>EMPTY</ifname></ifgroupentry></ifgroups></opnsense>'))
                 === ['TUNGRP' => ['opt11', 'opt12'], 'OLDGRP' => ['opt3', 'opt11'], 'EMPTY' => []]
             && wgct_interface_groups(new \SimpleXMLElement('<opnsense/>')) === []));
+    /* interfaces as the user knows them; a group, an alias and a network have no other name */
+    $namesOf = function (array $rules, bool $enable = true) use ($base): array {
+        $c = $base();
+        foreach (['opt11' => 'TUN A', 'opt3' => 'LANA', 'wireguard' => 'WireGuard'] as $key => $descr) {
+            $c['interfaces'][$key] = ['descr' => $descr] + ($c['interfaces'][$key] ?? ['if' => '', 'enable' => true, 'mtu' => '', 'mss' => '']);
+        }
+        $c['interfaces']['opt11']['enable'] = $enable;
+        $c['snat'] = wgct_source_nat_rows('hybrid', $rules);
+        unset($c['gateways']['tun_a-ipv6']);
+        return array_column(wgct_derive($c, ['i-a'])['tunnels'][0]['findings'], 'detail', 'code');
+    };
+    wgct_check($n, 'nat text: an interface is named by its description, a rule\'s interfaces and sources as well; what has none stays as it is',
+        ($namesOf([])['nat-missing'] ?? '') === 'no IPv4 outbound NAT on TUN A'
+        && ($namesOf([$no(['interface' => 'wireguard,opt11', 'source_net' => 'opt3']), $sourceNat()])['nat-missing'] ?? '')
+            === 'no IPv4 outbound NAT on TUN A: the "do not NAT" rule on WireGuard,TUN A from LANA comes first'
+        && ($namesOf([$no(['source_net' => '192.0.2.0/24']), $sourceNat(['source_net' => '192.0.2.0/24'])])['nat-missing'] ?? '')
+            === 'no IPv4 outbound NAT on TUN A: the "do not NAT" rule on TUN A from 192.0.2.0/24 comes first');
+    wgct_check($n, 'a disabled interface is named by its description', ($namesOf([], false)['interface-disabled'] ?? '') === 'TUN A (wg1) is disabled');
     /* every mode with every kind of rules: the detail and the hint, whose steps the Source NAT page offers in that mode. It lists
      * the rules, and lets them be added and changed, in Hybrid and Manual alone */
     $page = 'Firewall > NAT > Source NAT: ';
