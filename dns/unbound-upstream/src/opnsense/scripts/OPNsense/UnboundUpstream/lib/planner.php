@@ -48,7 +48,8 @@ declare(strict_types=1);
  *   interface the device it leaves by (compared with Member.if) and ours whether the plugin made it; Zone is
  *   zone.php's; ContractInput is uu_contract()'s input (contract.php). rules is uu_rules_check()'s answer
  *   (pfobserve.php; record is the verification an evaluation saves) with pf_enabled, whether pf is on, confs, the rules
- *   the hook would register, and rows and summary, what the status shows of them (rulesview.php); ContractInput.rules
+ *   the hook would register, and rows, summary and monitors, what the status shows of them (rulesview.php,
+ *   uu_rules_monitors()); ContractInput.rules
  *   has its state, problems and leftovers with the rules' mode, the grace, whether the plugin is live and whether an
  *   old block is still in pf (uu_rules_snapshot()), and its problems refuse tunnel mode only in block, outside the
  *   grace (uu_contract());
@@ -501,7 +502,8 @@ function uu_plan_view(array $s): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -808,7 +810,8 @@ function uu_plan_steps(array $s, array $st): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,

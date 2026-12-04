@@ -213,7 +213,8 @@ function uu_status_active(array $s, array $plan): string
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     view: array{loaded: string, view_zones: array<string, string>, notes: list<string>}} $s
  * @param array{action: string, candidates: list<string>, reassert: bool, route_repair: bool,
@@ -345,13 +346,12 @@ function uu_status_doc(array $s, array $plan, array $blockTable, array $names): 
  * the rows (rulesview.php), each row with its interface's name. The name is '' for a rule on any interface, and what
  * the row has when the interface has no name. Names are as they were typed; the page escapes them.
  *
- * monitors, in log only: the gateways that have a resolver as their monitor address. The blocks would stop their pings,
- * so the page can say so before they block.
+ * monitors are the gateways whose pings are blocked too once the rules block (uu_rules_monitors()), in log only.
  *
- * @param array{settings: array{rules_mode: string}, contract_input: array{monitors: array<string, list<string>>},
+ * @param array{settings: array{rules_mode: string},
  *     rules: array{state: string, problems: list<string>, leftovers: list<string>, verified_at: ?int,
  *         rows: list<array{kind: string, label: string, interface: string, to: string, family: string,
- *         state: string}>, summary: string}} $s
+ *         state: string}>, summary: string, monitors: list<array{gateway: string, address: string}>}} $s
  * @param array<string, string> $names uu_interface_names()
  * @return array{state: string, problems: list<string>, verified_at: ?int, mode: string, summary: string,
  *     leftovers: list<string>, rows: list<array{kind: string, label: string, interface: string,
@@ -361,18 +361,11 @@ function uu_status_doc(array $s, array $plan, array $blockTable, array $names): 
 function uu_status_rules(array $s, array $names): array
 {
     $rules = $s['rules'];
-    $mode = $s['settings']['rules_mode'];
-    $monitors = [];
-    foreach ($mode === UU_RULES_LOG ? $s['contract_input']['monitors'] : [] as $address => $gateways) {
-        foreach ($gateways as $gateway) {
-            $monitors[] = ['gateway' => $gateway, 'address' => (string)$address];
-        }
-    }
     return [
         'state' => $rules['state'],
         'problems' => $rules['problems'],
         'verified_at' => $rules['verified_at'],
-        'mode' => $mode,
+        'mode' => $s['settings']['rules_mode'],
         'summary' => $rules['summary'],
         'leftovers' => $rules['leftovers'],
         'rows' => array_map(fn (array $row): array => [
@@ -384,7 +377,7 @@ function uu_status_rules(array $s, array $names): array
             'family' => $row['family'],
             'state' => $row['state'],
         ], $rules['rows']),
-        'monitors' => $monitors,
+        'monitors' => $rules['monitors'],
     ];
 }
 

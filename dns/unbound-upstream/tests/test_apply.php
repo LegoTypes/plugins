@@ -70,7 +70,8 @@ require_once __DIR__ . '/scratch.php';
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
  */
 function uu_test_apply_snapshot(): array

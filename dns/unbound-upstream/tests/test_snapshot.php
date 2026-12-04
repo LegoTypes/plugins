@@ -394,7 +394,7 @@ uu_register_suite('snapshot', function (): int {
                 && $r['rules']['summary'] === 'blocking' && $r['rules']['pf_enabled'] === true
                 && $r['rules']['confs'] === uu_rule_confs(UU_RULES_BLOCK, $ruled, true, ['10.2.0.1'], [])
                 && array_keys($r['rules']) === ['state', 'problems', 'leftovers', 'lines', 'verified_at', 'record',
-                    'pf_enabled', 'confs', 'rows', 'summary']
+                    'pf_enabled', 'confs', 'rows', 'summary', 'monitors']
                 && $r['contract'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
                     'mode' => UU_RULES_BLOCK, 'grace' => false, 'live' => true, 'blocks_left' => false]
                 && $r['block_table']['addresses'] === ['10.2.0.1'];
@@ -471,6 +471,22 @@ uu_register_suite('snapshot', function (): int {
                 && $on['rules']['state'] === 'missing' && $on['rules']['record'] === null
                 && $on['rules']['problems'] === ['no pass rule for wg-a (opt1)', 'no pass rule for wg-b (opt2)',
                     'log rule for 10.2.0.1 missing'] && $on['rules']['summary'] === 'pending';
+        }));
+    uu_check($t, 'rules: monitors are the gateways whose pings the blocks would stop, member or not: none with '
+        . 'monitoring off, none that is disabled, and none outside log, with the plugin off or without a group',
+        uu_try_case(function () use ($rulesOf, $log): bool {
+            $gw = fn (array $over): array => $over + ['interface' => 'opt7', 'if' => 'wg7', 'gateway' => '192.0.2.7',
+                'monitor' => '10.2.0.1', 'monitor_disable' => '0'];
+            $over = ['records' => ['wg-x' => $gw([]), 'wg-quiet' => $gw(['monitor_disable' => '1']),
+                'wg-off' => $gw(['disabled' => '1']), 'wg-on' => $gw(['disabled' => '0']),
+                'wg-else' => $gw(['monitor' => '192.0.2.1']), 'wg-none' => $gw(['monitor' => ''])]];
+            $of = fn (array $settings, array $more = []): array
+                => $rulesOf($settings, $more + $over)['rules']['monitors'];
+            return $of($log) === [['gateway' => 'wg-x', 'address' => '10.2.0.1'],
+                    ['gateway' => 'wg-on', 'address' => '10.2.0.1']]
+                && $of($log + ['dry_run' => true]) === $of($log) && $of($log, ['list' => false]) === $of($log)
+                && $of([]) === [] && $of(['rules_mode' => UU_RULES_OFF]) === []
+                && $of($log + ['enabled' => false]) === [] && $of($log, ['found' => false]) === [];
         }));
     $fpState = uu_state_new();
     $fpState['addresses']['192.0.2.1'] = ['route' => ['kind' => 'member', 'next_hop' => '192.0.2.2', 'if' => 'wg9'],
@@ -748,12 +764,13 @@ uu_register_suite('snapshot', function (): int {
             $old = $of($check, ['state' => 'loaded', 'problems' => []], false);
             $dry = $of($check, ['state' => 'loaded', 'problems' => []], true);
             $rules = ['leftovers' => ['x'], 'lines' => ['y'], 'pf_enabled' => true, 'confs' => [['label' => 'z']],
-                      'rows' => [], 'summary' => 'log'] + $check;
+                      'rows' => [], 'summary' => 'log',
+                      'monitors' => [['gateway' => 'wg-x', 'address' => '10.2.0.1']]] + $check;
             $input = ['leftovers' => ['x'], 'mode' => 'log', 'grace' => true, 'live' => false, 'blocks_left' => true]
                 + $check;
             $now = $of($rules, $input, false);
             return $old['rules'] === $check + ['leftovers' => [], 'lines' => null, 'pf_enabled' => null, 'confs' => [],
-                    'rows' => [], 'summary' => 'unknown']
+                    'rows' => [], 'summary' => 'unknown', 'monitors' => []]
                 && $old['contract_input']['rules'] === ['state' => 'loaded', 'problems' => [], 'leftovers' => [],
                     'mode' => 'block', 'grace' => false, 'live' => true, 'blocks_left' => false]
                 && $dry['contract_input']['rules']['live'] === false

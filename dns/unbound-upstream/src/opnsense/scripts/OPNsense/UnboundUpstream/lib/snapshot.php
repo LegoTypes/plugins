@@ -251,6 +251,29 @@ function uu_resolver_monitors(array $records, string $resolver): array
 }
 
 /**
+ * The gateways whose pings the setting's blocks would stop: each that has a setting address as its monitor, a member of
+ * the group or not. Not one that is disabled or has its monitoring off, as core starts no monitor for it
+ * (dpinger_instances()). None while the plugin is off or its group is not found, as there is no setting address then.
+ * The contract's list is uu_resolver_monitors()'s own, with every gateway.
+ *
+ * @param list<string> $settingAddresses uu_setting_addresses()
+ * @param array<array-key, array<string, mixed>> $records gatewaysIndexedByName(true)'s shape
+ * @return list<array{gateway: string, address: string}>
+ */
+function uu_rules_monitors(array $settingAddresses, array $records): array
+{
+    $monitored = array_filter($records,
+        fn (array $gw): bool => empty($gw['disabled']) && empty($gw['monitor_disable']));
+    $monitors = [];
+    foreach ($settingAddresses as $address) {
+        foreach (uu_resolver_monitors($monitored, $address) as $gateway) {
+            $monitors[] = ['gateway' => $gateway, 'address' => $address];
+        }
+    }
+    return $monitors;
+}
+
+/**
  * Whether plugins_scan() visits unbound.inc before unboundupstream.inc. Either missing is a fault: on an
  * installed box unboundupstream.inc is always scanned.
  *
@@ -396,6 +419,8 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  * inputs (uu_rules_check()). The rows and the summary then come from that record's lines, so they speak for the ruleset
  * at verified_at and not for the one in pf now. A status call never lists, so it reads verifying there.
  *
+ * monitors, in log only, are the gateways whose pings the blocks would stop (uu_rules_monitors()).
+ *
  * The devices of the rows come from the members, then from the footprints' own routes, then from every gateway record.
  * An interface with 6rd or 6to4 has a second device for IPv6 (core's Util::getRealInterface()), so a record alone could
  * name the IPv4 one for an IPv6 footprint. The records name the interface of a footprint's rules once the state records
@@ -425,7 +450,8 @@ function uu_pf_observe(string $mode, bool $rendered, array $members, array $sett
  *         lines: ?list<string>, verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int,
  *         loaded: bool, problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string, interface: string,
- *         to: string, family: string, state: string}>, summary: string},
+ *         to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     contract: array{state: string, problems: list<string>, leftovers: list<string>, mode: string, grace: bool,
  *         live: bool, blocks_left: bool},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>}}
@@ -455,7 +481,8 @@ function uu_rules_snapshot(array $settings, bool $groupFound, array $members, ar
     $rows = uu_rules_rows($rules['confs'], $rules['lines'], $checkState, $devices);
     $summary = uu_rules_summary($mode, $settings['enabled'], $groupFound, $rules['pf_enabled'], $checkState, $rows);
     return [
-        'rules' => $rules + ['rows' => $rows, 'summary' => $summary],
+        'rules' => $rules + ['rows' => $rows, 'summary' => $summary,
+            'monitors' => $mode === UU_RULES_LOG ? uu_rules_monitors($setting, $records) : []],
         'contract' => ['state' => $rules['state'], 'problems' => $rules['problems'], 'leftovers' => $rules['leftovers'],
             'mode' => $mode, 'grace' => uu_rules_grace($st['rules_mode'], $mode, $settings['saved_at'], $wall),
             'live' => $settings['enabled'] && !$settings['dry_run'], 'blocks_left' => uu_rules_blocks_left($rows)],
@@ -547,7 +574,8 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -587,7 +615,8 @@ function uu_pfctl_run(array $args, string $binary = '/sbin/pfctl', string $runDi
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -1070,7 +1099,8 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -1109,7 +1139,8 @@ function uu_view_snapshot(array $settings, bool $zones, callable $uc, callable $
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
@@ -1189,7 +1220,7 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
     }
     if (is_array($snapshot['rules'] ?? null)) {
         $snapshot['rules'] += ['leftovers' => [], 'lines' => null, 'pf_enabled' => null, 'confs' => [], 'rows' => [],
-            'summary' => 'unknown'];
+            'summary' => 'unknown', 'monitors' => []];
     }
     if (is_array($snapshot['contract_input']['rules'] ?? null)) {
         $snapshot['contract_input']['rules'] += ['leftovers' => [], 'mode' => UU_RULES_BLOCK, 'grace' => false,
@@ -1259,7 +1290,8 @@ function uu_snapshot_recorded(array $snapshot, string $path): array
  *         verified_at: ?int, record: ?array{checksum: string, inputs: string, at: int, loaded: bool,
  *         problems: list<string>, leftovers: list<string>, lines: list<string>}, pf_enabled: ?bool,
  *         confs: list<array<string, string|bool>>, rows: list<array{kind: string, label: string,
- *         interface: string, to: string, family: string, state: string}>, summary: string},
+ *         interface: string, to: string, family: string, state: string}>, summary: string,
+ *         monitors: list<array{gateway: string, address: string}>},
  *     block_table: array{table: ?array{addresses: int, references: int, out_block: int}, addresses: list<string>},
  *     upgrade: bool,
  *     view: array{scope: string, nets: list<string>, notes: list<string>, acl: ?array{nodes: list<array{net: string,
