@@ -357,6 +357,13 @@ $('<small/>').append(inNewTab($('<a/>').attr('href', ruleLogHref(rule.id)).text(
 line.append($('<span class="text-muted"/>').attr('title', id).text(short));
 }
 EOF
+same "a shared rule is described by" "$(block 'if (rule.shared === true) {')" << 'EOF'
+if (rule.shared === true) {
+line.append(' ', $('<small/>').text(rule.everywhere === true
+? "{{ lang._('This rule covers every enforced tunnel whose WAN the plugin cannot use, and blocks its connection on every interface.') }}"
+: "{{ lang._('This rule covers every enforced tunnel on this WAN.') }}"));
+}
+EOF
 same "a save is told by" "$(block 'if (saved) {')" << 'EOF'
 if (saved) {
 var loaded = errors.length === 0 && rows.length > 0 && rows.every(ruleSettled);
