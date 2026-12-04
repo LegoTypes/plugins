@@ -2,11 +2,17 @@
 
 Plugins for [OPNsense](https://opnsense.org/), each in its upstream category directory:
 
-- `net/wg-client-tunnels`: WireGuard upstream tunnels ([page](https://legotypes.github.io/wg-upstream-tunnels/))
+- `net/wg-client-tunnels`: WireGuard upstream tunnels
+  ([page](https://legotypes.github.io/wg-upstream-tunnels/), [testing](net/wg-client-tunnels/TESTING.md))
 - `net/mac-alias-cache`: rebuild MAC firewall aliases from current host discovery
-  ([page](https://legotypes.github.io/mac-alias-cache/))
+  ([page](https://legotypes.github.io/mac-alias-cache/), [testing](net/mac-alias-cache/TESTING.md))
 - `net/wan-failover`: hold a lossy WAN down until it is clean (IPv4 only)
+  ([page](https://legotypes.github.io/wan-failover/), [testing](net/wan-failover/TESTING.md))
 - `dns/unbound-upstream`: forward Unbound's root zone through a gateway group's best member
+  ([page](https://legotypes.github.io/unbound-upstream/), [testing](dns/unbound-upstream/TESTING.md))
+
+Each testing page says what has to be proven before a release, which suites prove it, how to run the ones that need no
+firewall, and what the others need.
 
 ## Install
 
