@@ -240,7 +240,7 @@ foreach ([
     /* the first line for IPv4 from the LAN to anywhere, in any protocol, on the tunnel's device or a group that has it */
     $first = array_values(preg_grep('/^(no )?nat on (wg1|wireguard|TUNGRP) (inet )?from (any|\(igc0:network\)) to any( ->|$)/', $natLines))[0] ?? 'no nat';
     $read = wgct_nat_rows($root, $asRead($snat->iterateItems()), $withAutomatic ? $automatic : null);
-    $verdict = wgct_nat_on($read['rows'], 'opt11', $groupsOf)['loaded']['inet'] !== [];
+    $verdict = wgct_nat_on($read['rows'], 'opt11', $groupsOf, [])['loaded']['inet'] !== [];
     if ($verdict !== str_starts_with($first, 'nat ')) {
         $order[] = "{$desc}: the plugin says " . ($verdict ? 'covered' : 'not covered') . "\n      |   " . implode("\n      |   ", $natLines);
     }

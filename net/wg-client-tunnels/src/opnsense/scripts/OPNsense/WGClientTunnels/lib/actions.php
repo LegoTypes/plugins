@@ -521,6 +521,7 @@ function wgct_gw6_start_text(array $holds, string $gw6Name): string {
  */
 function wgct_nat_after(array $snap, string $opt, array $add, array $delete): array {
     $core = $snap['core'];
+    $name = fn (string $key): string => wgct_interface_name($core['interfaces'], $key);
     $groups = wgct_groups_of($core['interface_groups'], $opt);
     $stored = [];
     foreach ($snap['snat_rules'] as $ruleUuid => $r) {
@@ -531,17 +532,17 @@ function wgct_nat_after(array $snap, string $opt, array $add, array $delete): ar
     }
     $add = array_map(fn (array $r): array => ['interface' => $opt] + $r, $add);
     $others = array_filter($core['snat'], fn (array $row): bool => $row['origin'] !== 'source_nat');
-    $after = ['on' => wgct_nat_on(array_merge(wgct_source_nat_rows($core['nat_mode'], $stored + $add), $others), $opt, $groups),
+    $after = ['on' => wgct_nat_on(array_merge(wgct_source_nat_rows($core['nat_mode'], $stored + $add), $others), $opt, $groups, $core['interfaces']),
         'idle' => [], 'unloaded' => false];
     $noNat = array_filter(wgct_source_nat_rows($core['nat_mode'], $stored), fn (array $row): bool => $row['nonat']);
     foreach (wgct_source_nat_rows($core['nat_mode'], $add) as $row) {
         if ($row['nonat']) {
             continue;
         }
-        $one = wgct_nat_on([...$noNat, $row], $opt, $groups);
+        $one = wgct_nat_on([...$noNat, $row], $opt, $groups, $core['interfaces']);
         if ($one['loaded'][$row['ipprotocol']] === [] && !$one['unloaded'][$row['ipprotocol']]) {
             $first = $one['behind'][$row['ipprotocol']][0];
-            $after['idle'][] = "WARNING outbound NAT on {$opt} " . ($row['ipprotocol'] === 'inet' ? 'IPv4' : 'IPv6') . " from {$row['source']}: "
+            $after['idle'][] = 'WARNING outbound NAT on ' . $name($opt) . ($row['ipprotocol'] === 'inet' ? ' IPv4' : ' IPv6') . ' from ' . $name($row['source']) . ': '
                 . ($first['loaded'] ? "the \"do not NAT\" rule {$first['rule']} comes before it, so the added rule does nothing"
                     : wgct_nat_mode_text($core['nat_mode'], 'the added rule') . ", and the \"do not NAT\" rule {$first['rule']} would come before it");
         }
@@ -564,6 +565,9 @@ function wgct_nat_missing_warning(string $what, array $behind, string $mode, boo
         . ($blocks ? '; the inner-source block drops everything a LAN sends into this tunnel' : '');
 }
 
+/* where the boxes are that a notice says to turn off, for a reader who has none in front of them */
+const WGCT_RULE_BOXES_PLACE = "under Firewall rules on the tunnel's row";
+
 /**
  * What a person must know before the NAT-only rule blocks on a tunnel without outbound NAT: traffic that nothing translates
  * keeps its own source, and the rule drops all of it. A "do not NAT" rule that comes first leaves the traffic as it is too. Pure.
@@ -571,10 +575,11 @@ function wgct_nat_missing_warning(string $what, array $behind, string $mode, boo
  * @param array  $core wgct_core_snapshot(), read with core's automatic rules where the tunnel exists
  * @param array  $t    a derived record: its uuid, interface, nat and findings
  * @param string $mode the NAT-only rule's mode for the tunnel: block, log or none
+ * @param bool   $boxes the tunnel's boxes are beside the notice, so it need not say where they are
  * @return ?array{level: 'block'|'warn'|'info', text: string, page: string, id: string} null when the rule does not block, or every IP version the
  *         tunnel carries has outbound NAT (wgct_nat_uncovered())
  */
-function wgct_nat_only_notice(array $core, array $t, string $mode): ?array {
+function wgct_nat_only_notice(array $core, array $t, string $mode, bool $boxes = false): ?array {
     $uncovered = $mode === 'block' ? wgct_nat_uncovered($core, $t) : [];
     if ($uncovered === []) {
         return null;
@@ -585,8 +590,9 @@ function wgct_nat_only_notice(array $core, array $t, string $mode): ?array {
         default => ['no IPv6 outbound NAT', 'all IPv6 traffic'],
     };
     $unbound = in_array('unbound', array_column($t['findings'], 'code'), true);
-    return wgct_notice('warn', "This tunnel has {$what}, so this rule would block {$traffic} sent into it from your networks."
-        . ' If that traffic is meant to be routed without NAT, turn Create off. To check first, turn Enabled off.'
+    return wgct_notice('warn', "This tunnel has {$what}, so the rule " . WGCT_RULE_LABELS['inner_source'] . " would block {$traffic} sent into it from your"
+        . ' networks. If that traffic is meant to be routed without NAT, turn Create off for that rule. To check first, turn Enabled off.'
+        . ($boxes ? '' : ' Both are ' . WGCT_RULE_BOXES_PLACE . '.')
         . ($unbound ? ' The rule starts once Rebind has bound the tunnel to a WAN and its interface is enabled.' : ''), 'nat');
 }
 
@@ -604,10 +610,11 @@ function wgct_nat_only_notice(array $core, array $t, string $mode): ?array {
  * @param array  $t    a record derived from it: its pins
  * @param string $mode the WAN pins' mode for the tunnel: block, log or none
  * @param bool   $chosen the WAN is being chosen for a tunnel with one peer, so no route has named it yet
+ * @param bool   $boxes  the tunnel's boxes are beside the notice, so it need not say where they are
  * @return list<array{level: 'block'|'warn'|'info', text: string, page: string, id: string}> one for each endpoint with such a WAN;
  *         none when the pins do not block. With several peers each names its endpoint, as the others may keep working
  */
-function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen = false): array {
+function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen = false, bool $boxes = false): array {
     if ($mode !== 'block') {
         return [];
     }
@@ -625,7 +632,8 @@ function wgct_wan_pin_notices(array $core, array $t, string $mode, bool $chosen 
         };
         [$but, $if] = $target['interface'] === null ? ['', ''] : [" but that WAN's", ' if the connection leaves by another one'];
         $notices[] = wgct_notice('warn', "The plugin cannot use the WAN {$wan}: {$target['problem']}. Until that is fixed, WAN pins would block the tunnel's"
-            . " connection to {$server} on every interface{$but}, and {$who} would stop working{$if}. Fix it first, or turn Enabled off for WAN pins.", 'gateways');
+            . " connection to {$server} on every interface{$but}, and {$who} would stop working{$if}. Fix it first, or turn Enabled off for "
+            . WGCT_RULE_LABELS['wan_pins'] . ($boxes ? '' : ' ' . WGCT_RULE_BOXES_PLACE) . '.', 'gateways');
     }
     return $notices;
 }
@@ -988,7 +996,9 @@ function wgct_plan_create(array $snap, array $req, array $conf): array {
             ($r['destination_not'] ?? '0') === '1' ? '!' : '', $r['destination_net'] ?? 'any'
         );
     }
-    $after = wgct_nat_after($snap, $opt, $plan['nat'], []);
+    $named = $snap;
+    $named['core']['interfaces'][$opt] = ['descr' => $plan['descr']];
+    $after = wgct_nat_after($named, $opt, $plan['nat'], []);
     array_push($c, ...$after['idle']);
     foreach (['inet' => 'IPv4', 'inet6' => 'IPv6'] as $family => $label) {
         $wanted = $family === 'inet' || $ipv6;
@@ -1162,9 +1172,10 @@ function wgct_adopt_step(array $finding, array $t): array {
  * @param array $snap the action snapshot, with core's automatic outbound NAT rules
  * @param array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}} $choice
  * @param array<string, array{plugin: bool, option: bool, enabled: bool}> $switches wgct_rule_switches()
+ * @param bool $preview the notices are the preview's, which Adopt shows with the tunnel's boxes; the result has none
  * @return array{errors: list<string>, changes: list<string>, notices: list<array{level: 'block'|'warn'|'info', text: string, page: string, id: string}>, managed: list<string>, choice: array{wan_pins: array{create: bool, enabled: bool}, inner_source: array{create: bool, enabled: bool}}}
  */
-function wgct_plan_adopt(array $snap, string $uuid, array $choice, array $switches): array {
+function wgct_plan_adopt(array $snap, string $uuid, array $choice, array $switches, bool $preview): array {
     $core = $snap['core'];
     $plan = ['errors' => [], 'changes' => [], 'notices' => [], 'managed' => $snap['managed'], 'choice' => $choice];
     $inst = $core['instances'][$uuid] ?? null;
@@ -1181,7 +1192,7 @@ function wgct_plan_adopt(array $snap, string $uuid, array $choice, array $switch
         $global = $snap['managed'] === [] ? array_filter($derived['global'], fn (array $f): bool => isset(WGCT_ADOPT_STEPS[$f['code']])) : [];
         $modes = wgct_rule_modes($switches, [$uuid => $choice], [$uuid])[$uuid];
         /* they say what the finding says, and what WAN pins would do about it */
-        $wanPins = wgct_wan_pin_notices($core, $t, $modes['wan_pins']);
+        $wanPins = wgct_wan_pin_notices($core, $t, $modes['wan_pins'], boxes: $preview);
         $findings = array_filter([...$t['findings'], ...$global], fn (array $f): bool => $wanPins === [] || $f['code'] !== 'wan-unavailable');
         $steps = array_map(fn (array $f): array => wgct_adopt_step($f, $t), $findings);
         $blocks = fn (array $n): bool => $n['level'] === 'block';
@@ -1194,7 +1205,7 @@ function wgct_plan_adopt(array $snap, string $uuid, array $choice, array $switch
                     . ' Mark Gateway as Down on System: Gateways.', 'gateways', $g['uuid']);
             }
         }
-        $natOnly = wgct_nat_only_notice($core, $t, $modes['inner_source']);
+        $natOnly = wgct_nat_only_notice($core, $t, $modes['inner_source'], boxes: $preview);
         if ($natOnly !== null) {
             $plan['notices'][] = $natOnly;
         }
@@ -2041,8 +2052,8 @@ function wgct_actions_selftest(): int {
     };
     $c = $grouped([], $noTpl);
     wgct_check($t, 'create: a do-not-NAT rule on the wireguard group takes the new tunnel\'s IPv4 too => said for each source, and IPv4 has no outbound NAT',
-        $has($c, 'WARNING outbound NAT on opt4 IPv4 from opt3: the "do not NAT" rule on wireguard from any comes before it, so the added rule does nothing')
-        && in_array('WARNING nat-missing: no IPv4 outbound NAT (the "do not NAT" rule on wireguard from any comes first)', $c, true)
+        $has($c, 'WARNING outbound NAT on tunc IPv4 from LANA: the "do not NAT" rule on WireGuard from any comes before it, so the added rule does nothing')
+        && in_array('WARNING nat-missing: no IPv4 outbound NAT (the "do not NAT" rule on WireGuard from any comes first)', $c, true)
         && !$has($c, 'WARNING nat-missing: no IPv6'));
     $c = $grouped([], $noTpl, 'automatic');
     wgct_check($t, 'create: the same, outbound NAT automatic => Hybrid is asked for the IPv6 rules, and IPv4 names the mode, then the rule',
@@ -2050,10 +2061,10 @@ function wgct_actions_selftest(): int {
     foreach (['automatic' => 'Automatic', 'disabled' => 'Disabled'] as $mode => $label) {
         $c = $grouped([], ['nat' => ['inet' => ['opt3'], 'inet6' => []], 'ipv6' => false] + $noTpl, $mode);
         wgct_check($t, "create: the same, IPv4 alone, outbound NAT {$mode} => both lines say the mode first, then the rule that would come first",
-            $count($c, "WARNING outbound NAT on opt4 IPv4 from opt3: outbound NAT is set to {$label}, so core does not load the added rule, and"
-                . ' the "do not NAT" rule on wireguard from any would come before it') === 1
+            $count($c, "WARNING outbound NAT on tunc IPv4 from LANA: outbound NAT is set to {$label}, so core does not load the added rule, and"
+                . ' the "do not NAT" rule on WireGuard from any would come before it') === 1
             && $count($c, "WARNING nat-missing: no IPv4 outbound NAT (outbound NAT is set to {$label}, so core does not load the Source NAT rules, and"
-                . ' the "do not NAT" rule on wireguard from any would come first)') === 1
+                . ' the "do not NAT" rule on WireGuard from any would come first)') === 1
             && $count($c, $notLoaded($label)) === 0 && $count($c, 'does nothing') === 0);
     }
     $c = $grouped(['protocol' => 'TCP'], $noTpl);
@@ -2062,10 +2073,13 @@ function wgct_actions_selftest(): int {
     wgct_check($t, 'create: a template whose only IPv6 rule says do not NAT => copied, and IPv6 has no outbound NAT',
         $has($c, 'WARNING nat-missing: no IPv6') && $count($c, 'WARNING nat-missing') === 1);
     /* the NAT-only rule of the tunnel Create adds: one notice says what it would do, and no NAT warning says it too */
-    $natOnly = fn (string $what): array => ['level' => 'warn', 'text' => "This tunnel has {$what}, so this rule would block "
+    $natOnly = fn (string $what): array => ['level' => 'warn', 'text' => "This tunnel has {$what}, so the rule Only NATed traffic into tunnels would block "
         . match ($what) { 'no IPv4 outbound NAT' => 'all IPv4 traffic', 'no IPv6 outbound NAT' => 'all IPv6 traffic', default => 'everything' } . ' sent into it'
-        . ' from your networks. If that traffic is meant to be routed without NAT, turn Create off. To check first, turn Enabled off.',
-        'page' => 'nat', 'id' => ''];
+        . ' from your networks. If that traffic is meant to be routed without NAT, turn Create off for that rule. To check first, turn Enabled off.'
+        . " Both are under Firewall rules on the tunnel's row.", 'page' => 'nat', 'id' => ''];
+    /* a notice as Adopt's dialog has it, with the boxes below it: where to find them is left out */
+    $withBoxes = fn (array $n): array => array_replace($n, ['text' => str_replace([" Both are under Firewall rules on the tunnel's row.",
+        " under Firewall rules on the tunnel's row"], '', $n['text'])]);
     $noNat = ['nat' => ['inet' => [], 'inet6' => []]] + $noTpl;
     $choose = fn (string $word): array => ['choice' => wgct_rule_with(wgct_rule_default(), 'inner_source', $word)];
     $p = wgct_plan_create($snap, $noNat, $conf);
@@ -2097,12 +2111,13 @@ function wgct_actions_selftest(): int {
     /* the WAN pins of the tunnel Create adds, on a saved gateway that cannot carry it */
     $cutOff = fn (string $detail, string $wan = "that this tunnel's route names", string $server = 'its server', string $who = 'the tunnel'): array => ['level' => 'warn',
         'text' => "The plugin cannot use the WAN {$wan}: {$detail}. Until that is fixed, WAN pins would block the tunnel's connection to {$server}"
-            . " on every interface, and {$who} would stop working. Fix it first, or turn Enabled off for WAN pins.", 'page' => 'gateways', 'id' => ''];
+            . " on every interface, and {$who} would stop working. Fix it first, or turn Enabled off for WAN pins under Firewall rules on the tunnel's row.",
+        'page' => 'gateways', 'id' => ''];
     /* the same for a disabled gateway whose interface is enabled */
     $otherWan = fn (string $gateway, string $wan = "that this tunnel's route names", string $server = 'its server', string $who = 'the tunnel'): array => ['level' => 'warn',
         'text' => "The plugin cannot use the WAN {$wan}: {$gateway} or its interface is disabled. Until that is fixed, WAN pins would block the tunnel's connection to"
             . " {$server} on every interface but that WAN's, and {$who} would stop working if the connection leaves by another one. Fix it first, or turn Enabled"
-            . ' off for WAN pins.', 'page' => 'gateways', 'id' => ''];
+            . " off for WAN pins under Firewall rules on the tunnel's row.", 'page' => 'gateways', 'id' => ''];
     $chosen = fn (string $wan): array => $cutOff("{$wan} or its interface is disabled", 'chosen for this tunnel');
     $wanOff = function (array $s, string $interface): array {
         $s['core']['interfaces'][$interface]['enable'] = false;
@@ -2256,7 +2271,7 @@ function wgct_actions_selftest(): int {
     $default = wgct_rule_default();
     $switches = $snap['rule_switches'];
     $adopt = fn (array $s, ?array $choice = null, ?array $with = null): array => wgct_plan_adopt($s, 'i-x', $choice ?? wgct_rule_default(),
-        $with ?? $s['rule_switches']);
+        $with ?? $s['rule_switches'], true);
     $texts = fn (array $p, string $level = ''): array => array_column(
         array_filter($p['notices'], fn (array $n): bool => $level === '' || $n['level'] === $level), 'text');
     $adopting = ['level' => 'info', 'text' => "Adopting changes nothing in the tunnel's own configuration. From then on, as far as each is switched on in"
@@ -2394,7 +2409,7 @@ function wgct_actions_selftest(): int {
     foreach ($unusable as $what => [$s, $want]) {
         $p = $adopt($s);
         wgct_check($t, "adopt: the route names {$what}, and WAN pins block => the notice that they would cut the tunnel off, once, in place of the finding's sentence",
-            array_values(array_filter($p['notices'], fn (array $n): bool => $n['page'] === 'gateways')) === [$want] && !$has($texts($p), $step)
+            array_values(array_filter($p['notices'], fn (array $n): bool => $n['page'] === 'gateways')) === [$withBoxes($want)] && !$has($texts($p), $step)
             && !$has($texts($p), $pinsCanStop));
         wgct_check($t, "adopt: {$what}, with WAN pins log only, left to the user, or held at log only or off in Settings => no such notice, the finding's sentence stays and says that they can stop the tunnel once they block",
             array_filter([$adopt($s, $logPins), $adopt($s, wgct_rule_with($default, 'wan_pins', 'off')), $adopt($s, null, $pinsHeld), $adopt($s, null, $pinsGone)],
@@ -2426,13 +2441,13 @@ function wgct_actions_selftest(): int {
     $one = $cutOff('WAN_DHCP is not a saved gateway; save it once on System > Gateways', 'that the route to 203.0.113.200 names', '203.0.113.200', 'that peer');
     $p = $adopt($s);
     wgct_check($t, 'adopt and rules: several peers, one with a WAN the plugin cannot use => the notice names that peer alone, and does not say the tunnel stops',
-        array_values(array_filter($p['notices'], fn (array $n): bool => str_contains($n['text'], $cuts))) === [$one] && $p['notices'][0]['level'] === 'block'
+        array_values(array_filter($p['notices'], fn (array $n): bool => str_contains($n['text'], $cuts))) === [$withBoxes($one)] && $p['notices'][0]['level'] === 'block'
         && wgct_plan_rules($stored($s, 'log'), 'i-x', $toBlock, $switches)['notices'] === [$one] && !$has($texts($adopt($s, $logPins)), $cuts));
     $s = $gwOff($site, 'WAN_A');
     $s['core']['instances']['i-x']['peers'] = ['p-x', 'p-b'];
     wgct_check($t, 'adopt: several peers, one over a disabled gateway => the notice names that peer alone',
         array_values(array_filter($adopt($s)['notices'], fn (array $n): bool => str_contains($n['text'], $cuts)))
-            === [$otherWan('WAN_A', 'that the route to 203.0.113.200 names', '203.0.113.200', 'that peer')]);
+            === [$withBoxes($otherWan('WAN_A', 'that the route to 203.0.113.200 names', '203.0.113.200', 'that peer'))]);
 
     /* the NAT-only notice */
     $derive = fn (array $s): array => wgct_derive($s['core'], ['i-x'])['tunnels'][0];
@@ -2463,23 +2478,34 @@ function wgct_actions_selftest(): int {
     $held = $switches;
     $held['inner_source']['enabled'] = false;
     wgct_check($t, 'adopt: the NAT-only notice only while the rule would block: not with Enabled off in the dialog or in Settings',
-        in_array($natOnly('no outbound NAT'), $adopt($site)['notices'], true)
-        && !$has($texts($adopt($site, wgct_rule_with($default, 'inner_source', 'log'))), 'this rule would block')
-        && !$has($texts($adopt($site, null, $held)), 'this rule would block'));
+        in_array($withBoxes($natOnly('no outbound NAT')), $adopt($site)['notices'], true)
+        && !$has($texts($adopt($site, wgct_rule_with($default, 'inner_source', 'log'))), 'into tunnels would block')
+        && !$has($texts($adopt($site, null, $held)), 'into tunnels would block'));
     $s = $snap;
     $s['core']['gateways']['site_x'] = $gwRow('203.0.113.201');
     $s['core']['gateways']['site_x']['interface'] = 'opt17';
     $s['core']['interfaces']['opt17'] = $s['core']['interfaces']['opt14'];
     $s['core']['interfaces']['opt17']['if'] = 'wg7';
     $s['core']['nat_mode'] = 'automatic';
-    $missing = fn (array $s): bool => $has($texts($adopt($s)), 'o IPv4 outbound NAT on opt17');
+    $missing = fn (array $s): bool => $has($texts($adopt($s)), 'No IPv4 outbound NAT on tund. ');
     $covered = $s;
     $covered['core']['snat'][] = ['interface' => 'opt17', 'ipprotocol' => 'inet', 'source' => 'automatic', 'loaded' => true, 'origin' => 'automatic',
         'nonat' => false, 'narrow' => false, 'from' => ['lan']];
     wgct_check($t, 'adopt: a tunnel without outbound NAT is told so; one core\'s automatic rules cover is not, and gets no NAT-only notice',
-        $missing($s) && !$missing($covered) && !$has($texts($adopt($covered)), 'this rule would block'));
-    wgct_check($t, 'adopt: already managed => refused', wgct_plan_adopt($snap, 'i-a', $default, $switches)['errors'] !== []);
-    wgct_check($t, 'adopt: no such instance => refused', wgct_plan_adopt($snap, 'i-nope', $default, $switches)['errors'] !== []);
+        $missing($s) && !$missing($covered) && !$has($texts($adopt($covered)), 'into tunnels would block'));
+    $s = $site;
+    $s['core']['interfaces']['opt17']['enable'] = false;
+    $unnamed = $s;
+    $unnamed['core']['interfaces']['opt17']['descr'] = '';
+    wgct_check($t, 'adopt: an interface is named by its description, by its key only without one',
+        $has($texts($adopt($s)), ': tund (wg7) is disabled.') && $has($texts($adopt($s)), 'No IPv4 outbound NAT on tund. ') && !$has($texts($adopt($s)), 'opt17')
+        && $has($texts($adopt($unnamed)), ': opt17 (wg7) is disabled.') && $has($texts($adopt($unnamed)), 'No IPv4 outbound NAT on opt17. '));
+    $saved = wgct_plan_adopt($routeVia('WAN_DHCP'), 'i-x', $default, $switches, false)['notices'];
+    wgct_check($t, 'adopt: the result has no boxes, so its notices say where they are',
+        in_array($natOnly('no outbound NAT'), $saved, true)
+        && in_array($cutOff('WAN_DHCP is not a saved gateway; save it once on System > Gateways'), $saved, true));
+    wgct_check($t, 'adopt: already managed => refused', wgct_plan_adopt($snap, 'i-a', $default, $switches, true)['errors'] !== []);
+    wgct_check($t, 'adopt: no such instance => refused', wgct_plan_adopt($snap, 'i-nope', $default, $switches, true)['errors'] !== []);
 
     /* ---- rules ---- */
     $s = $snap;

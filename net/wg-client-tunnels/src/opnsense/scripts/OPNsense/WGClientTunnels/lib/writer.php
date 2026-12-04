@@ -514,7 +514,7 @@ function wgct_adopt_commit(string $uuid, array $choice, bool $dry): array {
     $automatic = wgct_automatic_nat_read();
     return wgct_action_commit(function () use ($uuid, $choice, $dry, $automatic): array {
         $snap = wgct_action_snapshot($automatic);
-        $plan = wgct_plan_adopt($snap, $uuid, $choice, $snap['rule_switches']);
+        $plan = wgct_plan_adopt($snap, $uuid, $choice, $snap['rule_switches'], $dry);
         if ($plan['errors'] !== []) {
             return ['save' => false, 'result' => wgct_result(['errors' => $plan['errors'], 'dry' => $dry, 'uuid' => $uuid])];
         }
