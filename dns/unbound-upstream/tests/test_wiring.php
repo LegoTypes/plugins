@@ -312,9 +312,9 @@ uu_register_suite('wiring', function (): int {
     uu_check($t, 'page: the note about Unbound\'s own page shows only in tunnel mode, and not in a dry run',
         str_contains($view, "<p id=\"unboundupstream-tunnel-note\" style=\"display: none;\">{{ lang._(\"Unbound's "
             . "own settings page keeps showing its configured forwarders while the tunnel is in use\") }}</p>")
-        && str_contains($view, "body.append(\$('<tr/>').append(\$('<td colspan=\"2\"/>').text(tr(\"{{ lang._('Status "
-            . "unavailable.') }}\"))));\n                    \$('#unboundupstream-tunnel-note').hide();\n"
-            . "                    return;\n                }\n"
+        && str_contains($view, "                    showNoStatus();\n                    return;\n                }\n"
+            . "                var body = \$('#unboundupstream-state tbody').empty();\n"
+            . "                var members = \$('#unboundupstream-members tbody').empty();\n"
             . "                \$('#unboundupstream-tunnel-note').toggle(data.mode === 'tunnel' && !data.dry_run);\n")
         && substr_count($view, 'unboundupstream-tunnel-note') === 3);
     uu_check($t, '(l5) the member table has the Resolver column after Tier, each member\'s resolver set as text, and '
@@ -336,11 +336,11 @@ uu_register_suite('wiring', function (): int {
     uu_check($t, 'page: the Firewall rules table is above the status table, with its five columns, and the Rules '
         . 'loaded row is gone',
         str_contains($view, "<th>{{ lang._('Rule') }}</th>\n"
-            . "                        <th>{{ lang._('Interface') }}</th>\n"
-            . "                        <th>{{ lang._('To') }}</th>\n"
-            . "                        <th>{{ lang._('State') }}</th>\n"
-            . "                        <th>{{ lang._('ID') }}</th>")
-        && (int)strpos($view, 'id="unboundupstream-rules"') < (int)strpos($view, 'id="unboundupstream-state"')
+            . "                    <th>{{ lang._('Interface') }}</th>\n"
+            . "                    <th>{{ lang._('To') }}</th>\n"
+            . "                    <th>{{ lang._('State') }}</th>\n"
+            . "                    <th>{{ lang._('ID') }}</th>")
+        && preg_match('~id="unboundupstream-rules".*id="unboundupstream-state"~s', $view) === 1
         && !str_contains($view, 'Rules loaded') && !str_contains($view, 'rulesText'));
     /* the text the script has for a word of the status, '' for none */
     $textOf = fn (string $map, string $word): string =>
@@ -391,16 +391,55 @@ uu_register_suite('wiring', function (): int {
     uu_check($t, 'page: every rule but a pass has a link to its log',
         str_contains($script, "if (rule.kind !== 'pass' && rule.kind !== 'footprint_pass') {\n"
             . "                cell.append(' ', \$('<small/>').append(link("));
-    uu_check($t, 'page: without a status the rules are hidden, so an old state is never left standing',
-        str_contains($script, "var known = status === 'success' && \$.isPlainObject(data) && "
-            . "data.status !== 'failed';\n"
-            . "                \$('#unboundupstream-rules-box').toggle(known);\n"));
-    uu_check($t, 'page: going live without rules that block asks first, and nothing is saved before the answer',
-        str_contains($script, "if (mode === null || bareSaved) {\n                    save();\n"
-            . "                } else {\n                    asking = true;\n"
-            . "                    askBare(mode, save, function () { asking = false; dfObj.reject(); });")
+    uu_check($t, 'page: where the rules are, their link to the full list and the two sentences, shows only once pf '
+        . 'holds one; the guide\'s test is linked',
+        str_contains($view, '    <p class="unboundupstream-rules-place" style="display: none; padding: 0 20px;">'
+            . '<a href="/ui/firewall/filter#interface=__any" target="_blank" rel="noopener noreferrer">'
+            . "{{ lang._('See them in the full list of rules') }}</a></p>\n")
+        && str_contains($view, "    <div class=\"unboundupstream-rules-place\" style=\"display: none; padding: 10px "
+            . "20px;\">\n        <p>{{ lang._(\"They are in the group Automatically generated rules: after OPNsense's "
+            . "own rules and before all of yours.\") }}</p>\n        <p>{{ lang._('Open that group, as it is closed at "
+            . "first. An ID opens the rule alone, without its neighbours.') }}</p>\n    </div>\n")
+        && str_contains($script, "\$('.unboundupstream-rules-place').toggle(rows.some(ruleInPf));")
+        && str_contains($view, '<a href="https://legotypes.github.io/unbound-upstream/#working" target="_blank" '
+            . 'rel="noopener noreferrer"><i class="fa fa-external-link fa-fw"></i>'
+            . "{{ lang._('How to check that it works') }}</a>"));
+    uu_check($t, 'page: a gateway whose pings the rules would block is named with the reason',
+        str_contains($script, "tr(\"{{ lang._('The gateway %s uses %s as its monitor address. Once the rules block, "
+            . "its pings are blocked too, at the latest when its monitor restarts.') }}\"),\n"
+            . '                    [plain(m.gateway), plain(m.address)])'));
+    $noStatus = <<<'VOLT'
+        function showNoStatus() {
+            $('#unboundupstream-rules-box, #unboundupstream-notes, #unboundupstream-tunnel-note').hide();
+            $('#unboundupstream-members tbody').empty();
+            $('#unboundupstream-state tbody').empty()
+                .append($('<tr/>').append($('<td colspan="2"/>').text(tr("{{ lang._('Status unavailable.') }}"))));
+        }
+VOLT;
+    uu_check($t, 'page: an old status is never left standing: after a failed reply, and after 30 s without one, the '
+        . 'rules and the notes are gone',
+        str_contains($script, $noStatus . "\n")
+        && str_contains($script, "if (status !== 'success' || !\$.isPlainObject(data) || data.status === 'failed') {\n"
+            . "                    showNoStatus();\n")
+        && str_contains($script, 'var stateLimit = 30000;')
+        && str_contains($script, "if (Date.now() - stateShownAt > stateLimit) {\n                showNoStatus();\n"
+            . "            }\n            refreshState();\n        }, 10000);")
+        && substr_count($script, 'stateShownAt = Date.now();') === 2);
+    $question = fn (string $start, string $end): string => "tr(\"{{ lang._('" . $start . ' When a tunnel restarts, '
+        . 'Unbound\\\'s queries to %s can leave by the WAN unencrypted, unless rules of your own stop them. To let the '
+        . 'plugin\\\'s rules stop them, turn ' . $end . " on.') }}\")";
+    uu_check($t, 'page: the question\'s two texts, for log only and for no rules',
+        str_contains($script, "var text = mode === 'log'\n                    ? "
+            . $question('The plugin\\\'s rules only log.', 'Enabled') . "\n                    : "
+            . $question('The plugin writes no rules.', 'Create and Enabled') . ";\n"));
+    uu_check($t, 'page: going live without rules that block asks first; nothing is saved before the answer, and Apply '
+        . 'is off until the settings are saved or not',
+        str_contains($script, "if (bareMode() === null || bareSaved) {\n                    save();\n"
+            . "                } else {\n                    askBare(save, function () { dfObj.reject(); });")
+        && str_contains($script, "var button = \$('#reconfigureAct').prop('disabled', true);\n"
+            . "                dfObj.always(function () { button.prop('disabled', false); });\n")
         && substr_count($script, "'/api/unboundupstream/settings/set'") === 1
-        && str_contains($script, "closable: false,"));
+        && str_contains($script, 'closable: false,'));
     /* the grid's apply handler as a whole: reconfigure; on its success the Apply bar no longer pending, else a warning
      * with the reply's text set as text; the status refreshed either way */
     $applyHandler = <<<'VOLT'

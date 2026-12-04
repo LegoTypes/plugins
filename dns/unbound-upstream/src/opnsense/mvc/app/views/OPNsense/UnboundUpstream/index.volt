@@ -171,6 +171,8 @@
                     .append(ruleIdCell(rule)));
             });
             $('#unboundupstream-rules-list').toggle(rows.length > 0);
+            /* where to see them, only once there is something to see */
+            $('.unboundupstream-rules-place').toggle(rows.some(ruleInPf));
         }
         /* the firewall rules as pf holds them: the summary, when they were read and what they blocked, the gateways
            whose pings they would block, and a row per rule */
@@ -208,10 +210,21 @@
         function row(label, value) {
             return $('<tr/>').append($('<th/>').text(label)).append($('<td/>').text(value));
         }
+        /* without a status nothing is claimed: what the last one said goes, the rules and the notes too */
+        function showNoStatus() {
+            $('#unboundupstream-rules-box, #unboundupstream-notes, #unboundupstream-tunnel-note').hide();
+            $('#unboundupstream-members tbody').empty();
+            $('#unboundupstream-state tbody').empty()
+                .append($('<tr/>').append($('<td colspan="2"/>').text(tr("{{ lang._('Status unavailable.') }}"))));
+        }
         /* counts the status requests: a reply that a newer one has overtaken is dropped, so an old state never comes
            back over the one after an Apply */
         var stateAsked = 0;
         var stateShown = 0;
+        /* when the last reply was shown: a request can stay without one for minutes, and an old state must not stand that
+           long */
+        var stateShownAt = Date.now();
+        var stateLimit = 30000;
         function refreshState() {
             var request = ++stateAsked;
             ajaxGet('/api/unboundupstream/service/state', {}, function (data, status) {
@@ -219,19 +232,16 @@
                     return;
                 }
                 stateShown = request;
-                var body = $('#unboundupstream-state tbody').empty();
-                var members = $('#unboundupstream-members tbody').empty();
-                /* without a status nothing is claimed: the rules and the notes of the last one go too */
-                var known = status === 'success' && $.isPlainObject(data) && data.status !== 'failed';
-                $('#unboundupstream-rules-box').toggle(known);
-                if (!known) {
-                    $('#unboundupstream-notes').hide();
-                    body.append($('<tr/>').append($('<td colspan="2"/>').text(tr("{{ lang._('Status unavailable.') }}"))));
-                    $('#unboundupstream-tunnel-note').hide();
+                stateShownAt = Date.now();
+                if (status !== 'success' || !$.isPlainObject(data) || data.status === 'failed') {
+                    showNoStatus();
                     return;
                 }
+                var body = $('#unboundupstream-state tbody').empty();
+                var members = $('#unboundupstream-members tbody').empty();
                 $('#unboundupstream-tunnel-note').toggle(data.mode === 'tunnel' && !data.dry_run);
                 showRules(data);
+                $('#unboundupstream-rules-box').show();
                 var route = data.route || {};
                 var contract = data.contract || {};
                 body.append(row(tr("{{ lang._('Mode') }}"), plain(data.mode) + (data.dry_run ? ' (' + tr("{{ lang._('dry run') }}") + ')' : '')));
@@ -351,9 +361,15 @@
         });
         /* the question before the tunnel is used without rules of the plugin's that block: what that means, for the
            addresses the rules are for, the Default in the form and each saved row's. apply runs on Apply, cancel on
-           Cancel, which are the only ways out */
-        function askBare(mode, apply, cancel) {
+           Cancel, which are the only ways out. The form can change until the rows are there, so it is read then: when its
+           rules block by now, there is nothing to ask */
+        function askBare(apply, cancel) {
             ajaxCall('/api/unboundupstream/settings/search_resolver', {}, function (data, status) {
+                var mode = bareMode();
+                if (mode === null) {
+                    apply();
+                    return;
+                }
                 var addresses = [];
                 if (status === 'success' && data && $.isArray(data.rows)) {
                     var rows = $.map(data.rows, function (r) { return plain(r.address); });
@@ -387,25 +403,21 @@
                 });
             });
         }
-        var asking = false;
         $('#reconfigureAct').SimpleActionButton({
             onPreAction: function () {
                 var dfObj = new $.Deferred();
-                /* a second click while the question is on its way: the first one's answer counts for both */
-                if (asking) {
-                    return dfObj;
-                }
+                /* off until the settings are saved or not: a click before that would ask again, about a save that its
+                   Cancel no longer stops. Core's button only changes its icon, so nothing else turns it on or off */
+                var button = $('#reconfigureAct').prop('disabled', true);
+                dfObj.always(function () { button.prop('disabled', false); });
                 var save = function () {
-                    asking = false;
                     var bare = bareMode() !== null;
                     saveFormToEndpoint('/api/unboundupstream/settings/set', 'frm_general', function () { bareSaved = bare; dfObj.resolve(); }, true, function () { dfObj.reject(); });
                 };
-                var mode = bareMode();
-                if (mode === null || bareSaved) {
+                if (bareMode() === null || bareSaved) {
                     save();
                 } else {
-                    asking = true;
-                    askBare(mode, save, function () { asking = false; dfObj.reject(); });
+                    askBare(save, function () { dfObj.reject(); });
                 }
                 return dfObj;
             },
@@ -435,7 +447,12 @@
         });
         refreshState();
         /* the plugin evaluates every minute and on gateway events: keep the page current */
-        setInterval(refreshState, 10000);
+        setInterval(function () {
+            if (Date.now() - stateShownAt > stateLimit) {
+                showNoStatus();
+            }
+            refreshState();
+        }, 10000);
     });
 </script>
 
@@ -461,26 +478,24 @@
         <p class="text-muted" id="unboundupstream-rules-read"></p>
         <div id="unboundupstream-rules-monitors"></div>
     </div>
-    <div id="unboundupstream-rules-list" style="display: none;">
-        <p style="padding: 0 20px;"><a href="/ui/firewall/filter#interface=__any" target="_blank" rel="noopener noreferrer">{{ lang._('See them in the full list of rules') }}</a></p>
-        <div class="table-responsive">
-            <table class="table table-condensed" id="unboundupstream-rules">
-                <thead>
-                    <tr>
-                        <th>{{ lang._('Rule') }}</th>
-                        <th>{{ lang._('Interface') }}</th>
-                        <th>{{ lang._('To') }}</th>
-                        <th>{{ lang._('State') }}</th>
-                        <th>{{ lang._('ID') }}</th>
-                    </tr>
-                </thead>
-                <tbody></tbody>
-            </table>
-        </div>
-        <div style="padding: 10px 20px;">
-            <p>{{ lang._("They are in the group Automatically generated rules: after OPNsense's own rules and before all of yours.") }}</p>
-            <p>{{ lang._('Open that group, as it is closed at first. An ID opens the rule alone, without its neighbours.') }}</p>
-        </div>
+    <p class="unboundupstream-rules-place" style="display: none; padding: 0 20px;"><a href="/ui/firewall/filter#interface=__any" target="_blank" rel="noopener noreferrer">{{ lang._('See them in the full list of rules') }}</a></p>
+    <div class="table-responsive" id="unboundupstream-rules-list" style="display: none;">
+        <table class="table table-condensed" id="unboundupstream-rules">
+            <thead>
+                <tr>
+                    <th>{{ lang._('Rule') }}</th>
+                    <th>{{ lang._('Interface') }}</th>
+                    <th>{{ lang._('To') }}</th>
+                    <th>{{ lang._('State') }}</th>
+                    <th>{{ lang._('ID') }}</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+    <div class="unboundupstream-rules-place" style="display: none; padding: 10px 20px;">
+        <p>{{ lang._("They are in the group Automatically generated rules: after OPNsense's own rules and before all of yours.") }}</p>
+        <p>{{ lang._('Open that group, as it is closed at first. An ID opens the rule alone, without its neighbours.') }}</p>
     </div>
 </div>
 <div class="content-box">
