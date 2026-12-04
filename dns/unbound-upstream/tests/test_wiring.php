@@ -251,7 +251,7 @@ uu_register_suite('wiring', function (): int {
         str_contains($view, "box.append($('<div/>').text(n));") && !str_contains($view, 'notes.join('));
 
     /* (l5) the per-member resolvers: the dialog's two fields, the grid on the page over the five actions, the member
-     * table's Resolver column, and the route row and footprint text for several addresses */
+     * table's Resolver column, and the route rows for several addresses */
     $dialog = @simplexml_load_file('/usr/local/opnsense/mvc/app/controllers/OPNsense/UnboundUpstream/forms/'
         . 'dialogResolver.xml');
     $fields = [];
@@ -312,8 +312,8 @@ uu_register_suite('wiring', function (): int {
     uu_check($t, 'page: the note about Unbound\'s own page shows only in tunnel mode, and not in a dry run',
         str_contains($view, "<p id=\"unboundupstream-tunnel-note\" style=\"display: none;\">{{ lang._(\"Unbound's "
             . "own settings page keeps showing its configured forwarders while the tunnel is in use\") }}</p>")
-        && str_contains($view, "body.append(\$('<tr/>').append(\$('<td colspan=\"2\"/>').text(\"{{ lang._('Status "
-            . "unavailable.') }}\")));\n                    \$('#unboundupstream-tunnel-note').hide();\n"
+        && str_contains($view, "body.append(\$('<tr/>').append(\$('<td colspan=\"2\"/>').text(tr(\"{{ lang._('Status "
+            . "unavailable.') }}\"))));\n                    \$('#unboundupstream-tunnel-note').hide();\n"
             . "                    return;\n                }\n"
             . "                \$('#unboundupstream-tunnel-note').toggle(data.mode === 'tunnel' && !data.dry_run);\n")
         && substr_count($view, 'unboundupstream-tunnel-note') === 3);
@@ -323,15 +323,73 @@ uu_register_suite('wiring', function (): int {
         && str_contains($view, ".append($('<td/>').text(m.tier))\n                        "
             . ".append($('<td/>').text(plain(m.resolver)))")
         && !str_contains($view, '.html('));
-    uu_check($t, '(l5) with at most one address the route row and the footprint text are 1.3_2\'s, from route and '
-        . 'footprint; with more, a row per address and the footprints joined with ", "',
-        substr_count($view, 'if ((data.addresses || []).length <= 1) {') === 2
-        && str_contains($view, "body.append(row(\"{{ lang._('Resolver route') }}\", routeText(route)));")
-        && str_contains($view, "body.append(row(\"{{ lang._('Resolver route') }} (\" + plain(addr) + ')', "
-            . 'routeText(r)));')
-        && str_contains($view, 'footprints = data.footprint ? [data.footprint] : [];')
-        && str_contains($view, "if (entry.footprint) {\n                        footprints.push(addr);")
-        && str_contains($view, "plain(footprints.join(', '))"));
+    uu_check($t, '(l5) with at most one address the route row is 1.3_2\'s, from route; with more, a row per address',
+        substr_count($view, 'if ((data.addresses || []).length <= 1) {') === 1
+        && str_contains($view, "body.append(row(tr(\"{{ lang._('Resolver route') }}\"), routeText(route)));")
+        && str_contains($view, "body.append(row(tr(\"{{ lang._('Resolver route') }}\") + ' (' + plain(addr) + ')', "
+            . 'routeText(r)));'));
+    /* the script's texts: lang._() escapes for HTML and .text() does not read it, so none is used without tr() */
+    $script = preg_match('~<script>(.*)</script>~s', $view, $m) === 1 ? $m[1] : '';
+    uu_check($t, 'page: every text of the script goes through tr()',
+        substr_count($script, '{{ lang._(') > 50
+        && substr_count($script, '{{ lang._(') === substr_count($script, 'tr("{{ lang._('));
+    uu_check($t, 'page: the Firewall rules table is above the status table, with its five columns, and the Rules '
+        . 'loaded row is gone',
+        str_contains($view, "<th>{{ lang._('Rule') }}</th>\n"
+            . "                        <th>{{ lang._('Interface') }}</th>\n"
+            . "                        <th>{{ lang._('To') }}</th>\n"
+            . "                        <th>{{ lang._('State') }}</th>\n"
+            . "                        <th>{{ lang._('ID') }}</th>")
+        && (int)strpos($view, 'id="unboundupstream-rules"') < (int)strpos($view, 'id="unboundupstream-state"')
+        && !str_contains($view, 'Rules loaded') && !str_contains($view, 'rulesText'));
+    /* the text the script has for a word of the status, '' for none */
+    $textOf = fn (string $map, string $word): string =>
+        preg_match("~var $map = \\{(.*?)\n        \\};~s", $script, $m) === 1
+        && preg_match("~^ +'" . $word . "': tr\\(\"\\{\\{ lang\\._\\('(.*)'\\) \\}\\}\"\\),?$~m", $m[1], $m) === 1
+            ? $m[1] : '';
+    uu_check($t, 'page: each kind and state of a rule, and each summary in the modes it can have, has its text; only '
+        . 'blocking is plain, and only what is as set is not a warning',
+        uu_try_case(function () use ($textOf, $script): bool {
+            $words = [
+                'ruleNames' => ['pass', 'count', 'backstop', 'log', 'footprint_pass', 'footprint_block',
+                    'footprint_log'],
+                'ruleStates' => ['pass', 'blocking', 'log', 'wrong', 'pending', 'leftover', 'verifying', 'unknown'],
+                'ruleSummaries' => ['blocking', 'log', 'none', 'leftover log', 'leftover off', 'leftover block',
+                    'stale', 'pending block', 'pending', 'verifying', 'unknown', 'disabled', 'no_group', 'footprint',
+                    'pf_off'],
+            ];
+            foreach ($words as $map => $of) {
+                foreach ($of as $word) {
+                    if ($textOf($map, $word) === '') {
+                        return false;
+                    }
+                }
+            }
+            return $textOf('ruleSummaries', 'blocking') === 'Blocking'
+                && $textOf('ruleSummaries', 'pending block') === 'Not loaded yet: the rules do not block'
+                && str_contains($script, "var ruleSummaryInfo = ['log', 'none', 'disabled', 'no_group', 'footprint', "
+                    . "'verifying'];")
+                && str_contains($script, "rules.summary === 'blocking' ? '' : 'alert ' + (info ? 'alert-info' : "
+                    . "'alert-warning')");
+        }));
+    uu_check($t, 'page: an ID is a link only for a rule that pf holds, names are set as text, and pf\'s name of the '
+        . 'counting table is never shown',
+        str_contains($script, "var ruleInPf = ['pass', 'blocking', 'log', 'wrong', 'leftover'];")
+        && str_contains($script, 'if ($.inArray(rule.state, ruleInPf) === -1) {')
+        && str_contains($script, "\$('<td/>').text(rule.interface === '' ? tr(\"{{ lang._('any') }}\") : "
+            . 'plain(rule.interface_name))')
+        && str_contains($script, "\$('<td/>').text(rule.kind === 'count' ? "
+            . "tr(\"{{ lang._('the resolvers\\' addresses') }}\") : plain(rule.to))"));
+    uu_check($t, 'page: without a status the rules are hidden, so an old state is never left standing',
+        str_contains($script, "var known = status === 'success' && \$.isPlainObject(data) && "
+            . "data.status !== 'failed';\n"
+            . "                \$('#unboundupstream-rules-box').toggle(known);\n"));
+    uu_check($t, 'page: going live without rules that block asks first, and nothing is saved before the answer',
+        str_contains($script, "if (mode === null || bareSaved) {\n                    save();\n"
+            . "                } else {\n                    asking = true;\n"
+            . "                    askBare(mode, save, function () { asking = false; dfObj.reject(); });")
+        && substr_count($script, "'/api/unboundupstream/settings/set'") === 1
+        && str_contains($script, "closable: false,"));
     /* the grid's apply handler as a whole: reconfigure; on its success the Apply bar no longer pending, else a warning
      * with the reply's text set as text; the status refreshed either way */
     $applyHandler = <<<'VOLT'
@@ -344,7 +402,7 @@ uu_register_suite('wiring', function (): int {
                 } else {
                     BootstrapDialog.show({
                         type: BootstrapDialog.TYPE_WARNING,
-                        title: "{{ lang._('Error reconfiguring service.') }}",
+                        title: asText(tr("{{ lang._('Error reconfiguring service.') }}")),
                         message: $('<div/>').text(plain(data
                             && (data.status_msg || data.status || data.errorMessage))),
                         draggable: true
@@ -361,7 +419,7 @@ VOLT;
             if (ids.length === 0) {
                 return;
             }
-            stdDialogRemoveItem(question, function () {
+            stdDialogRemoveItem(asText(question), function () {
                 ajaxCall('/api/unboundupstream/settings/del_resolver/' + ids.join(','), {}, function (data, status) {
                     $('#{{ formGridResolver['table_id'] }}').bootgrid('reload');
                     if (status === 'success' && data && data.result === 'deleted') {
@@ -377,14 +435,14 @@ VOLT;
                     method: function (event, cell, uuid) {
                         event.stopPropagation();
                         deleteResolvers([uuid || $(event.currentTarget).data('row-id')],
-                            "{{ lang._('Remove this per-member resolver?') }}");
+                            tr("{{ lang._('Remove this per-member resolver?') }}"));
                     }
                 },
                 'delete-selected': {
                     method: function (event) {
                         event.stopPropagation();
                         deleteResolvers($('#{{ formGridResolver['table_id'] }}').bootgrid('getSelectedRows') || [],
-                            "{{ lang._('Remove the selected per-member resolvers?') }}");
+                            tr("{{ lang._('Remove the selected per-member resolvers?') }}"));
                     }
                 }
             }
