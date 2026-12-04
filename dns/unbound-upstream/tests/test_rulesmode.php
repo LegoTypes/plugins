@@ -48,6 +48,14 @@ uu_register_suite('rulesmode', function (): int {
             uu_try_case(fn (): bool => uu_rules_mode($create, $enabled) === $mode));
     }
 
+    foreach ([['1', '1', 'block'], ['1', '0', 'log'], ['0', '1', 'off'], ['0', '0', 'off'], ['', '', 'block'],
+              ['x', 'x', 'block'], ['', '0', 'log'], ['0', 'x', 'off'], ['00', '0 ', 'block']]
+             as [$create, $enabled, $mode]) {
+        uu_check($t, sprintf('mode: Create stored as "%s", Enabled as "%s" is %s: only 0 is off', $create, $enabled,
+            $mode),
+            uu_try_case(fn (): bool => uu_rules_mode_stored($create, $enabled) === $mode));
+    }
+
     foreach ([[null, 'block'], ['log', 'log'], ['off', 'off'], ['block', 'block']] as [$recorded, $mode]) {
         uu_check($t, sprintf('fallback: settings unreadable, recorded %s: %s', $recorded ?? 'none', $mode),
             uu_try_case(fn (): bool => uu_rules_mode_fallback($recorded) === $mode));
