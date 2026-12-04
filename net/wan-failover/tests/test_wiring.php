@@ -415,7 +415,7 @@ wf_register_suite('wiring', function (): int {
     wf_check($t, 'the status document\'s IPv6 part comes from wf6_status_read(), and the mode writes, locks and reloads nothing',
         str_contains($holdsMode, "\$six = wf6_status_read(\$snap['ipv6'], \$snap['enabled'], \$snap['dry'], WF6_STATE, "
             . "\$snap['boot_id'], 'wf_pfctl_run');\n") && str_contains($holdsMode, "'ipv6' => \$six['ipv6']]), \"\\n\";")
-        && str_contains($holdsMode, "\$contract['ipv6'] = array_merge(\$contract['ipv6'], \$six['drift']);\n")
+        && str_contains($holdsMode, "\$snap['contract']['ipv6'] = array_merge(\$snap['contract']['ipv6'], \$six['drift']);\n")
         && preg_match('/_save\(|_lock|wf6_live_io|wf6_evaluate|configdRun/', $holdsMode) === 0);
     $r = wf_t_run_script($evaluate, ['holds']);
     $doc = json_decode(trim($r['out']), true);

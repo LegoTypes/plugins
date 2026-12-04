@@ -459,6 +459,16 @@ function wf_t_6status(array &$t): void
             $s['rows'][0]['state'] === 'refused' && $rules($s['rows'][0]) === ['block refusing', 'reset ready'] && $s['pf_on'] === true
             && $b->calls === ['-vvsTables', '-si -v'] && $was === [(string)file_get_contents($path), fileinode($path), scandir($dir)]);
         wf_check($t, 'status read: what another boot left tells nothing', $rules($read($snap(WF6_BLOCK), 'b2')['rows'][0]) === ['block verifying', 'reset verifying']);
+        $s = $read($snap(WF6_BLOCK), 'b2');
+        wf_check($t, 'status read: with the state lost while IPv6 is refused, the page does not know and says so',
+            $s['rows'][0]['state'] === 'in_service' && $s['rows'][0]['unsure'] === 'verifying' && !$s['deselected']);
+        wf_check($t, 'status read: with Create just turned off and a table listing that fails, the page does not know whether it is still refused',
+            (function () use ($read, $snap, &$b): bool {
+                $b->answers = ['-vvsTables' => ['out' => '', 'err' => "pfctl: Device busy\n", 'rc' => 1]];
+                $row = $read($snap(WF6_OFF))['rows'][0];
+                $b->answers = [];
+                return $row['state'] === 'lossy_watch' && $row['unsure'] === 'unknown' && $row['rules'][0]['state'] === 'unknown';
+            })());
         $b->status = 'Disabled';
         $s = $read($snap(WF6_BLOCK));
         wf_check($t, 'status read: with packet filtering off nothing is refused', $s['pf_on'] === false && $s['rows'][0]['state'] === 'lossy_pending'
