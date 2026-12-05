@@ -155,6 +155,7 @@ function wf_main(string $mode, array $args): int
             $j = $s['judgements'][$n] ?? null;
             $rows[] = ['name' => $n, 'held' => in_array($n, $owned, true), 'simulated' => in_array($n, $s['dry_held'], true),
                        'force_down' => $w['force_down'], 'unjudgeable' => wf_unjudgeable($w),
+                       'not_internet' => wf_not_internet($w['if']),
                        'status' => $w['status'], 'loss' => $w['loss'], 'judgement' => $j['value'] ?? null,
                        'since' => $j['since'] ?? null, 'failback_pending' => isset($s['pending_failbacks'][$n]),
                        'failback' => isset($s['pending_failbacks'][$n])

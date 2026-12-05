@@ -191,8 +191,8 @@ wf_register_suite('model', function (): int {
         . 'System: Gateways: Configuration, or deselect it.';
     $unmonitored = fn (string $name): string => "{$name} has gateway monitoring disabled, so the plugin can never judge "
         . 'it. Enable monitoring under System: Gateways: Configuration, or deselect it.';
-    $gw = fn (string $name, bool $monitorOff, bool $off): array => ['name' => $name, 'monitor_disable' => $monitorOff,
-        'disabled' => $off];
+    $gw = fn (string $name, bool $monitorOff, bool $off, string $device = 'vtnet1'): array => ['name' => $name, 'device' => $device,
+        'monitor_disable' => $monitorOff, 'disabled' => $off];
     wf_check($t, 'model: a disabled gateway is named',
         WanFailover::wanProblems(['u1'], ['u1' => $gw('WAN_A', false, true)]) === [$disabled('WAN_A')]);
     wf_check($t, 'model: a monitor-disabled gateway is named',
@@ -203,6 +203,56 @@ wf_register_suite('model', function (): int {
     wf_check($t, 'model: two bad gateways give two messages in selection order',
         WanFailover::wanProblems(['u2', 'u3', 'u1'], $gateways) === [$unmonitored('WAN_B'), $disabled('WAN_A')]);
     wf_check($t, 'model: an unknown UUID gives no message here', WanFailover::wanProblems(['u9'], $gateways) === []);
+
+    wf_check($t, 'model: a VPN tunnel and a loopback are named as such, also with monitoring off, and a tunnel broker is accepted',
+        WanFailover::wanProblems(['u1', 'u2', 'u3'], ['u1' => $gw('TUNNEL_A', false, false, 'wg1'), 'u2' => $gw('LOOP', true, false, 'lo1'),
+            'u3' => $gw('BROKER', false, false, 'gif0')])
+        === ['TUNNEL_A is a VPN tunnel. Select only the gateways of your internet connections.',
+             'LOOP is on a loopback interface. Select only the gateways of your internet connections.']);
+
+    /* what the lists offer and what a Save accepts, on a configuration object of a child's own, never saved: WAN_B's interface
+     * gets each kind of device in turn, with the gateway selected or not */
+    $config = '/conf/config.xml';
+    $before = md5_file($config);
+    $out = [];
+    $rc = 0;
+    exec('/usr/local/bin/php -d log_errors=0 -r ' . escapeshellarg('require_once "script/load_phalcon.php"; require_once '
+        . var_export($class, true) . '; require_once ' . var_export(dirname($class) . '/FieldTypes/InternetGatewayField.php', true) . ';
+        $ids = [];
+        foreach (\OPNsense\WanFailover\WanFailover::savedGateways() as $uuid => $g) {
+            $ids[$g["name"]] = [$uuid, $g["interface"]];
+        }
+        [$b, $interface] = $ids["WAN_B"];
+        $a = $ids["WAN_DHCP"][0];
+        $interfaces = \OPNsense\Core\Config::getInstance()->object()->interfaces;
+        $was = (string)$interfaces->{$interface}->if;
+        $got = [];
+        foreach ([$was, "gif0", "wg1", "lo1"] as $device) {
+            $interfaces->{$interface}->if = $device;
+            foreach ([$a, "{$a},{$b}"] as $saved) {
+                $m = new \OPNsense\WanFailover\WanFailover();
+                $m->wans->setValue($saved);
+                $m->serializeToConfig(false, true);
+                $m = new \OPNsense\WanFailover\WanFailover();
+                $offered = $m->wans->getNodeData();
+                $m->setNodes(["wans" => "{$a},{$b}"]);
+                $refused = 0;
+                foreach ($m->performValidation() as $msg) {
+                    $refused += $msg->getField() === $m->wans->__reference ? 1 : 0;
+                }
+                $got[] = [isset($offered[$a]), isset($offered[$b]), $refused];
+            }
+        }
+        echo json_encode($got);') . ' 2>&1', $out, $rc);
+    /* per device: WAN_B not selected before, then selected */
+    $ok = $rc === 0 && md5_file($config) === $before && json_decode($out[0] ?? '', true) === [
+        [true, true, 0], [true, true, 0], [true, true, 0], [true, true, 0],
+        [true, false, 1], [true, true, 0], [true, false, 1], [true, true, 0]];
+    wf_check($t, 'model: the list offers no VPN tunnel and no loopback and a Save that adds one is refused, unless it was selected before', $ok);
+    if (!$ok) {
+        printf("  exit %d, config.xml %s, output: %s\n", $rc, md5_file($config) === $before ? 'unchanged'
+            : "WRITTEN: restore the test machine's snapshot", implode(' | ', $out));
+    }
 
     /* the IPv6 selection */
     $gw6 = fn (string $name, string $interface): array => ['name' => $name, 'interface' => $interface];

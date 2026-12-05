@@ -102,5 +102,12 @@ wf_register_suite('judge', function (): int {
         && wf_unjudgeable(['disabled' => true, 'monitor_disable' => false]) === 'disabled'
         && wf_unjudgeable(['disabled' => false, 'monitor_disable' => true]) === 'monitor_disable'
         && wf_unjudgeable(['disabled' => false, 'monitor_disable' => false]) === null);
+    $are = fn (?string $what, array $devices): bool => array_unique(array_map('wf_not_internet', $devices)) === [$what];
+    wf_check($t, 'not internet: the devices of WireGuard, OpenVPN, IPsec, Tailscale, ZeroTier, NetBird, OpenConnect and tinc are VPNs',
+        $are('vpn', ['wg0', 'wg12', 'ovpnc1', 'ovpns2', 'ipsec1', 'tailscale0', 'zt5u4vabcdefghi', 'wt0', 'ocvpn0', 'tinc0']));
+    wf_check($t, 'not internet: a loopback is one by its own name', $are('loopback', ['lo0', 'lo1']));
+    wf_check($t, 'not internet: Ethernet, VLANs, bonds, PPP, modems, tunnel brokers and an interface without a device can be connections',
+        $are(null, ['igc0', 'vtnet1', 'hn1', 'wlan0', 'wtap0', 'vlan0.65', 'igc1_vlan7', 'qinq0', 'lagg0', 'bridge0', 'pppoe0', 'ppp0', 'l2tp0',
+                    'pptp0', 'ue0', 'gif0', 'gre0', 'vxlan1', 'wan_stf', 'tun0', 'tap0', '']));
     return wf_tally_report('judge', $t);
 });

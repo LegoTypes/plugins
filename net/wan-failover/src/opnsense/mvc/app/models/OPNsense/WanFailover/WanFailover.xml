@@ -11,7 +11,7 @@
             <Default>1</Default>
             <Required>Y</Required>
         </dry>
-        <wans type="ModelRelationField">
+        <wans type=".\InternetGatewayField">
             <Model>
                 <gateways>
                     <source>OPNsense.Routing.Gateways</source>
@@ -40,7 +40,7 @@
             <Default>1</Default>
             <Required>Y</Required>
         </tailscale_restart>
-        <ipv6_gateways type="ModelRelationField">
+        <ipv6_gateways type=".\InternetGatewayField">
             <Model>
                 <gateways>
                     <source>OPNsense.Routing.Gateways</source>

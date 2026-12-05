@@ -1163,7 +1163,8 @@ function wf6_status_deselected(array $interfaces, array $state, bool $enabled, ?
  *               rows: list<array{name: string,
  *                                state: 'in_service'|'refused'|'lossy_dry'|'lossy_log'|'lossy_watch'|'lossy_pending'|'no_ipv4'|'same_link',
  *                                unsure: 'verifying'|'unknown'|null, status: string, loss: ?float, judgement: ?string,
- *                                unjudgeable: ?string, no_rule: 'disabled'|'interface'|'name'|null, since: ?int,
+ *                                unjudgeable: ?string, not_internet: 'vpn'|'loopback'|null,
+ *                                no_rule: 'disabled'|'interface'|'name'|null, since: ?int,
  *                                refused: ?int, rules: list<array{kind: string, label: string, state: string}>}>}
  *     deselected: wf6_status_deselected(); unsure: wf6_status_unsure(); no_rule: wf6_no_rule(); since: of the judgement;
  *     refused: the packets that the block rule refused, null when pf is not known to have that rule
@@ -1197,7 +1198,8 @@ function wf6_status(array $ipv6, array $state, bool $enabled, bool $dry, ?string
             },
             'unsure' => wf6_status_unsure($rules, $g['interface'], $pfOn, $tables),
             'status' => $g['status'], 'loss' => $g['loss'],
-            'judgement' => $judgement['value'] ?? null, 'unjudgeable' => wf_unjudgeable($g), 'no_rule' => wf6_no_rule($g),
+            'judgement' => $judgement['value'] ?? null, 'unjudgeable' => wf_unjudgeable($g),
+            'not_internet' => wf_not_internet($g['if']), 'no_rule' => wf6_no_rule($g),
             'since' => $judgement['since'] ?? null, 'refused' => $block['out_block'] ?? null, 'rules' => $rules,
         ];
     }

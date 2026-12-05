@@ -55,6 +55,7 @@ On a Mac, Docker can read only the directories that it shares, so keep the check
 | IPv6 never touches IPv4. | `test_contract.php`, `test_ipv6run.php`, `test_wiring.php` | With the monitor of the IPv6 gateway gone, an IPv4 hold stands. |
 | A reboot starts with no IPv6 refused. | `test_ipv6run.php` | A real reboot while IPv6 is refused. |
 | The page says what pf does with IPv6, and asks before an Apply that can refuse it at once. | `test_view.php`, `test_ipv6run.php` | In a browser: the fields, the IPv6 table, the links to the rule and to its log, the question and its Cancel. |
+| The lists offer no VPN tunnel and no loopback. One that was selected before stays selected and works. | `test_judge.php`, `test_model.php`, `test_view.php`, `test_ipv6run.php` | `test_model.php` runs there with core's model classes. In a browser: both lists, and the note about one that was selected before. |
 | Only root writes the state. configd serves the actions to `wheel` and `wwwonly` alone, and a read-only user of the GUI changes nothing. | `test_state.php`, `test_wiring.php` | The account `nobody` and a read-only API user are refused, and nothing ran. |
 | An upgrade keeps the hold, the settings and the state. A removal releases every hold, and leaves nothing running and no rule in pf. | `test_wiring.php` | The [upgrade rehearsal](#the-upgrade-rehearsal). |
 

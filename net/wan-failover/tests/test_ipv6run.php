@@ -275,7 +275,7 @@ function wf_t_6status(array &$t): void
     $label = fn (string $kind): string => wf6_label($kind, 'wan');
     $asked = array_map($label, ['log', 'block', 'reset']);
     $snap = fn (string $mode, array $over = []): array => ['mode' => $mode, 'duplicates' => [], 'unresolved' => [], 'error' => null,
-        'gateways' => [$n => wf_t_6row('wan', ['if' => 'igc1', 'loss' => 30.0, 'status' => 'loss'] + $over)]];
+        'gateways' => [$n => wf_t_6row('wan', $over + ['if' => 'igc1', 'loss' => 30.0, 'status' => 'loss'])]];
     $stateOf = function (string $decided, ?array $found) use ($n, $asked): array {
         $state = wf6_state_new('b1');
         $state['decided'] = [$n => ['state' => $decided, 'via' => null]];
@@ -373,7 +373,8 @@ function wf_t_6status(array &$t): void
     $s = wf6_status($snap(WF6_BLOCK), $stateOf('out', [$label('block'), $label('reset')]), true, false, '0x1', true, $listing(1, 1, 42));
     wf_check($t, 'status: the document of a gateway that is refused', $s === ['mode' => 'block', 'pf_on' => true, 'error' => null,
         'duplicates' => [], 'unresolved' => [], 'deselected' => false, 'rows' => [['name' => $n, 'state' => 'refused', 'unsure' => null,
-            'status' => 'loss', 'loss' => 30.0, 'judgement' => 'bad', 'unjudgeable' => null, 'no_rule' => null, 'since' => 890, 'refused' => 42,
+            'status' => 'loss', 'loss' => 30.0, 'judgement' => 'bad', 'unjudgeable' => null, 'not_internet' => null,
+            'no_rule' => null, 'since' => 890, 'refused' => 42,
             'rules' => [['kind' => 'block', 'label' => $label('block'), 'state' => 'refusing'],
                         ['kind' => 'reset', 'label' => $label('reset'), 'state' => 'ready']]]]]);
     $s = wf6_status(['duplicates' => ['WAN_A_IPV6_2'], 'unresolved' => ['u-9']] + $snap(WF6_LOG, ['monitor_disable' => true]),
@@ -382,6 +383,10 @@ function wf_t_6status(array &$t): void
         && $s['unresolved'] === ['u-9'] && $s['rows'][0]['judgement'] === null && $s['rows'][0]['since'] === null
         && $s['rows'][0]['unjudgeable'] === 'monitor_disable' && $s['rows'][0]['state'] === 'in_service'
         && $rules($s['rows'][0]) === ['log verifying']);
+    $s = wf6_status($snap(WF6_BLOCK, ['if' => 'wg1']), $stateOf('out', [$label('block'), $label('reset')]), true, false, '0x1', true,
+        $listing(1, 1, 42));
+    wf_check($t, 'status: a VPN tunnel that was selected before is named as one, and is refused as any other',
+        $s['rows'][0]['not_internet'] === 'vpn' && $s['rows'][0]['state'] === 'refused');
     $s = wf6_status(['error' => 'no such field'] + $snap(WF6_BLOCK), $stateOf('out', $asked), true, false, '0x1', true, $listing(1, 1));
     wf_check($t, 'status: with settings that cannot be read there is the error and no row', $s['error'] === 'no such field' && $s['rows'] === []);
     foreach (['disabled' => ['disabled' => true], 'interface' => ['interface_on' => false]] as $why => $over) {

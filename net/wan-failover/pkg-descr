@@ -22,6 +22,22 @@ the default route actually changed, or came back after there was none.
 Plugin Changelog
 ================
 
+1.11
+
+* The two lists are now called IPv4 WAN gateways and IPv6 WAN gateways, and
+  each is under a heading that says what the plugin does with them: it moves
+  IPv4 to another WAN, and refuses IPv6 so that devices use IPv4
+* The lists no longer offer gateways of VPN tunnels and of loopback
+  interfaces, as they are no internet connections. The kinds of VPN are
+  WireGuard, OpenVPN, IPsec, Tailscale, ZeroTier, NetBird, OpenConnect and
+  tinc. A tunnel broker's gif or gre tunnel is still offered. A gateway that
+  is selected already stays selected and works as before, and the page asks
+  to deselect it. A Save that adds one, through the API, is refused
+* The page says when an IPv6 gateway is selected and no IPv4 one, as IPv6 is
+  then never refused
+* The status document has a new field, not_internet, for each gateway of
+  both families
+
 1.10
 
 * IPv6 on a lossy gateway can be refused, so that devices use IPv4. IPv6

@@ -194,9 +194,20 @@ wf_register_suite('view', function (): int {
     wf_check($t, 'the page notes an IPv6 drift, after the others', $watcherNote !== false && $ipv6Note !== false && $watcherNote < $ipv6Note
         && in_array('Core changed (no new IPv6 refusal; all end within 3 minutes if it lasts):', $through[1], true));
     wf_check($t, 'with fewer than two WANs the note speaks of IPv4 only while an IPv6 gateway is selected',
-        in_array('Fewer than two WAN gateways selected: no IPv4 WAN can be held.', $through[1], true)
-        && in_array('Fewer than two WAN gateways selected: nothing can be held.', $said, true)
-        && !in_array('Fewer than two WAN gateways selected: nothing can be held.', $through[1], true));
+        in_array('Fewer than two IPv4 WAN gateways selected: no IPv4 WAN can be held.', $through[1], true)
+        && in_array('Fewer than two IPv4 WAN gateways selected: nothing can be held.', $said, true)
+        && !in_array('Fewer than two IPv4 WAN gateways selected: nothing can be held.', $through[1], true));
+    wf_check($t, 'a selected gateway that is no internet connection has a note, in either family', $missing([
+        '%s is a VPN tunnel. Deselect it: this plugin is for internet connections.',
+        '%s is on a loopback interface. Deselect it: this plugin is for internet connections.']) === []
+        && $keys('notInternet') === ['vpn', 'loopback']
+        && str_contains($script, 'notes = notes.concat($.map(data.wans || [], notInternetNote));')
+        && str_contains($script, 'notes = notes.concat($.map(data.ipv6.rows, notInternetNote));'));
+    wf_check($t, 'with an IPv6 gateway and no IPv4 one the page says that IPv6 is never refused',
+        $missing(['No IPv4 WAN gateway selected: IPv6 is never refused.']) === []
+        && str_contains($script, 'if (usesIpv6(data) && data.wans.length === 0) { notes.push('));
+    wf_check($t, 'each of the two tables has its heading', preg_match_all('/<h3 [^>]*>\{\{ lang\._\(\'(IPv[46])\'\) \}\}<\/h3>/', $view, $h) === 2
+        && $h[1] === ['IPv4', 'IPv6'] && strpos($view, $h[0][0]) < strpos($view, 'id="wanfailover-holds"'));
     wf_check($t, 'the button keeps its label', str_contains($view, "data-label=\"{{ lang._('Release holds') }}\""));
 
     return wf_tally_report('view', $t);

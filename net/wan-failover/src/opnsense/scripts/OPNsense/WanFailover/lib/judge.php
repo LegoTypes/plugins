@@ -154,3 +154,19 @@ function wf_unjudgeable(array $w): ?string
     }
     return $w['monitor_disable'] ? 'monitor_disable' : null;
 }
+
+/**
+ * Why a gateway on this device is no internet connection, or null when it can be one. The names are those that core and
+ * its VPN plugins give their devices: WireGuard, OpenVPN, IPsec, Tailscale, ZeroTier, NetBird, OpenConnect and tinc. What a
+ * VPN is used for does not show in them. gif and gre can be a tunnel broker's, and ppp a WAN's, so they count as connections.
+ *
+ * @return 'vpn'|'loopback'|null
+ */
+function wf_not_internet(string $device): ?string
+{
+    return match (true) {
+        preg_match('/^(?:(?:wg|ovpn[cs]|ipsec|tailscale|wt|ocvpn|tinc)[0-9]|zt)/', $device) === 1 => 'vpn',
+        preg_match('/^lo[0-9]/', $device) === 1 => 'loopback',
+        default => null,
+    };
+}

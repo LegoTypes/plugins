@@ -30,6 +30,7 @@ namespace OPNsense\WanFailover;
 
 use OPNsense\Base\BaseModel;
 use OPNsense\Base\Messages\Message;
+use OPNsense\Core\Config;
 use OPNsense\Routing\Gateways;
 
 /* in a scope of its own, so loading the model leaves no variable in the scope that loads it */
@@ -48,7 +49,8 @@ use OPNsense\Routing\Gateways;
 class WanFailover extends BaseModel
 {
     /**
-     * A Save that adds a gateway the engine can never judge (wf_unjudgeable()) to the selection is refused, naming it.
+     * A Save that adds a gateway that is no internet connection (wf_not_internet()), or that the engine can never judge
+     * (wf_unjudgeable()), to the selection is refused, naming it.
      * Only the gateways it adds are judged, so a selection saved before stays as it is on any Save, in any order. The
      * IPv6 gateways are judged the same way. A Save that adds one is also refused when the new selection has one that
      * cannot have rules of its own (ipv6Problems()).
@@ -64,15 +66,7 @@ class WanFailover extends BaseModel
         if ($added === [] && $added6 === []) {
             return $messages;
         }
-        $gateways = [];
-        foreach ((new Gateways())->gateway_item->iterateItems() as $uuid => $gw) {
-            $gateways[(string)$uuid] = [
-                'name' => $gw->name->getValue(),
-                'interface' => $gw->interface->getValue(),
-                'monitor_disable' => $gw->monitor_disable->isEqual('1'),
-                'disabled' => $gw->disabled->isEqual('1'),
-            ];
-        }
+        $gateways = self::savedGateways();
         foreach (self::wanProblems($added, $gateways) as $text) {
             $messages->appendMessage(new Message($text, $this->wans->__reference));
         }
@@ -83,6 +77,28 @@ class WanFailover extends BaseModel
             }
         }
         return $messages;
+    }
+
+    /**
+     * The saved gateways of both families, by UUID. A gateway whose interface has no device has an empty one.
+     *
+     * @return array<string, array{name: string, interface: string, device: string, monitor_disable: bool, disabled: bool}>
+     */
+    public static function savedGateways(): array
+    {
+        $interfaces = Config::getInstance()->object()->interfaces;
+        $gateways = [];
+        foreach ((new Gateways())->gateway_item->iterateItems() as $uuid => $gw) {
+            $interface = $gw->interface->getValue();
+            $gateways[(string)$uuid] = [
+                'name' => $gw->name->getValue(),
+                'interface' => $interface,
+                'device' => $interface === '' ? '' : (string)($interfaces->{$interface}->if ?? ''),
+                'monitor_disable' => $gw->monitor_disable->isEqual('1'),
+                'disabled' => $gw->disabled->isEqual('1'),
+            ];
+        }
+        return $gateways;
     }
 
     /**
@@ -104,11 +120,11 @@ class WanFailover extends BaseModel
     }
 
     /**
-     * One message per gateway of $selected the engine can never judge, in $selected's order. A UUID that is not in
-     * $gateways gets none: the relation field's own validation refuses it.
+     * One message per gateway of $selected that is no internet connection or that the engine can never judge, in
+     * $selected's order. A UUID that is not in $gateways gets none: the relation field's own validation refuses it.
      *
      * @param list<string> $selected gateway UUIDs
-     * @param array<string, array{name: string, monitor_disable: bool, disabled: bool}> $gateways by UUID
+     * @param array<string, array{name: string, device: string, monitor_disable: bool, disabled: bool}> $gateways by UUID
      * @return list<string>
      */
     public static function wanProblems(array $selected, array $gateways): array
@@ -119,7 +135,9 @@ class WanFailover extends BaseModel
             if ($gw === null) {
                 continue;
             }
-            $text = match (wf_unjudgeable($gw)) {
+            $text = match (wf_not_internet($gw['device']) ?? wf_unjudgeable($gw)) {
+                'vpn' => gettext('%s is a VPN tunnel. Select only the gateways of your internet connections.'),
+                'loopback' => gettext('%s is on a loopback interface. Select only the gateways of your internet connections.'),
                 'disabled' => gettext('%s is disabled, so the plugin can never judge it. Enable it under System: Gateways: Configuration, or deselect it.'),
                 'monitor_disable' => gettext('%s has gateway monitoring disabled, so the plugin can never judge it. Enable monitoring under System: Gateways: Configuration, or deselect it.'),
                 null => null,

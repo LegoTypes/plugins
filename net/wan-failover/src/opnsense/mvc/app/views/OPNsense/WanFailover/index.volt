@@ -61,6 +61,15 @@
         function ruleLogHref(id) {
             return '/ui/diagnostics/firewall/log#field=rid&operator==&value=' + hashValue(id);
         }
+        /* the note about a selected gateway that is no internet connection, or null. The lists do not offer one, so it was
+           selected before they left it out */
+        var notInternet = {
+            'vpn': tr("{{ lang._('%s is a VPN tunnel. Deselect it: this plugin is for internet connections.') }}"),
+            'loopback': tr("{{ lang._('%s is on a loopback interface. Deselect it: this plugin is for internet connections.') }}")
+        };
+        function notInternetNote(row) {
+            return row.not_internet ? fill(notInternet[row.not_internet], [plain(row.name)]) : null;
+        }
         /* one line per note, each set as text */
         function showNotes(box, notes) {
             box.empty();
@@ -201,6 +210,8 @@
             var notes = [];
             if (data.ipv6.error !== null) { notes.push(fill(tr("{{ lang._('The IPv6 status could not be read: %s') }}"), [plain(data.ipv6.error)])); }
             if (data.ipv6.deselected) { notes.push(tr("{{ lang._('IPv6 rules of a gateway that is no longer selected are still in pf. They go with the next evaluation or filter reload.') }}")); }
+            if (usesIpv6(data) && data.wans.length === 0) { notes.push(tr("{{ lang._('No IPv4 WAN gateway selected: IPv6 is never refused.') }}")); }
+            notes = notes.concat($.map(data.ipv6.rows, notInternetNote));
             $.each(data.ipv6.duplicates, function (i, n) { notes.push(fill(tr("{{ lang._('%s is not watched: another selected gateway is on the same interface. Select one of them.') }}"), [plain(n)])); });
             $.each(data.ipv6.unresolved, function (i, u) { notes.push(fill(tr("{{ lang._('A selected IPv6 gateway is not watched, as it no longer exists or its interface has no device: %s') }}"), [plain(u)])); });
             $.each(data.ipv6.rows, function (i, row) {
@@ -264,12 +275,13 @@
             var notes = [];
             if (data.dry) { notes.push("{{ lang._('Dry run: holds are simulated and logged; nothing is held, killed or restarted.') }}"); }
             if (data.enabled && (data.wans || []).length < 2) {
-                notes.push(usesIpv6(data) ? tr("{{ lang._('Fewer than two WAN gateways selected: no IPv4 WAN can be held.') }}")
-                    : "{{ lang._('Fewer than two WAN gateways selected: nothing can be held.') }}");
+                notes.push(usesIpv6(data) ? tr("{{ lang._('Fewer than two IPv4 WAN gateways selected: no IPv4 WAN can be held.') }}")
+                    : "{{ lang._('Fewer than two IPv4 WAN gateways selected: nothing can be held.') }}");
             }
             if (data.foreign > 0) { notes.push("{{ lang._('A hold record that does not belong to this plugin was ignored; its gateway keeps force_down until it is cleared by hand.') }}"); }
             if (data.state_corrupt) { notes.push("{{ lang._('The runtime state was unreadable and started fresh.') }}"); }
             $.each(data.unresolved || [], function (i, u) { notes.push("{{ lang._('A selected gateway no longer exists:') }} " + plain(u)); });
+            notes = notes.concat($.map(data.wans || [], notInternetNote));
             $.each(data.wans || [], function (i, w) {
                 if (w.unjudgeable === 'disabled') { notes.push("{{ lang._('%s is disabled: the plugin can never judge it, so it never backs a hold. Enable it under System: Gateways: Configuration, or deselect it.') }}".replace('%s', plain(w.name))); }
                 if (w.unjudgeable === 'monitor_disable') { notes.push("{{ lang._('%s has gateway monitoring disabled: the plugin can never judge it, so it never backs a hold. Enable monitoring under System: Gateways: Configuration, or deselect it.') }}".replace('%s', plain(w.name))); }
@@ -424,6 +436,7 @@
 </div>
 <div class="content-box">
     <div class="alert alert-info" id="wanfailover-notes" style="display: none;"></div>
+    <h3 style="padding: 0 20px;">{{ lang._('IPv4') }}</h3>
     <table class="table table-condensed" id="wanfailover-holds">
         <thead>
             <tr>
