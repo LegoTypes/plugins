@@ -205,7 +205,22 @@ wf_register_suite('view', function (): int {
         && str_contains($script, 'notes = notes.concat($.map(data.ipv6.rows, notInternetNote));'));
     wf_check($t, 'with an IPv6 gateway and no IPv4 one the page says that IPv6 is never refused',
         $missing(['No IPv4 WAN gateway selected: IPv6 is never refused.']) === []
-        && str_contains($script, 'if (usesIpv6(data) && data.wans.length === 0) { notes.push('));
+        && str_contains($script, 'if (usesIpv6(data) && data.wans.length === 0 && (data.unresolved || []).length === 0) { notes.push('));
+    $mvc = dirname($path, 4);
+    $form = simplexml_load_file("{$mvc}/controllers/OPNsense/WanFailover/forms/general.xml");
+    $labels = [];
+    foreach ($form === false ? [] : $form->field as $f) {
+        $labels[] = [substr((string)$f->id, strlen('wanfailover.')), (string)$f->label];
+    }
+    wf_check($t, 'the form has the settings of each family under its heading, which says what the plugin does with it', $labels === [
+        ['enabled', 'Enable'], ['dry', 'Dry run'], ['', 'IPv4: move to another WAN'], ['wans', 'IPv4 WAN gateways'],
+        ['failback', 'Move connections back'], ['failback_delay', 'Failback delay (minutes)'], ['tailscale_restart', 'Restart Tailscale'],
+        ['', 'IPv6: refuse it, so devices use IPv4'], ['ipv6_gateways', 'IPv6 WAN gateways'], ['ipv6_create', 'Create IPv6 rules'],
+        ['ipv6_enabled', 'Enabled: IPv6 rules']]);
+    $model = simplexml_load_file("{$mvc}/models/OPNsense/WanFailover/WanFailover.xml");
+    wf_check($t, 'both lists are of the type that offers only internet connections', $model !== false
+        && (string)$model->items->wans['type'] === '.\\InternetGatewayField'
+        && (string)$model->items->ipv6_gateways['type'] === '.\\InternetGatewayField');
     wf_check($t, 'each of the two tables has its heading', preg_match_all('/<h3 [^>]*>\{\{ lang\._\(\'(IPv[46])\'\) \}\}<\/h3>/', $view, $h) === 2
         && $h[1] === ['IPv4', 'IPv6'] && strpos($view, $h[0][0]) < strpos($view, 'id="wanfailover-holds"'));
     wf_check($t, 'the button keeps its label', str_contains($view, "data-label=\"{{ lang._('Release holds') }}\""));

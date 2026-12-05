@@ -423,6 +423,8 @@ wf_register_suite('wiring', function (): int {
             . "\$snap['boot_id'], 'wf_pfctl_run');\n") && str_contains($holdsMode, "'ipv6' => \$six['ipv6']]), \"\\n\";")
         && str_contains($holdsMode, "\$snap['contract']['ipv6'] = array_merge(\$snap['contract']['ipv6'], \$six['drift']);\n")
         && preg_match('/_save\(|_lock|wf6_live_io|wf6_evaluate|configdRun/', $holdsMode) === 0);
+    wf_check($t, 'the status document says of each WAN whether its device can be an internet connection',
+        str_contains($holdsMode, "'not_internet' => wf_not_internet(\$w['if']),\n"));
     $r = wf_t_run_script($evaluate, ['holds']);
     $doc = json_decode(trim($r['out']), true);
     $ok = $r['rc'] === 0 && is_array($doc) && array_keys($doc) === ['enabled', 'dry', 'wans', 'unresolved', 'contract', 'tailscale',

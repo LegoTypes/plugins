@@ -210,7 +210,7 @@
             var notes = [];
             if (data.ipv6.error !== null) { notes.push(fill(tr("{{ lang._('The IPv6 status could not be read: %s') }}"), [plain(data.ipv6.error)])); }
             if (data.ipv6.deselected) { notes.push(tr("{{ lang._('IPv6 rules of a gateway that is no longer selected are still in pf. They go with the next evaluation or filter reload.') }}")); }
-            if (usesIpv6(data) && data.wans.length === 0) { notes.push(tr("{{ lang._('No IPv4 WAN gateway selected: IPv6 is never refused.') }}")); }
+            if (usesIpv6(data) && data.wans.length === 0 && (data.unresolved || []).length === 0) { notes.push(tr("{{ lang._('No IPv4 WAN gateway selected: IPv6 is never refused.') }}")); }
             notes = notes.concat($.map(data.ipv6.rows, notInternetNote));
             $.each(data.ipv6.duplicates, function (i, n) { notes.push(fill(tr("{{ lang._('%s is not watched: another selected gateway is on the same interface. Select one of them.') }}"), [plain(n)])); });
             $.each(data.ipv6.unresolved, function (i, u) { notes.push(fill(tr("{{ lang._('A selected IPv6 gateway is not watched, as it no longer exists or its interface has no device: %s') }}"), [plain(u)])); });
