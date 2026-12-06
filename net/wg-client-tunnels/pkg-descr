@@ -82,6 +82,12 @@ Features:
 Plugin Changelog
 ================
 
+3.16_1
+
+* Rebuilt in OPNsense's current plugin framework: the version file
+  records the source tree in nine digits, as it does the commit, and
+  adds both together as product_fingerprint. Nothing else changes.
+
 3.16
 
 * Stop managing, a new button on each tunnel's row, is the inverse of
