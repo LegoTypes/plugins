@@ -53,6 +53,12 @@ Limits of the addresses from the neighbor table:
 Plugin Changelog
 ================
 
+1.4_3
+
+* Rebuilt in OPNsense's current plugin framework: the version file
+  records the source tree in nine digits, as it does the commit, and
+  adds both together as product_fingerprint. Nothing else changes.
+
 1.4_2
 
 * This description says that host discovery records a host's privacy
