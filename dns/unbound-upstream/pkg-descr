@@ -21,6 +21,13 @@ tunnel, and the plugin's firewall rules keep its queries off the WAN.
 Plugin Changelog
 ================
 
+1.9_1
+
+* The help for Notify on switch and Notify URL says what a notification
+  is for, that the URL is needed only while Notify on switch is on, that
+  a fail-closed problem is sent too, and that a failed POST is logged
+  with the host only. Text only: nothing the plugin does changes.
+
 1.9
 
 * The firewall rules have two boxes of their own, under Firewall rules

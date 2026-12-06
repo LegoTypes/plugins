@@ -53,13 +53,13 @@
         <id>unboundupstream.notify</id>
         <label>Notify on switch</label>
         <type>checkbox</type>
-        <help>POST each switch between a member and the fallback to the URL below as JSON, for example to a Home Assistant webhook.</help>
+        <help>Tell another system, such as Home Assistant, when Unbound moves to another tunnel or to the fallback, and when a problem with failing closed appears or clears. Each change goes to the Notify URL below as a POST with JSON: which tunnel is in use, why it changed, and the fail-closed state. Off: nothing is sent.</help>
     </field>
     <field>
         <id>unboundupstream.notify_url</id>
         <label>Notify URL</label>
         <type>text</type>
-        <help>The http or https URL that receives each switch.</help>
+        <help>Optional: needed only when Notify on switch is on. The web address of a service that should hear about these changes, so it can alert you or start an automation, for example a Home Assistant webhook such as https://ha.example.com/api/webhook/unbound-upstream. It must be http or https. Each change is sent once, and a redirect is not followed. If sending fails, the log says so but shows only the host, not the rest of the URL.</help>
     </field>
     <field>
         <type>header</type>
