@@ -27,6 +27,9 @@ Plugin Changelog
   is for, that the URL is needed only while Notify on switch is on, that
   a fail-closed problem is sent too, and that a failed POST is logged
   with the host only. Text only: nothing the plugin does changes.
+* Rebuilt in OPNsense's current plugin framework: the version file
+  records the source tree in nine digits, as it does the commit, and
+  adds both together as product_fingerprint. Nothing else changes.
 
 1.9
 
