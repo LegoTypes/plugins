@@ -187,9 +187,11 @@ wf_register_suite('planner', function (): int {
     $r = wf_plan(wf_t_snap(9300, [], ['force_down' => true, 'status' => 'force_down'], ['holds' => wf_t_rec('WAN_B')]), wf_state_new('b1'));
     wf_check($t, '12f: held appeared outside the engine -> foreign re-sync', $r['plan']['foreign'] === ['WAN_B']);
 
-    $r = wf_plan(['wans' => ['WAN_A' => wf_t_wan('aaaaaaaa-0000-4000-8000-000000000001', '203.0.113.1', 1)]]
+    $r = wf_plan(['wans' => ['WAN_A' => wf_t_wan('aaaaaaaa-0000-4000-8000-000000000001', '203.0.113.1', 1,
+            ['if' => 'vtnet1', 'route_target' => '203.0.113.1@vtnet1'])]]
         + wf_t_snap(9400, [], ['force_down' => true, 'status' => 'force_down'], ['holds' => wf_t_rec('WAN_B'), 'force_down' => ['WAN_A' => false, 'WAN_B' => true]]), $s);
-    wf_check($t, 'a held gateway removed from wans is released', $r['plan']['release'] === ['WAN_B'] && $r['plan']['held_after'] === []);
+    wf_check($t, 'a held gateway removed from wans is released, and the default is expected on the WAN that is left',
+        $r['plan']['release'] === ['WAN_B'] && $r['plan']['held_after'] === [] && $r['plan']['expected_default'] === '203.0.113.1@vtnet1');
     $s = wf_state_new('b1');
     $s['boot_note'] = 'boot: released WAN_B';
     $r = wf_plan(wf_t_snap(9500, [], []), $s);
