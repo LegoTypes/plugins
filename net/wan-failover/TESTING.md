@@ -47,15 +47,16 @@ On a Mac, Docker can read only the directories that it shares, so keep the check
 | A reboot releases the holds of the boot before. | `test_planner.php`, `test_state.php` | A real reboot with a WAN held. |
 | Dry run changes nothing. Turning it on, or turning the plugin off, releases a hold. | `test_planner.php` | Both, with a WAN held. |
 | Tailscale restarts after the default route has moved, and not more often than its limit. | `test_tailscale.php` | Not driven. The suite proves the decision. Check the restart by hand on a machine that runs Tailscale. |
-| IPv6 on a lossy gateway is refused only while an IPv4 WAN works that is better off. With the rules on log only nothing is refused. | `test_ipv6.php`, `test_ipv6rules.php`, `test_ipv6run.php` | From log only to refusing. Log only refuses nothing and logs what it would. Refusing turns a LAN client to IPv4 and resets its open connection. A connection that was quiet meanwhile gets its reset after the recovery. |
+| IPv6 on a lossy gateway is refused only while an IPv4 WAN works that is better off. With the rules on log only nothing is refused. | `test_ipv6.php`, `test_ipv6rules.php`, `test_ipv6run.php` | From log only to refusing. Log only refuses nothing and logs what it would. Refusing turns a LAN client to IPv4 and resets its open connection. A connection that was quiet meanwhile gets its reset after the recovery. 500 new UDP flows in one second while IPv6 is refused: none is answered. |
 | The firewall's own IPv6 is never refused, and neither is a tunnel that runs over the lossy WAN. | `test_ipv6rules.php`, `test_ipv6pf.php` | The firewall's own IPv6 goes on while IPv6 is refused. So do WireGuard tunnels on that WAN, one with an IPv4 endpoint and one with an IPv6 endpoint. |
-| A refusal ends on a clean window, when every IPv4 WAN has failed, on Release, on dry run and with the plugin off. | `test_ipv6.php`, `test_ipv6run.php`, `test_wiring.php` | Each of them while IPv6 is refused. The plugin is also turned off while another run has the lock. |
+| A refusal ends on a clean window, when every IPv4 WAN has failed, on Release, on dry run and with the plugin off. After Release the gateway is not refused again until it has been under its threshold. | `test_ipv6.php`, `test_ipv6run.php`, `test_wiring.php` | Each of them while IPv6 is refused. The plugin is also turned off while another run has the lock. After Release, IPv6 stays allowed while the loss goes on, and a new loss after a clean window is refused. |
 | pf has the rules and tables that the decision asks for, and only connections that the rule refuses are ended. | `test_ipv6pf.php`, `test_ipv6run.php` | A filter reload while IPv6 is refused. Rules that are missing from pf. States that are bound to their interface. |
 | An IPv6 gateway is judged by its monitor, whatever addresses its interface has. | `test_ipv6.php`, `test_contract.php` | A tunnel interface without an IPv4 address, and a WAN that has only a delegated prefix. |
 | IPv6 never touches IPv4. | `test_contract.php`, `test_ipv6run.php`, `test_wiring.php` | With the monitor of the IPv6 gateway gone, an IPv4 hold stands. |
 | A reboot starts with no IPv6 refused. | `test_ipv6run.php` | A real reboot while IPv6 is refused. |
 | The page says what pf does with IPv6, and asks before an Apply that can refuse it at once. | `test_view.php`, `test_ipv6run.php` | In a browser: the fields, the IPv6 table, the links to the rule and to its log, the question and its Cancel. |
-| The lists offer no VPN tunnel and no loopback. One that was selected before stays selected and works. | `test_judge.php`, `test_model.php`, `test_view.php`, `test_ipv6run.php` | `test_model.php` runs there with core's model classes. In a browser: both lists, and the note about one that was selected before. |
+| The lists offer no VPN tunnel and no loopback, and a Save that adds one is refused. One that was selected before stays selected and works. | `test_judge.php`, `test_model.php`, `test_view.php`, `test_ipv6run.php` | `test_model.php` runs there with core's model classes. In a browser: both lists, and the note about one that was selected before. |
+| Save refuses IPv6 settings that cannot work: a second IPv6 gateway on one interface, and an interface whose name is too long for a pf table. Settings saved before there was an IPv6 part start with Create on and Enabled off. | `test_model.php` | `test_model.php` runs there with core's model classes. |
 | Only root writes the state. configd serves the actions to `wheel` and `wwwonly` alone, and a read-only user of the GUI changes nothing. | `test_state.php`, `test_wiring.php` | The account `nobody` and a read-only API user are refused, and nothing ran. |
 | An upgrade keeps the hold, the settings and the state. A removal releases every hold, and leaves nothing running and no rule in pf. | `test_wiring.php` | The [upgrade rehearsal](#the-upgrade-rehearsal). |
 
@@ -76,8 +77,12 @@ reboot and remove the package.
 - A router or a jail behind the first WAN, whose answers to the monitor can be stopped without taking the link down.
 - A LAN client, and two policy rules with a gateway group each, one that prefers the first WAN and one that prefers the
   second. They show which connections move.
-- For IPv6: a saved and monitored IPv6 gateway on the first WAN, with a router or a jail behind it that can lose packets,
-  and IPv6 on the LAN client.
+- For IPv6: a saved and monitored IPv6 gateway on the first WAN, with a router or a jail behind it that can drop the
+  monitor's probes and nothing else, and IPv6 on the LAN client. The data path loses nothing, so a connection that fails
+  was refused by the plugin.
+- For a tunnel broker: a gif tunnel over IPv4 whose interface has no IPv4 address, with a monitored IPv6 gateway on it.
+- For a WAN with only a delegated prefix: the first WAN's IPv6 without an address of its own, with its gateway at the
+  router's link-local address and the LAN's prefix routed to it. Its monitor then sends from the LAN's address.
 - For the tunnels: a WireGuard peer in a jail for each, one that is reached over IPv4 and one over IPv6.
 - The gateway monitors at the shortest probe interval, loss interval and time period that OPNsense accepts. The plugin
   follows each gateway's own settings, so a verdict takes seconds instead of a minute.
